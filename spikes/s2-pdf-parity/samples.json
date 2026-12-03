@@ -1,0 +1,1264 @@
+{
+ "books": {
+  "sicp": {
+   "url": "https://github.com/sarabander/sicp-pdf/raw/master/sicp.pdf",
+   "pages": 883
+  },
+  "thinkpython": {
+   "url": "https://greenteapress.com/thinkpython2/thinkpython2.pdf",
+   "pages": 244
+  },
+  "mcs": {
+   "url": "https://courses.csail.mit.edu/6.042/spring18/mcs.pdf",
+   "pages": 1048
+  },
+  "attention": {
+   "url": "https://arxiv.org/pdf/1706.03762",
+   "pages": 15
+  },
+  "openstax-calc1": {
+   "url": "https://assets.openstax.org/oscms-prodcms/media/documents/CalculusVolume1-OP.pdf",
+   "pages": 873
+  },
+  "synthetic": {
+   "url": null,
+   "pages": 13,
+   "path": "synthetic/synthetic.pdf"
+  }
+ },
+ "pages": [
+  {
+   "book": "sicp",
+   "page": 70,
+   "quotes": [
+    {
+     "cat": "sentence",
+     "exact": "we can use the substitution model to visualize the process of computing 6!, as shown",
+     "id": "q000"
+    },
+    {
+     "cat": "line",
+     "exact": "Figure 1.4: A linear iterative process for computing 6!.",
+     "id": "q001"
+    },
+    {
+     "cat": "word",
+     "exact": "iterative",
+     "id": "q002"
+    }
+   ]
+  },
+  {
+   "book": "sicp",
+   "page": 162,
+   "quotes": [
+    {
+     "cat": "ligature",
+     "exact": "the final pair",
+     "id": "q003"
+    },
+    {
+     "cat": "sentence",
+     "exact": "in terms of pairs. One particularly straightforward representation is illustrated in",
+     "id": "q004"
+    },
+    {
+     "cat": "line",
+     "exact": "represent sequences in terms of pairs. One particularly straightforward",
+     "id": "q005"
+    }
+   ]
+  },
+  {
+   "book": "sicp",
+   "page": 255,
+   "quotes": [
+    {
+     "cat": "ligature",
+     "exact": "to efficiently",
+     "id": "q006"
+    },
+    {
+     "cat": "hyphen",
+     "exact": "the \"symbols\" of",
+     "id": "q007"
+    },
+    {
+     "cat": "sentence",
+     "exact": "frequencies was designed to efficiently encode the lyrics of",
+     "id": "q008"
+    }
+   ]
+  },
+  {
+   "book": "sicp",
+   "page": 348,
+   "quotes": [
+    {
+     "cat": "hyphen",
+     "exact": "table (possibly empty)",
+     "id": "q009"
+    },
+    {
+     "cat": "ligature",
+     "exact": "sequence specifies a",
+     "id": "q010"
+    },
+    {
+     "cat": "sentence",
+     "exact": "of assignment, a variable can no longer be considered to be merely a name for",
+     "id": "q011"
+    }
+   ]
+  },
+  {
+   "book": "sicp",
+   "page": 441,
+   "quotes": [
+    {
+     "cat": "ligature",
+     "exact": "for different accounts",
+     "id": "q012"
+    },
+    {
+     "cat": "hyphen",
+     "exact": "proceed concurrently.",
+     "id": "q013"
+    },
+    {
+     "cat": "sentence",
+     "exact": "the other hand, each account has its own serializer, so that deposits and withdrawals for",
+     "id": "q014"
+    }
+   ]
+  },
+  {
+   "book": "sicp",
+   "page": 533,
+   "quotes": [
+    {
+     "cat": "ligature",
+     "exact": "way simplifies the",
+     "id": "q015"
+    },
+    {
+     "cat": "hyphen",
+     "exact": "the evaluator because",
+     "id": "q016"
+    },
+    {
+     "cat": "sentence",
+     "exact": "evaluation of cond in this way simplifies the evaluator because it reduces",
+     "id": "q017"
+    }
+   ]
+  },
+  {
+   "book": "sicp",
+   "page": 626,
+   "quotes": [
+    {
+     "cat": "ligature",
+     "exact": "will find it",
+     "id": "q018"
+    },
+    {
+     "cat": "hyphen",
+     "exact": "same general framework",
+     "id": "q019"
+    },
+    {
+     "cat": "sentence",
+     "exact": "it convenient to describe the language in terms of the same general framework we have",
+     "id": "q020"
+    }
+   ]
+  },
+  {
+   "book": "sicp",
+   "page": 719,
+   "quotes": [
+    {
+     "cat": "hyphen",
+     "exact": "recursive computations need",
+     "id": "q021"
+    },
+    {
+     "cat": "ligature",
+     "exact": "are modified during",
+     "id": "q022"
+    },
+    {
+     "cat": "sentence",
+     "exact": "the recursive subproblem, then restore the saved registers and continue execution on",
+     "id": "q023"
+    }
+   ]
+  },
+  {
+   "book": "thinkpython",
+   "page": 19,
+   "quotes": [
+    {
+     "cat": "line",
+     "exact": "A more complicated example . . . . . . . . . . . . . . . . . . . . . . . . . .",
+     "id": "q024"
+    },
+    {
+     "cat": "word",
+     "exact": "complicated",
+     "id": "q025"
+    },
+    {
+     "cat": "line",
+     "exact": "The init method . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .",
+     "id": "q026"
+    }
+   ]
+  },
+  {
+   "book": "thinkpython",
+   "page": 44,
+   "quotes": [
+    {
+     "cat": "math",
+     "exact": ">>> print(cat)",
+     "id": "q027"
+    },
+    {
+     "cat": "sentence",
+     "exact": "track of which variables can be used where, it is sometimes useful to draw a stack diagram. Like state diagrams,",
+     "id": "q028"
+    },
+    {
+     "cat": "line",
+     "exact": "Parameters are also local. For example, outside print_twice, there is no such thing as",
+     "id": "q029"
+    }
+   ]
+  },
+  {
+   "book": "thinkpython",
+   "page": 70,
+   "quotes": [
+    {
+     "cat": "math",
+     "exact": "if n == 0:",
+     "id": "q030"
+    },
+    {
+     "cat": "sentence",
+     "exact": "The Koch curve is a fractal that looks something like Figure 5.2. To draw a Koch curve with length x,",
+     "id": "q031"
+    },
+    {
+     "cat": "line",
+     "exact": "Figure 5.2: A Koch curve.",
+     "id": "q032"
+    }
+   ]
+  },
+  {
+   "book": "thinkpython",
+   "page": 95,
+   "quotes": [
+    {
+     "cat": "hyphen",
+     "exact": "string, represented by",
+     "id": "q033"
+    },
+    {
+     "cat": "math",
+     "exact": ">>> fruit[3:]",
+     "id": "q034"
+    },
+    {
+     "cat": "sentence",
+     "exact": "first index is greater than or equal to the second the result is an empty string, represented by two quotation",
+     "id": "q035"
+    }
+   ]
+  },
+  {
+   "book": "thinkpython",
+   "page": 121,
+   "quotes": [
+    {
+     "cat": "hyphen",
+     "exact": "the cumulative sum;",
+     "id": "q036"
+    },
+    {
+     "cat": "math",
+     "exact": "tor like +=.",
+     "id": "q037"
+    },
+    {
+     "cat": "sentence",
+     "exact": "Write a function called nested_sum that takes a list of lists of integers and adds up the elements from all",
+     "id": "q038"
+    }
+   ]
+  },
+  {
+   "book": "thinkpython",
+   "page": 147,
+   "quotes": [
+    {
+     "cat": "math",
+     "exact": ">>> t = [1, 2, 3]",
+     "id": "q039"
+    },
+    {
+     "cat": "sentence",
+     "exact": "Modify the program from the previous exercise to print the 20 most frequently used words in the book.",
+     "id": "q040"
+    },
+    {
+     "cat": "line",
+     "exact": "Chapter 13. Case study: data structure selection",
+     "id": "q041"
+    }
+   ]
+  },
+  {
+   "book": "thinkpython",
+   "page": 172,
+   "quotes": [
+    {
+     "cat": "math",
+     "exact": "box.width = box.width + 50",
+     "id": "q042"
+    },
+    {
+     "cat": "sentence",
+     "exact": "change the state of an object by making an assignment to one of its attributes. For example, to change the",
+     "id": "q043"
+    },
+    {
+     "cat": "line",
+     "exact": "You can change the state of an object by making an assignment to one of its attributes. For",
+     "id": "q044"
+    }
+   ]
+  },
+  {
+   "book": "thinkpython",
+   "page": 198,
+   "quotes": [
+    {
+     "cat": "hyphen",
+     "exact": "It modifies both",
+     "id": "q045"
+    },
+    {
+     "cat": "sentence",
+     "exact": "two arguments, a Hand object and the number of cards to deal. It modifies both self and",
+     "id": "q046"
+    },
+    {
+     "cat": "line",
+     "exact": "A natural next step is to encapsulate this code in a method called move_cards:",
+     "id": "q047"
+    }
+   ]
+  },
+  {
+   "book": "mcs",
+   "page": 83,
+   "quotes": [
+    {
+     "cat": "ligature",
+     "exact": "output. Briefly explain",
+     "id": "q048"
+    },
+    {
+     "cat": "sentence",
+     "exact": "of a truth-table, prove this claim with an argument by cases according to the truth value",
+     "id": "q049"
+    },
+    {
+     "cat": "line",
+     "exact": "\"mcs\" - 2018/6/6 - 13:43 - page 76 - #84",
+     "id": "q050"
+    }
+   ]
+  },
+  {
+   "book": "mcs",
+   "page": 193,
+   "quotes": [
+    {
+     "cat": "ligature",
+     "exact": "no infinite decreasing",
+     "id": "q051"
+    },
+    {
+     "cat": "hyphen",
+     "exact": "not guarantee that",
+     "id": "q052"
+    },
+    {
+     "cat": "sentence",
+     "exact": "generalizes straightforwardly to derived variables taking values in a well ordered set (Section",
+     "id": "q053"
+    }
+   ]
+  },
+  {
+   "book": "mcs",
+   "page": 303,
+   "quotes": [
+    {
+     "cat": "ligature",
+     "exact": "Infinite Sets",
+     "id": "q054"
+    },
+    {
+     "cat": "hyphen",
+     "exact": "say converged \"most",
+     "id": "q055"
+    },
+    {
+     "cat": "sentence",
+     "exact": "late nineteenth century, the mathematician Georg Cantor was studying the convergence of Fourier series",
+     "id": "q056"
+    }
+   ]
+  },
+  {
+   "book": "mcs",
+   "page": 413,
+   "quotes": [
+    {
+     "cat": "hyphen",
+     "exact": "simple expression in",
+     "id": "q057"
+    },
+    {
+     "cat": "ligature",
+     "exact": "also defines a",
+     "id": "q058"
+    },
+    {
+     "cat": "sentence",
+     "exact": "terms of n and p for a square root of n. Hint: Write p as p D 4k C 3 and use Euler's Criterion. You",
+     "id": "q059"
+    }
+   ]
+  },
+  {
+   "book": "mcs",
+   "page": 523,
+   "quotes": [
+    {
+     "cat": "sentence",
+     "exact": "is another property closely related to colorability. If a graph is bipartite, then you can",
+     "id": "q060"
+    },
+    {
+     "cat": "line",
+     "exact": "\"mcs\" - 2018/6/6 - 13:43 - page 516 - #524",
+     "id": "q061"
+    },
+    {
+     "cat": "word",
+     "exact": "properties",
+     "id": "q062"
+    }
+   ]
+  },
+  {
+   "book": "mcs",
+   "page": 633,
+   "quotes": [
+    {
+     "cat": "hyphen",
+     "exact": "Stirling's Formula provides",
+     "id": "q063"
+    },
+    {
+     "cat": "sentence",
+     "exact": "can be proved by induction (with some pain), and there are lots of proofs using elementary",
+     "id": "q064"
+    },
+    {
+     "cat": "line",
+     "exact": "\"mcs\" - 2018/6/6 - 13:43 - page 626 - #634",
+     "id": "q065"
+    }
+   ]
+  },
+  {
+   "book": "mcs",
+   "page": 743,
+   "quotes": [
+    {
+     "cat": "ligature",
+     "exact": "14.1.2. Specifically,",
+     "id": "q066"
+    },
+    {
+     "cat": "hyphen",
+     "exact": "of generating functions,",
+     "id": "q067"
+    },
+    {
+     "cat": "sentence",
+     "exact": "typical generating function reasoning to derive a simple formula for G.x/. The approach is",
+     "id": "q068"
+    }
+   ]
+  },
+  {
+   "book": "mcs",
+   "page": 853,
+   "quotes": [
+    {
+     "cat": "hyphen",
+     "exact": "was expensive or",
+     "id": "q069"
+    },
+    {
+     "cat": "ligature",
+     "exact": "an affliction. So",
+     "id": "q070"
+    },
+    {
+     "cat": "sentence",
+     "exact": "a formula solely in terms of the expressions given in part (a) for the probability that a person",
+     "id": "q071"
+    }
+   ]
+  },
+  {
+   "book": "attention",
+   "page": 1,
+   "quotes": [
+    {
+     "cat": "hyphen",
+     "exact": "and transduction models",
+     "id": "q072"
+    },
+    {
+     "cat": "sentence",
+     "exact": "networks, long short-term memory [13] and gated recurrent [7] neural networks in particular, have been",
+     "id": "q073"
+    },
+    {
+     "cat": "line",
+     "exact": "Recurrent neural networks, long short-term memory [13] and gated recurrent [7] neural networks",
+     "id": "q074"
+    }
+   ]
+  },
+  {
+   "book": "attention",
+   "page": 2,
+   "quotes": [
+    {
+     "cat": "hyphen",
+     "exact": "simple, positionwise fully",
+     "id": "q075"
+    },
+    {
+     "cat": "sentence",
+     "exact": "follows this overall architecture using stacked self-attention and point-wise, fully connected layers for both",
+     "id": "q076"
+    },
+    {
+     "cat": "line",
+     "exact": "Figure 1: The Transformer - model architecture.",
+     "id": "q077"
+    }
+   ]
+  },
+  {
+   "book": "attention",
+   "page": 4,
+   "quotes": [
+    {
+     "cat": "hyphen",
+     "exact": "linear transformation and",
+     "id": "q078"
+    },
+    {
+     "cat": "math",
+     "exact": "∈Rdmodel×dk, W K",
+     "id": "q079"
+    },
+    {
+     "cat": "sentence",
+     "exact": "These are concatenated and once again projected, resulting in the final values, as depicted in Figure 2.",
+     "id": "q080"
+    }
+   ]
+  },
+  {
+   "book": "attention",
+   "page": 5,
+   "quotes": [
+    {
+     "cat": "hyphen",
+     "exact": "and convolutional layers",
+     "id": "q081"
+    },
+    {
+     "cat": "math",
+     "exact": "O(k · n · d2)",
+     "id": "q082"
+    },
+    {
+     "cat": "sentence",
+     "exact": "Maximum path lengths, per-layer complexity and minimum number of sequential operations for different layer types.",
+     "id": "q083"
+    }
+   ]
+  },
+  {
+   "book": "attention",
+   "page": 7,
+   "quotes": [
+    {
+     "cat": "math",
+     "exact": "used beam search with a beam size of 4 and length penalty α = 0.6 [38]",
+     "id": "q084"
+    },
+    {
+     "cat": "sentence",
+     "exact": "The Transformer achieves better BLEU scores than previous state-of-the-art models on the English-to-German and English-to-French newstest2014",
+     "id": "q085"
+    },
+    {
+     "cat": "line",
+     "exact": "Table 2: The Transformer achieves better BLEU scores than previous state-of-the-art models on the",
+     "id": "q086"
+    }
+   ]
+  },
+  {
+   "book": "attention",
+   "page": 8,
+   "quotes": [
+    {
+     "cat": "sentence",
+     "exact": "Variations on the Transformer architecture. Unlisted values are identical to those of the base model. All metrics are",
+     "id": "q087"
+    },
+    {
+     "cat": "line",
+     "exact": "Table 3: Variations on the Transformer architecture. Unlisted values are identical to those of the base",
+     "id": "q088"
+    },
+    {
+     "cat": "word",
+     "exact": "Variations",
+     "id": "q089"
+    }
+   ]
+  },
+  {
+   "book": "attention",
+   "page": 10,
+   "quotes": [
+    {
+     "cat": "sentence",
+     "exact": "Bengio. Learning phrase representations using rnn encoder-decoder for statistical machine translation. CoRR, abs/1406.1078,",
+     "id": "q090"
+    },
+    {
+     "cat": "line",
+     "exact": "[5] Kyunghyun Cho, Bart van Merrienboer, Caglar Gulcehre, Fethi Bougares, Holger Schwenk,",
+     "id": "q091"
+    },
+    {
+     "cat": "word",
+     "exact": "representations",
+     "id": "q092"
+    }
+   ]
+  },
+  {
+   "book": "attention",
+   "page": 11,
+   "quotes": [
+    {
+     "cat": "sentence",
+     "exact": "the Human Language Technology Conference of the NAACL, Main Conference, pages 152-159. ACL, June",
+     "id": "q093"
+    },
+    {
+     "cat": "line",
+     "exact": "[25] Mitchell P Marcus, Mary Ann Marcinkiewicz, and Beatrice Santorini. Building a large annotated",
+     "id": "q094"
+    },
+    {
+     "cat": "word",
+     "exact": "annotated",
+     "id": "q095"
+    }
+   ]
+  },
+  {
+   "book": "openstax-calc1",
+   "page": 69,
+   "quotes": [
+    {
+     "cat": "math",
+     "exact": "with a degree measure of 360° has a radian measure of 2π. Similarly, w",
+     "id": "q096"
+    },
+    {
+     "cat": "sentence",
+     "exact": "angle measures between degrees and radians. 1.3.2 Recognize the triangular",
+     "id": "q097"
+    },
+    {
+     "cat": "line",
+     "exact": "1.3.1 Convert angle measures between degrees and radians.",
+     "id": "q098"
+    }
+   ]
+  },
+  {
+   "book": "openstax-calc1",
+   "page": 161,
+   "quotes": [
+    {
+     "cat": "math",
+     "exact": "f(x) = (1 + x)1/x.",
+     "id": "q099"
+    },
+    {
+     "cat": "sentence",
+     "exact": "the following table for the function. Round your solutions to",
+     "id": "q100"
+    },
+    {
+     "cat": "line",
+     "exact": "[T] Complete the following table for the function.",
+     "id": "q101"
+    }
+   ]
+  },
+  {
+   "book": "openstax-calc1",
+   "page": 252,
+   "quotes": [
+    {
+     "cat": "math",
+     "exact": "f'(x + h) -f'(x)",
+     "id": "q102"
+    },
+    {
+     "cat": "sentence",
+     "exact": "following exercises, describe what the two expressions represent in terms",
+     "id": "q103"
+    },
+    {
+     "cat": "line",
+     "exact": "80. Use the graph to evaluate a. f'(-0.5),",
+     "id": "q104"
+    }
+   ]
+  },
+  {
+   "book": "openstax-calc1",
+   "page": 344,
+   "quotes": [
+    {
+     "cat": "math",
+     "exact": "⎠= bg(x)g'(x)lnb",
+     "id": "q105"
+    },
+    {
+     "cat": "sentence",
+     "exact": "of the tangent line to a curve measures the instantaneous rate of change of a curve. We can calculate it by finding the limit of",
+     "id": "q106"
+    },
+    {
+     "cat": "line",
+     "exact": "Derivative of the general logarithmic function",
+     "id": "q107"
+    }
+   ]
+  },
+  {
+   "book": "openstax-calc1",
+   "page": 436,
+   "quotes": [
+    {
+     "cat": "math",
+     "exact": "1 -x2 = -∞and",
+     "id": "q108"
+    },
+    {
+     "cat": "sentence",
+     "exact": "by looking at each one-sided limit as x →-1, we find that",
+     "id": "q109"
+    },
+    {
+     "cat": "line",
+     "exact": "In addition, by looking at each one-sided limit as x →-1,",
+     "id": "q110"
+    }
+   ]
+  },
+  {
+   "book": "openstax-calc1",
+   "page": 527,
+   "quotes": [
+    {
+     "cat": "math",
+     "exact": "Find a lower sum for f(x) = 10 -x2 on [1, 2]; let n = 4 subintervals.",
+     "id": "q111"
+    },
+    {
+     "cat": "sentence",
+     "exact": "here are worth discussing. First, note that taking the limit of a sum is a little different from taking the limit of a function f(x)",
+     "id": "q112"
+    },
+    {
+     "cat": "line",
+     "exact": "construction of a Riemann sum.",
+     "id": "q113"
+    }
+   ]
+  },
+  {
+   "book": "openstax-calc1",
+   "page": 620,
+   "quotes": [
+    {
+     "cat": "math",
+     "exact": "-cos-1t + C = ⌠",
+     "id": "q114"
+    },
+    {
+     "cat": "sentence",
+     "exact": "following exercises, evaluate each integral in terms of an inverse trigonometric",
+     "id": "q115"
+    },
+    {
+     "cat": "line",
+     "exact": "In the following exercises, evaluate each integral in terms",
+     "id": "q116"
+    }
+   ]
+  },
+  {
+   "book": "openstax-calc1",
+   "page": 711,
+   "quotes": [
+    {
+     "cat": "math",
+     "exact": "x- (m1 + m2) = m1 x1 + m2 x2",
+     "id": "q117"
+    },
+    {
+     "cat": "sentence",
+     "exact": "in the numerator, m1 x1 + m2 x2, is called the first",
+     "id": "q118"
+    },
+    {
+     "cat": "line",
+     "exact": "Figure 6.63 The center of mass x- is the balance point of",
+     "id": "q119"
+    }
+   ]
+  },
+  {
+   "book": "synthetic",
+   "page": 0,
+   "quotes": [
+    {
+     "cat": "ligature",
+     "exact": "page, offset from",
+     "id": "q120"
+    },
+    {
+     "cat": "sentence",
+     "exact": "top-left: the alpha amber anchor archive paragraph wraps across several",
+     "id": "q121"
+    },
+    {
+     "cat": "line",
+     "exact": "P01 plain-letter top-left: the alpha amber anchor archive",
+     "id": "q122"
+    },
+    {
+     "cat": "word",
+     "exact": "paragraph",
+     "id": "q123"
+    },
+    {
+     "cat": "ligature",
+     "exact": "a final sentence",
+     "id": "q124"
+    }
+   ]
+  },
+  {
+   "book": "synthetic",
+   "page": 1,
+   "quotes": [
+    {
+     "cat": "ligature",
+     "exact": "page, offset",
+     "id": "q125"
+    },
+    {
+     "cat": "sentence",
+     "exact": "top-left: the alpha amber anchor archive paragraph wraps",
+     "id": "q126"
+    },
+    {
+     "cat": "line",
+     "exact": "P02 cropbox-inset top-left: the alpha amber",
+     "id": "q127"
+    },
+    {
+     "cat": "word",
+     "exact": "paragraph",
+     "id": "q128"
+    },
+    {
+     "cat": "ligature",
+     "exact": "a final",
+     "id": "q129"
+    }
+   ]
+  },
+  {
+   "book": "synthetic",
+   "page": 2,
+   "quotes": [
+    {
+     "cat": "ligature",
+     "exact": "page, offset from",
+     "id": "q130"
+    },
+    {
+     "cat": "sentence",
+     "exact": "top-left: the alpha amber anchor archive paragraph wraps across",
+     "id": "q131"
+    },
+    {
+     "cat": "line",
+     "exact": "P03 mediabox-neg-origin top-left: the alpha amber anchor",
+     "id": "q132"
+    },
+    {
+     "cat": "word",
+     "exact": "paragraph",
+     "id": "q133"
+    },
+    {
+     "cat": "ligature",
+     "exact": "a final sentence",
+     "id": "q134"
+    }
+   ]
+  },
+  {
+   "book": "synthetic",
+   "page": 3,
+   "quotes": [
+    {
+     "cat": "ligature",
+     "exact": "offset from",
+     "id": "q135"
+    },
+    {
+     "cat": "sentence",
+     "exact": "top-left: the alpha amber anchor archive paragraph wraps across several lines so that",
+     "id": "q136"
+    },
+    {
+     "cat": "line",
+     "exact": "P04 landscape top-left: the alpha amber anchor archive paragraph wraps across",
+     "id": "q137"
+    },
+    {
+     "cat": "word",
+     "exact": "irregular",
+     "id": "q138"
+    },
+    {
+     "cat": "ligature",
+     "exact": "final sentence",
+     "id": "q139"
+    }
+   ]
+  },
+  {
+   "book": "synthetic",
+   "page": 4,
+   "quotes": [
+    {
+     "cat": "ligature",
+     "exact": "page, offset from",
+     "id": "q140"
+    },
+    {
+     "cat": "sentence",
+     "exact": "several lines so that quotes can span a",
+     "id": "q141"
+    },
+    {
+     "cat": "line",
+     "exact": "P05 odd-size top-left: the alpha",
+     "id": "q142"
+    },
+    {
+     "cat": "word",
+     "exact": "paragraph",
+     "id": "q143"
+    },
+    {
+     "cat": "ligature",
+     "exact": "a final sentence",
+     "id": "q144"
+    }
+   ]
+  },
+  {
+   "book": "synthetic",
+   "page": 5,
+   "quotes": [
+    {
+     "cat": "ligature",
+     "exact": "offset from",
+     "id": "q145"
+    },
+    {
+     "cat": "line",
+     "exact": "P06 rotate90 top-left: the alpha amber anchor archive paragraph wraps across",
+     "id": "q146"
+    },
+    {
+     "cat": "word",
+     "exact": "paragraph",
+     "id": "q147"
+    },
+    {
+     "cat": "ligature",
+     "exact": "final sentence",
+     "id": "q148"
+    },
+    {
+     "cat": "line",
+     "exact": "several lines so that quotes can span a line break near the margin.",
+     "id": "q149"
+    }
+   ]
+  },
+  {
+   "book": "synthetic",
+   "page": 6,
+   "quotes": [
+    {
+     "cat": "ligature",
+     "exact": "page, offset from",
+     "id": "q150"
+    },
+    {
+     "cat": "sentence",
+     "exact": "top-left: the alpha amber anchor archive paragraph wraps across several",
+     "id": "q151"
+    },
+    {
+     "cat": "line",
+     "exact": "P07 rotate180 top-left: the alpha amber anchor archive",
+     "id": "q152"
+    },
+    {
+     "cat": "word",
+     "exact": "paragraph",
+     "id": "q153"
+    },
+    {
+     "cat": "ligature",
+     "exact": "a final sentence",
+     "id": "q154"
+    }
+   ]
+  },
+  {
+   "book": "synthetic",
+   "page": 7,
+   "quotes": [
+    {
+     "cat": "ligature",
+     "exact": "offset from",
+     "id": "q155"
+    },
+    {
+     "cat": "sentence",
+     "exact": "top-left: the alpha amber anchor archive paragraph wraps across several lines so that",
+     "id": "q156"
+    },
+    {
+     "cat": "line",
+     "exact": "P08 rotate270 top-left: the alpha amber anchor archive paragraph wraps across",
+     "id": "q157"
+    },
+    {
+     "cat": "word",
+     "exact": "paragraph",
+     "id": "q158"
+    },
+    {
+     "cat": "ligature",
+     "exact": "final sentence",
+     "id": "q159"
+    }
+   ]
+  },
+  {
+   "book": "synthetic",
+   "page": 8,
+   "quotes": [
+    {
+     "cat": "ligature",
+     "exact": "page, offset from",
+     "id": "q160"
+    },
+    {
+     "cat": "line",
+     "exact": "P09 rotate90-cropbox-neg-origin top-left: the alpha amber anchor",
+     "id": "q161"
+    },
+    {
+     "cat": "word",
+     "exact": "paragraph",
+     "id": "q162"
+    },
+    {
+     "cat": "ligature",
+     "exact": "a final sentence",
+     "id": "q163"
+    },
+    {
+     "cat": "line",
+     "exact": "archive paragraph wraps across several lines so that quotes can span",
+     "id": "q164"
+    }
+   ]
+  },
+  {
+   "book": "synthetic",
+   "page": 9,
+   "quotes": [
+    {
+     "cat": "ligature",
+     "exact": "page, offset from",
+     "id": "q165"
+    },
+    {
+     "cat": "sentence",
+     "exact": "archive paragraph wraps across several lines so that quotes",
+     "id": "q166"
+    },
+    {
+     "cat": "line",
+     "exact": "P10 rotate270-landscape-cropbox top-left: the alpha",
+     "id": "q167"
+    },
+    {
+     "cat": "word",
+     "exact": "paragraph",
+     "id": "q168"
+    },
+    {
+     "cat": "ligature",
+     "exact": "a final",
+     "id": "q169"
+    }
+   ]
+  },
+  {
+   "book": "synthetic",
+   "page": 10,
+   "quotes": [
+    {
+     "cat": "ligature",
+     "exact": "page, offset from",
+     "id": "q170"
+    },
+    {
+     "cat": "sentence",
+     "exact": "across several lines so that quotes can span",
+     "id": "q171"
+    },
+    {
+     "cat": "line",
+     "exact": "the alpha amber anchor archive",
+     "id": "q172"
+    },
+    {
+     "cat": "word",
+     "exact": "paragraph",
+     "id": "q173"
+    },
+    {
+     "cat": "ligature",
+     "exact": "a final sentence",
+     "id": "q174"
+    }
+   ]
+  },
+  {
+   "book": "synthetic",
+   "page": 11,
+   "quotes": [
+    {
+     "cat": "ligature",
+     "exact": "The official office",
+     "id": "q175"
+    },
+    {
+     "cat": "hyphen",
+     "exact": "carefully hyphenated paragraph",
+     "id": "q176"
+    },
+    {
+     "cat": "math",
+     "exact": "P12 math: f(x) = x2 + 3x - 1, ∑ ai",
+     "id": "q177"
+    },
+    {
+     "cat": "sentence",
+     "exact": "The official office staff affirms the efficient flow of fluffy waffles; first finish the final floor fittings,",
+     "id": "q178"
+    },
+    {
+     "cat": "line",
+     "exact": "P12 ligatures: The official office staff affirms the efficient flow of fluffy waffles; first finish",
+     "id": "q179"
+    }
+   ]
+  },
+  {
+   "book": "synthetic",
+   "page": 12,
+   "quotes": [
+    {
+     "cat": "column",
+     "exact": "P13 right column: Attention layers",
+     "id": "q180"
+    },
+    {
+     "cat": "sentence",
+     "exact": "column: Attention layers replace recurrence with attention, so",
+     "id": "q181"
+    },
+    {
+     "cat": "line",
+     "exact": "P13 right column: Attention layers replace",
+     "id": "q182"
+    }
+   ]
+  }
+ ]
+}

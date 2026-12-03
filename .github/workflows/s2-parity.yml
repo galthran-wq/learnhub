@@ -1,0 +1,84 @@
+name: s2-parity
+
+# Spike S2: PDFKit side of the PDFKit vs pdf.js geometry/quote parity check.
+# Runs the Swift CLI in spikes/s2-pdf-parity/pdfkit on a standard macOS runner
+# and uploads JSON + PNGs. The pdf.js side and compare.py run locally.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "spikes/s2-pdf-parity/**"
+      - ".github/workflows/s2-parity.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: s2-parity-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  pdfkit:
+    name: PDFKit extraction (macOS)
+    runs-on: macos-15   # standard runner only: free on public repos. Never use -large/-xlarge.
+    timeout-minutes: 30
+    env:
+      SPIKE: spikes/s2-pdf-parity
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache test books
+        uses: actions/cache@v4
+        with:
+          path: .data/books
+          key: s2-books-v1
+
+      - name: Download test books (untrusted inputs, never committed)
+        id: books
+        run: |
+          set -u
+          declare -A URLS=(
+            [sicp]="https://github.com/sarabander/sicp-pdf/raw/master/sicp.pdf"
+            [thinkpython]="https://greenteapress.com/thinkpython2/thinkpython2.pdf"
+            [mcs]="https://courses.csail.mit.edu/6.042/spring18/mcs.pdf"
+            [attention]="https://arxiv.org/pdf/1706.03762"
+            [openstax-calc1]="https://assets.openstax.org/oscms-prodcms/media/documents/CalculusVolume1-OP.pdf"
+          )
+          ok="synthetic"
+          for b in "${!URLS[@]}"; do
+            f=".data/books/$b/book.pdf"
+            mkdir -p ".data/books/$b"
+            if [ ! -s "$f" ]; then
+              curl -fsSL --retry 3 -A "Mozilla/5.0 (learnhub-s2-spike)" -o "$f" "${URLS[$b]}" || rm -f "$f"
+            fi
+            if [ -s "$f" ] && head -c 5 "$f" | grep -q '%PDF'; then ok="$ok,$b"; else echo "::warning::could not download $b"; fi
+          done
+          ls -la .data/books/*/
+          echo "only=$ok" >> "$GITHUB_OUTPUT"
+
+      - name: Toolchain
+        run: |
+          sw_vers
+          swift --version
+          xcodebuild -version
+
+      - name: Build
+        run: swift build -c release --package-path "$SPIKE/pdfkit"
+
+      - name: Run PDFKit extraction
+        run: |
+          mkdir -p out/pdfkit
+          { sw_vers; swift --version; xcodebuild -version; } > out/pdfkit/toolchain.txt 2>&1
+          swift run -c release --package-path "$SPIKE/pdfkit" S2Parity \
+            --samples "$SPIKE/samples.json" --books .data/books --out out/pdfkit \
+            --only "${{ steps.books.outputs.only }}"
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: s2-pdfkit
+          path: out/pdfkit
+          if-no-files-found: error
