@@ -193,6 +193,64 @@ func renderInk(_ strokes: [InkStroke], size: CGSize) -> CGImage? {
     return ctx.makeImage()
 }
 
+// MARK: - ink debug mode: --ink-debug <dir> renders stroke variants and exits
+func countInk(_ img: CGImage) -> Int {
+    let w = img.width, h = img.height
+    let ctx = makeContext(w, h)
+    ctx.clear(CGRect(x: 0, y: 0, width: w, height: h))
+    ctx.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h))
+    guard let data = ctx.data else { return -1 }
+    let p = data.bindMemory(to: UInt8.self, capacity: ctx.bytesPerRow * h)
+    var n = 0
+    for y in 0..<h { for x in 0..<w where p[y * ctx.bytesPerRow + x * 4 + 3] > 60 { n += 1 } }
+    return n
+}
+
+if let dbg = argMap["ink-debug"] {
+    let dir = URL(fileURLWithPath: dbg)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    let line = [CGPoint(x: 20, y: 50), CGPoint(x: 180, y: 50)]
+    func pts(_ size: CGFloat, dt: Double, n: Int = 40) -> [PKStrokePoint] {
+        (0..<n).map { i in
+            let t = CGFloat(i) / CGFloat(n - 1)
+            return PKStrokePoint(location: CGPoint(x: line[0].x + (line[1].x - line[0].x) * t, y: 50 + 30 * t),
+                                 timeOffset: Double(i) * dt, size: CGSize(width: size, height: size),
+                                 opacity: 1, force: 1, azimuth: 0, altitude: .pi / 2)
+        }
+    }
+    var variants: [(String, PKInk, [PKStrokePoint])] = [
+        ("pen-1.5-dt0.01", PKInk(.pen, color: inkColor), pts(1.5, dt: 0.01)),
+        ("pen-6-dt0.01", PKInk(.pen, color: inkColor), pts(6, dt: 0.01)),
+        ("pen-6-dt0", PKInk(.pen, color: inkColor), pts(6, dt: 0)),
+        ("marker-10", PKInk(.marker, color: inkColor), pts(10, dt: 0.01)),
+        ("pencil-6", PKInk(.pencil, color: inkColor), pts(6, dt: 0.01)),
+        ("pen-black-6", PKInk(.pen, color: .black), pts(6, dt: 0.01)),
+    ]
+    if #available(macOS 14.0, *) {
+        variants.append(("monoline-4", PKInk(.monoline, color: inkColor), pts(4, dt: 0.01)))
+    }
+    for (name, ink, p) in variants {
+        let stroke = PKStroke(ink: ink, path: PKStrokePath(controlPoints: p, creationDate: Date()), transform: .identity, mask: nil)
+        let d = PKDrawing(strokes: [stroke])
+        let rect = CGRect(x: 0, y: 0, width: 200, height: 100)
+        var msg = "\(name): bounds=\(d.bounds) renderBounds=\(stroke.renderBounds) pathCount=\(stroke.path.count)"
+        for (mode, scale) in [("s1", CGFloat(1)), ("s2", CGFloat(2))] {
+            let img = d.image(from: rect, scale: scale)
+            var r = CGRect(origin: .zero, size: img.size)
+            if let cg = img.cgImage(forProposedRect: &r, context: nil, hints: nil) {
+                msg += " \(mode):\(cg.width)x\(cg.height) ink=\(countInk(cg))"
+                writePNG(cg, dir.appendingPathComponent("\(name)-\(mode).png"))
+            }
+            if let tiff = img.tiffRepresentation { try? tiff.write(to: dir.appendingPathComponent("\(name)-\(mode).tiff")) }
+        }
+        // interpolated points sanity
+        let ip = Array(stroke.path.interpolatedPoints(by: .distance(5)))
+        msg += " interp=\(ip.count) first=\(ip.first.map { "\($0.location) size \($0.size)" } ?? "-")"
+        print(msg)
+    }
+    exit(0)
+}
+
 // MARK: - main loop
 var docs: [String: PDFDocument] = [:]
 var pagesOut: [PageOut] = []

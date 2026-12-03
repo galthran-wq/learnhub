@@ -66,6 +66,12 @@ jobs:
       - name: Build
         run: swift build -c release --package-path "$SPIKE/pdfkit"
 
+      - name: PencilKit ink debug variants
+        run: |
+          swift run -c release --package-path "$SPIKE/pdfkit" S2Parity \
+            --samples "$SPIKE/samples.json" --books .data/books --out out/pdfkit \
+            --ink-debug out/pdfkit/ink-debug
+
       - name: Run PDFKit extraction
         run: |
           mkdir -p out/pdfkit

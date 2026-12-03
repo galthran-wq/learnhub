@@ -2,13 +2,13 @@
 // what pdf.js strings and DOM Ranges index by. Returns the normalized string
 // and, per output char, the source UTF-16 index.
 const FOLD = {
-  "‘": "'", "’": "'", "‚": "'", "‛": "'", "′": "'",
-  "“": '"', "”": '"', "„": '"', "″": '"',
-  "‐": "-", "‑": "-", "‒": "-", "–": "-", "—": "-",
-  "−": "-",
+  "\u2018": "'", "\u2019": "'", "\u201a": "'", "\u201b": "'", "\u2032": "'",
+  "\u201c": '"', "\u201d": '"', "\u201e": '"', "\u2033": '"',
+  "\u2010": "-", "\u2011": "-", "\u2012": "-", "\u2013": "-", "\u2014": "-",
+  "\u2212": "-",
 };
-const DROP = new Set(["­", "​", "‌", "‍", "﻿"]);
-const LINEBREAKS = new Set(["\n", "\r", " ", " "]);
+const DROP = new Set(["\u00ad", "\u200b", "\u200c", "\u200d", "\ufeff"]);
+const LINEBREAKS = new Set(["\n", "\r", "\u2028", "\u2029"]);
 const isSpace = (c) => /\s/u.test(c);
 const isLower = (c) => c !== c.toUpperCase() && c === c.toLowerCase();
 const isAlpha = (c) => /\p{L}/u.test(c);
