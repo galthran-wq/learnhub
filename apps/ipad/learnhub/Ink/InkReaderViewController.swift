@@ -30,6 +30,8 @@ final class InkReaderViewController: UIViewController, PDFPageOverlayViewProvide
     var currentTool: PKTool = PKInkingTool(.pen, color: .black, width: 2)
     var anyInput = LaunchFlags.anyInput
     var scaleFix = LaunchFlags.scaleFix
+    /// How to make PencilKit show strokes committed while zoomed: "drawing" | "zoom" | "none".
+    var refreshMode = UserDefaults.standard.string(forKey: "inkRefresh") ?? "drawing"
     private var pngWork: [Int: DispatchWorkItem] = [:]
     private var pool: [InkPageOverlay] = []
     var overlaysReused = 0
@@ -208,6 +210,8 @@ final class InkReaderViewController: UIViewController, PDFPageOverlayViewProvide
     func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
         guard let overlay = canvasView.inkOverlay, !overlay.isLoading else { return }
         overlay.dirty = true
+        let mode = refreshMode
+        DispatchQueue.main.async { overlay.refreshRender(mode: mode) }
         // .pkdrawing immediately (a few ms), PNG debounced.
         store.saveDrawing(canvasView.drawing, pageIndex: overlay.pageIndex)
         pngWork[overlay.pageIndex]?.cancel()

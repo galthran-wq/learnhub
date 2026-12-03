@@ -141,6 +141,9 @@ final class InkDebugController: NSObject, UITextFieldDelegate {
         case "picker":
             r.showToolPicker(args.first != "off")
             return ["ok": true, "visible": r.toolPicker.isVisible]
+        case "refresh":
+            r.refreshMode = args.first ?? "drawing"
+            return ["ok": true, "refreshMode": r.refreshMode]
         case "scalefix":
             r.scaleFix = args.first != "off"
             if r.scaleFix { r.updateAllRenderScales() } else { r.resetRenderScale() }

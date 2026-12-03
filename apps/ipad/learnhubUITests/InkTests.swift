@@ -60,6 +60,37 @@ final class InkTests: InkTestCase {
         return err
     }
 
+    // MARK: 0. Writing while zoomed (run alone under `simctl io recordVideo` in CI)
+
+    /// Slow strokes at 4x with each refresh mode; screenshots after each. The CI video shows the live stroke.
+    func test0_WriteWhileZoomedVideo() throws {
+        launch(reset: true)
+        cmd("goto 2")
+        sleep(1)
+        cmd("zoom 4 2 130 200")
+        sleep(3)
+        cmd("tool pen 3 #FF8000")
+        var res: [String: Any] = [:]
+        for (i, mode) in ["none", "drawing", "zoom"].enumerated() {
+            cmd("refresh \(mode)")
+            let m = map(pageInfo(2))
+            let y = CGFloat(180 + 15 * i)
+            let o = app.coordinate(withNormalizedOffset: .zero)
+            let a = m.screen(CGPoint(x: 105, y: y)), b = m.screen(CGPoint(x: 155, y: y + 8))
+            o.withOffset(CGVector(dx: a.x, dy: a.y)).press(forDuration: 0.3, thenDragTo: o.withOffset(CGVector(dx: b.x, dy: b.y)),
+                                                          withVelocity: XCUIGestureVelocity(rawValue: 120), thenHoldForDuration: 1.5)
+            sleep(2)
+            let shot = shot("t0-\(i + 1)-zoom4x-after-stroke-refresh-\(mode)")
+            let winW = CGFloat(rect(cmd("dump")["window"]).width)
+            let px = Pixels(screenshot: shot, windowWidth: winW)!
+            let region = m.screen(CGRect(x: 95, y: y - 8, width: 70, height: 24))
+            let st = px.stats(in: region) { r, g, b, _ in r > 200 && g > 90 && g < 180 && b < 90 }
+            res[mode] = ["orangePixels": st.count]
+        }
+        measurements["writeWhileZoomed"] = res
+        attachJSON(cmd("dump 2"), name: "t0-dump-p2.json")
+    }
+
     // MARK: 1. Strokes stay put through scroll and zoom
 
     func test1_StrokesStayPutThroughScrollAndZoom() throws {
@@ -143,13 +174,15 @@ final class InkTests: InkTestCase {
         let z4 = map(pageInfo(2))
         cmd("tool pen 3 #FF8000")
         drag(z4.screen(CGPoint(x: 120, y: 225)), z4.screen(CGPoint(x: 140, y: 225)))
-        sleep(1)
+        sleep(2)
         let tick = strokes(pageInfo(2)).last.map { rect($0["path"]) } ?? .null
         measurements["t1-4x-written-tick"] = arr(tick)
         XCTAssertEqual(Double(tick.minX), 120, accuracy: 1.5)
         XCTAssertEqual(Double(tick.minY), 225, accuracy: 1.5)
         XCTAssertEqual(Double(tick.maxX), 140, accuracy: 1.5)
         shot("t1-08-zoom4x-written")
+        // Regression check: a stroke committed at 4x must be drawn right away (zoomScale fix side effect).
+        checkOnScreen("t1-4x-tick-visible", page: 2, model: tick.insetBy(dx: -1.6, dy: -1.6), pred: Ink.orange, tol: 2)
 
         cmd("zoom 1")
         cmd("goto 2")

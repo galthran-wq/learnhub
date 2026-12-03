@@ -98,6 +98,28 @@ final class InkPageOverlay: UIView {
         renderMag = k
         layoutCanvas()
     }
+
+    /// S1 finding: with zoomScale != 1, a stroke committed while zoomed is stored but not drawn until the
+    /// canvas re-renders. Two ways to force that; `mode` is chosen by InkReaderViewController.refreshMode.
+    func refreshRender(mode: String) {
+        guard renderMag > 1.01 else { return }
+        switch mode {
+        case "drawing":
+            isLoading = true
+            let d = canvas.drawing
+            canvas.drawing = PKDrawing()
+            canvas.drawing = d
+            isLoading = false
+        case "zoom":
+            let k = renderMag
+            renderMag = 1
+            layoutCanvas()
+            renderMag = k
+            layoutCanvas()
+        default:
+            break
+        }
+    }
 }
 
 /// Display size of a page in points: effective CropBox, rotation applied (spikes/s2-pdf-parity).
