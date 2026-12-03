@@ -51,17 +51,30 @@ jobs:
           xcrun simctl list runtimes
           udid=$(xcrun simctl list devices available -j | python3 -I scripts/pick_simulator.py)
           echo "udid=$udid" >> "$GITHUB_OUTPUT"
-          xcrun simctl boot "$udid" || true   # pre-boot so test timing excludes cold boot
+      - name: Boot simulator
+        run: |
+          # Separate step so boot time shows up on its own in the timings.
+          xcrun simctl boot "${{ steps.sim.outputs.udid }}" || true
+          xcrun simctl bootstatus "${{ steps.sim.outputs.udid }}" -b
 
-      - name: Build and test
+      - name: Build for testing
         run: |
           set -o pipefail
-          xcodebuild test \
+          xcodebuild build-for-testing \
+            -project learnhub.xcodeproj -scheme learnhub \
+            -destination "id=${{ steps.sim.outputs.udid }}" \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            | xcbeautify --renderer github-actions
+
+      - name: Run UI tests
+        run: |
+          set -o pipefail
+          xcodebuild test-without-building \
             -project learnhub.xcodeproj -scheme learnhub \
             -destination "id=${{ steps.sim.outputs.udid }}" \
             -derivedDataPath build/DerivedData \
             -resultBundlePath build/TestResults.xcresult \
-            CODE_SIGNING_ALLOWED=NO \
             | xcbeautify --renderer github-actions
 
       - name: Export screenshots from xcresult

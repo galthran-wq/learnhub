@@ -11,13 +11,17 @@ raw="$out/.raw"; mkdir -p "$raw"
 xcrun xcresulttool export attachments --path "$result" --output-path "$raw"
 # manifest.json: [{testIdentifier, attachments:[{exportedFileName, suggestedHumanReadableName, ...}]}]
 python3 -I - "$raw" "$out" <<'PY'
-import json, os, shutil, sys
+import json, os, re, shutil, sys
 raw, out = sys.argv[1], sys.argv[2]
 manifest = json.load(open(os.path.join(raw, "manifest.json")))
 for test in manifest:
     for a in test.get("attachments", []):
         src = os.path.join(raw, a["exportedFileName"])
         name = a.get("suggestedHumanReadableName") or a["exportedFileName"]
+        # "01-launch_0_<UUID>.png" -> "01-launch.png" (keep suffix if it would collide)
+        stem, ext = os.path.splitext(name)
+        short = re.sub(r"_\d+_[0-9A-Fa-f-]{36}$", "", stem) + ext
+        name = short if not os.path.exists(os.path.join(out, short)) else name
         dst = os.path.join(out, name.replace("/", "_"))
         shutil.copy(src, dst)
         print(f"{test.get('testIdentifier')}: {os.path.basename(dst)}")
