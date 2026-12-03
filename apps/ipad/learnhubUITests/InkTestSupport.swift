@@ -36,7 +36,12 @@ class InkTestCase: XCTestCase {
     func cmd(_ command: String, file: StaticString = #filePath, line: UInt = #line) -> [String: Any] {
         seq += 1
         let field = app.textFields["dbgCmd"]
-        field.tap()
+        // The tap occasionally doesn't give the field keyboard focus (typeText then fails): retry.
+        for _ in 0..<4 {
+            field.tap()
+            if (field.value(forKey: "hasKeyboardFocus") as? Bool) == true { break }
+            usleep(500_000)
+        }
         field.typeText("\(seq) \(command)\n")
         let out = app.staticTexts["dbgOut"]
         let prefix = "\(seq)|"

@@ -366,6 +366,9 @@ final class InkDebugController: NSObject, UITextFieldDelegate {
         memStart = physFootprintMB(); memPeak = memStart
         createdAtStart = r.overlaysCreated
         r.maxLiveOverlays = r.overlays.count
+        // PDFKit exposes page/annotation accessibility elements; with link-heavy PDFs (thinkpython2)
+        // XCUITest snapshots fail while they churn. Hide them for the duration of the scroll.
+        r.pdfView.accessibilityElementsHidden = true
         status.text = "autoscroll:running"
         status.accessibilityLabel = status.text
         let l = CADisplayLink(target: self, selector: #selector(tick(_:)))
@@ -422,6 +425,7 @@ final class InkDebugController: NSObject, UITextFieldDelegate {
             "slowFramesOver100ms": worstFrames.count,
             "overlaysEnabled": !LaunchFlags.noOverlays,
         ]
+        r.pdfView.accessibilityElementsHidden = false
         status.text = "autoscroll:done"
         status.accessibilityLabel = status.text
     }
