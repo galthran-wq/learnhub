@@ -38,23 +38,22 @@ jobs:
       - name: Download test books (untrusted inputs, never committed)
         id: books
         run: |
-          set -u
-          declare -A URLS=(
-            [sicp]="https://github.com/sarabander/sicp-pdf/raw/master/sicp.pdf"
-            [thinkpython]="https://greenteapress.com/thinkpython2/thinkpython2.pdf"
-            [mcs]="https://courses.csail.mit.edu/6.042/spring18/mcs.pdf"
-            [attention]="https://arxiv.org/pdf/1706.03762"
-            [openstax-calc1]="https://assets.openstax.org/oscms-prodcms/media/documents/CalculusVolume1-OP.pdf"
-          )
+          # macOS ships bash 3.2: no associative arrays
           ok="synthetic"
-          for b in "${!URLS[@]}"; do
+          while read -r b url; do
             f=".data/books/$b/book.pdf"
             mkdir -p ".data/books/$b"
             if [ ! -s "$f" ]; then
-              curl -fsSL --retry 3 -A "Mozilla/5.0 (learnhub-s2-spike)" -o "$f" "${URLS[$b]}" || rm -f "$f"
+              curl -fsSL --retry 3 -A "Mozilla/5.0 (learnhub-s2-spike)" -o "$f" "$url" || rm -f "$f"
             fi
             if [ -s "$f" ] && head -c 5 "$f" | grep -q '%PDF'; then ok="$ok,$b"; else echo "::warning::could not download $b"; fi
-          done
+          done <<'LIST'
+          sicp https://github.com/sarabander/sicp-pdf/raw/master/sicp.pdf
+          thinkpython https://greenteapress.com/thinkpython2/thinkpython2.pdf
+          mcs https://courses.csail.mit.edu/6.042/spring18/mcs.pdf
+          attention https://arxiv.org/pdf/1706.03762
+          openstax-calc1 https://assets.openstax.org/oscms-prodcms/media/documents/CalculusVolume1-OP.pdf
+          LIST
           ls -la .data/books/*/
           echo "only=$ok" >> "$GITHUB_OUTPUT"
 
