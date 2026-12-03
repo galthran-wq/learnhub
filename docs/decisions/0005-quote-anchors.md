@@ -33,5 +33,35 @@ An anchor is `{source, page, quote{exact, prefix, suffix}, position?, rects?}`, 
 - [prior-art-reader-agent-tools](../research/2026-12-03-prior-art-reader-agent-tools.md)
 - [ipad-platform-and-ink §Anchoring](../research/2026-12-03-ipad-platform-and-ink.md)
 
+## Spike results (2026-12-03)
+**S3 (quote verification): PASS.**
+- Tuning set: 97.7% correct. Held-out set: 98.7%. **0 wrong highlights** over 610 cases on 5 books.
+- About 0.14 ms per verification.
+- Details: [spikes/s3-quote-verification](../../spikes/s3-quote-verification/README.md).
+
+**S2 (PDFKit vs pdf.js): PASS with conditions.**
+- Page boxes match on 53/53 pages.
+- Highlight x-edges agree within 1 pt on 96.6% of quotes, within 2 pt on 99.4%.
+- PDFKit's text order differs on about 2% of quotes, and it drops spaces on some books.
+- Details: [spikes/s2-pdf-parity](../../spikes/s2-pdf-parity/README.md).
+
+**Refinements adopted from these results:**
+- **Normalization (all engines):**
+  - NFKC, then keep only letters and digits, lowercased;
+  - strip C0 control characters;
+  - matches must start and end on word boundaries; a change in font size or baseline also counts as a boundary;
+  - quotes shorter than 16 chars must also match punctuation;
+  - a space-insensitive fallback level.
+- **`page` is the 1-based physical page index,** not the printed label. The AI is told this.
+- **Search order:** hinted page → ±3 pages → whole document. Only quotes of at least 20 chars and 4 words are moved off the hinted page.
+- **`occurrence`** is 1-based, in reading order, on the hinted page.
+- **Quotes may contain `…`:** head and tail are matched in order, and the anchor stores the full passage.
+- **Quotes crossing a page break** get an optional `continued: {page, position, rects}`.
+- **`rects`** are stored in *display page space* (CropBox-relative, rotation applied, top-left origin, points), one rect per visual line, computed with the median line height. They are **the fallback whenever a reader's own text search fails** (different text order, private-use glyphs).
+- **Highlight height is engine-specific** (PDFKit line boxes are taller). Only the x-edges and the line are contractual.
+- **Tool result shape:** `{status: ok|corrected|ambiguous|not_found, page, occurrence, start, end, rects, corrected_from?, continued?, candidates? (ambiguous), suggestion? (not_found; never highlighted), reason}`.
+- **Known edge case:** fonts that map glyphs to private-use code points (seen in SICP). The server decodes the known cases; readers fall back to `rects`.
+- **Untested:** scanned PDFs, real two-column body text, vertical CJK text, `/UserUnit`.
+
 ## Revisit when
 - Quote resolution fails often on real textbooks; measure this in Phase 2 tests.

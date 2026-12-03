@@ -12,4 +12,4 @@ Decisions: [0014](../decisions/0014-ios-builds-in-cloud.md)
 
   CI uploads screenshots and recordings for review.
 - **Cross-reader parity:** the same pages are rendered in PDFKit (on CI) and pdf.js (Linux), and highlight rectangles and ink overlay positions are compared numerically (spike S2).
-- **Only you can judge:** real Pencil feel and latency on the device, and palm rejection. These are checked through TestFlight builds.
+- **Only you can judge:** real Pencil feel and latency on the device, and palm rejection. These are checked on a sideloaded build ([apps/ipad/INSTALL.md](../../apps/ipad/INSTALL.md)).

@@ -35,6 +35,10 @@ These are plain Python functions in one tool list (pydantic-ai tools) and are in
 | `bash` | `cmd` (sandboxed; cwd = project repo) | server sandbox: grep, SVG generation, Python and plots |
 
 ## Quote verification
+Verified by spike S3: 0 wrong highlights over 610 cases. Full rules are in [0005](../decisions/0005-quote-anchors.md).
+
+Result shape: `{status: ok|corrected|ambiguous|not_found, page, occurrence, start, end, rects, corrected_from?, continued?, candidates?, suggestion?, reason}`. A `suggestion` (the nearest passage for a `not_found`) is never highlighted.
+
 - Try an exact match on the given page first, then a normalized match, then search the whole document. If the match turns up on another page, return `corrected_from`.
 - **If the quote is ambiguous, ask for `occurrence`. If it isn't found, refuse.** Never guess coordinates.
 - `navigate` with an unverified quote still goes to the page but doesn't highlight, and tells the model why.

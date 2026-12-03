@@ -36,7 +36,7 @@ Backup: nightly git push of each workspace to a private remote, plus an object-s
 - read and write the same annotation files ([02 §Anchor](02-workspace-and-formats.md)), anchored by **quote**, not coordinates, so each reader resolves the quote with its own text engine;
 - implement the same small reader-tool interface (`navigate`, `highlight`, `get_view_state`).
 
-**Same PDF, same geometry?** Both readers render the same PDF file. Page sizes and coordinates (PDF points, CropBox) are defined by the file, so positions should match. Glyph rendering (anti-aliasing, font hinting) will differ slightly, which is cosmetic. Edge cases (CropBox vs MediaBox, rotated pages, odd page sizes) can break alignment of ink and highlights. **This is verified in spike S2** ([08](08-roadmap.md)) before anything is built on it.
+**Same PDF, same geometry?** Both readers render the same PDF file. Page sizes and coordinates (PDF points, CropBox) are defined by the file, so positions should match. Glyph rendering (anti-aliasing, font hinting) will differ slightly, which is cosmetic. Edge cases (CropBox vs MediaBox, rotated pages, odd page sizes) can break alignment of ink and highlights. **Verified by spike S2 (PASS):** page boxes match on 53/53 pages, including rotated and cropped ones, and overlays line up within 0.2 pt. The PDFKit quirks found (taller line boxes, a different text order on about 2% of quotes) are handled by the rules in [0002](../decisions/0002-native-ipad-reader.md) and [0005](../decisions/0005-quote-anchors.md).
 
 The server stays the single authority for quote verification ([04 §Quote verification](04-agent-and-tools.md)). The cost is that the reader UI exists twice (native and web); that duplication is kept deliberately small.
 

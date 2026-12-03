@@ -26,6 +26,15 @@ The user requires writing **directly on the scrolling PDF** with the Pencil, as 
 - [ipad-platform-and-ink](../research/2026-12-03-ipad-platform-and-ink.md)
 - [perplexity-landscape §Platform](../research/2026-12-03-perplexity-landscape.md)
 
+## Spike results (2026-12-03)
+**S2: PASS with conditions.** Both engines agree on page geometry, and overlays line up within 0.2 pt. See [spikes/s2-pdf-parity](../../spikes/s2-pdf-parity/README.md).
+
+**Implementation rules from the spike:**
+- **On iPad,** resolve quotes with `page.string` + our normalizer + `page.selection(for: NSRange)`. **Never use `findString`:** it missed 28% of quotes, including every hyphen-broken one, and sometimes returned the wrong occurrence. **Never use `characterBounds(at:)`:** it uses a different index space. Merge PDFKit's per-line segments.
+- **On the PC,** compute highlight rects from pdf.js glyph geometry, or use the cached `rects`. Not from text-layer DOM rects, which were within 1 pt on only 63% of quotes.
+
+**S5** ([apps/ipad](../../apps/ipad/README.md)) showed that PDFKit renders and scrolls in the simulator on CI.
+
 ## Revisit when
 - You need to **edit** ink off the iPad (PC, iPhone). Middle ground: a small shared ink core in Rust compiled to native code and Wasm (months, not years).
 - The Phase 1 ink spike shows PDFKit + PencilKit can't meet the bar (flicker, lag, data loss).

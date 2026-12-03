@@ -36,12 +36,14 @@ Decisions: [0001](../decisions/0001-workspace-is-a-git-repo.md), [0005](../decis
 
 ## Page text (canonical)
 - Extracted on upload with PyMuPDF into `pages/NNNN.txt`. This is the single canonical text that the server and both readers match against.
-- Normalize before comparing:
-  - NFKC;
-  - casefold (for matching only);
-  - collapse whitespace;
-  - remove soft hyphens and rejoin hyphenated line breaks;
-  - drop stray line numbers and page numbers.
+- Normalize before comparing (verified by spike S3):
+  - NFKC, then keep only letters and digits, lowercased;
+  - strip C0 control characters;
+  - rejoin hyphenated line breaks;
+  - matches must start and end on word boundaries; a change in font size or baseline also counts as a boundary;
+  - quotes shorter than 16 chars must also match punctuation;
+  - a space-insensitive fallback level.
+- A matching index is cached next to `pages/` (about 5–7 s to build per 1,000-page book, once on upload).
 
 ## Anchor and annotation (W3C Web Annotation style)
 ```json
@@ -62,8 +64,11 @@ Decisions: [0001](../decisions/0001-workspace-is-a-git-repo.md), [0005](../decis
   "thread": "thr_…"
 }
 ```
+- `page` is the **1-based physical page index**, not the printed page label.
 - `position` holds character offsets within that page's canonical text.
-- `rects` are in PDF points (origin top-left) and serve only as a fallback.
+- `rects` are in **display page space** (CropBox-relative, rotation applied, top-left origin, points), one per visual line. They are the fallback whenever a reader's own text search fails.
+- `continued: {page, position, rects}` (optional) is set when a quote crosses a page break.
+- The quote may contain `…`; the anchor then covers the full passage from head to tail.
 - Each reader resolves `quote` to rectangles with its own text engine ([03](03-reader-and-ink.md)).
 - Removing an annotation deletes its line; git keeps the history.
 

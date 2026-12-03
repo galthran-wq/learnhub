@@ -47,8 +47,8 @@ Each pdf.js page is a stack of layers (bottom to top):
 | `on_select / on_highlight / on_ink_saved` | reader → server | user events |
 
 Turning a quote into rectangles on screen:
-- **iPad:** PDFKit `findString`/`PDFSelection` on the page, matched against the normalized quote.
-- **PC:** pdf.js text layer with the same normalization.
+- **iPad:** `page.string` + the shared normalizer + `page.selection(for: NSRange)`, with per-line segments merged. Never use `findString` or `characterBounds` (spike S2).
+- **PC:** rectangles from pdf.js glyph geometry (not text-layer DOM rects), with the same normalizer.
 - Both fall back to the cached `rects`.
 
 ## Risks
