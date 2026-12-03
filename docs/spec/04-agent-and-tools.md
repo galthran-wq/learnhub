@@ -45,6 +45,6 @@ Result shape: `{status: ok|corrected|ambiguous|not_found, page, occurrence, star
 
 ## Execution model
 - Server tools run inside the agent loop.
-- Client tools are sent to the connected client over a WebSocket with a `request_id` and timeout. With no client connected, they return `"no reader connected"`.
+- Client tools are sent to the connected client over a WebSocket as `{id, type, payload}`, the same messages the iPad shell's bridge uses ([0003](../decisions/0003-swift-shell-not-capacitor.md)). The caller times out; with no client connected, they return `"no reader connected"`.
 - Each AI turn that changes files becomes **one git commit** (`ai: …`). Undo means reverting that commit.
 - AI highlights appear immediately in a distinct "AI" style, and you can reject each one with one tap.

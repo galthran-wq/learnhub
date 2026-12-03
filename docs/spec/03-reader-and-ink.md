@@ -14,9 +14,19 @@ There are two readers with one behaviour: a **native reader on the iPad** (PDFKi
   - "ask AI about this", which sends the selection with its quote, prefix and suffix to the chat.
 - **Annotation list** per source and per project: filter by colour or author, jump on tap. This is the old Acrobat comments panel.
 - **AI highlights** are visually distinct (style or badge) and can be removed with one tap.
-- **Back stack:** every jump (from the AI, a citation link or the list) can be undone with "← back".
+- **Back stack:** every jump (from the AI, a citation link or the list) can be undone with "← back". It stores page numbers (PDFKit's saved positions drifted by pages in S4).
 - **Attached artifacts** appear as margin markers at their anchor; tap to open.
 - **Keyboard first on iPad:** shortcuts for highlight, comment, ask AI, next/previous annotation, back, switching tabs.
+
+| Shortcut | Action |
+|---|---|
+| ⌘↓ / ⌘↑ | next / previous page |
+| ⌘[ | back |
+| ⌘⇧H | highlight the selection (⌘H is the system Home shortcut) |
+| ⌘J | ask AI about the selection |
+| ⌘L | focus the chat input; again to return to the reader |
+| ⌘\\ | show or hide the side panel |
+| Esc | return to the reader (unverified in the simulator) |
 
 ## iPad only: ink
 - Write **directly on the PDF while it scrolls and zooms**, like Goodnotes, through PencilKit on each page (`PDFPageOverlayViewProvider`).
@@ -44,12 +54,14 @@ Each pdf.js page is a stack of layers (bottom to top):
 | `view_state()` | server → reader → server | current source, page, zoom, visible pages, selection |
 | `navigate(source, page?, annotation?, quote?)` | server → reader | jump, and push onto the back stack |
 | `render_annotations(source)` | reader ← files | draw annotations from `annotations/<source>.jsonl`, turning quotes into rectangles locally |
-| `on_select / on_highlight / on_ink_saved` | reader → server | user events |
+| `back()` | server → reader | pop the back stack |
+| `pageChanged / selectionChanged / highlightAdded / on_ink_saved` | reader → panels and server | user events (selection is debounced) |
 
 Turning a quote into rectangles on screen:
 - **iPad:** `page.string` + the shared normalizer + `page.selection(for: NSRange)`, with per-line segments merged. Never use `findString` or `characterBounds` (spike S2).
 - **PC:** rectangles from pdf.js glyph geometry (not text-layer DOM rects), with the same normalizer.
 - Both fall back to the cached `rects`.
+- "Ask AI about this" puts a quote card (text, page, prefix, suffix) in the chat, which is attached to the next message.
 
 ## Risks
 The riskiest parts are verified first by spikes **S1** (live ink on a scrolling PDF), **S2** (PDFKit and pdf.js geometry and quote parity) and **S4** (the native reader + web panel shell). Pass/fail checks are in [08](08-roadmap.md).

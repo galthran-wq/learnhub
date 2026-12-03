@@ -45,6 +45,11 @@ An anchor is `{source, page, quote{exact, prefix, suffix}, position?, rects?}`, 
 - PDFKit's text order differs on about 2% of quotes, and it drops spaces on some books.
 - Details: [spikes/s2-pdf-parity](../../spikes/s2-pdf-parity/README.md).
 
+**S4 (highlights in the iPad shell): PASS.**
+- A Swift port of the S3 normalizer over `page.string`, then `page.selection(for: NSRange)`, put 5/5 test quotes at the expected x-edges (0.00 pt off), including a line break, ligatures and case/punctuation variants.
+- `prefix`/`suffix` only break ties between matches. A repeated quote without them returns `ambiguous`; a made-up one returns `not_found`.
+- Details: [apps/ipad/S4-RESULTS.md](../../apps/ipad/S4-RESULTS.md).
+
 **Refinements adopted from these results:**
 - **Normalization (all engines):**
   - NFKC, then keep only letters and digits, lowercased;
