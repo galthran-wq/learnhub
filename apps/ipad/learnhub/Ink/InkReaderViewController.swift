@@ -12,6 +12,7 @@ enum LaunchFlags {
     static var anyInput: Bool { args.contains("-uiTestAnyInput") }
     static var debug: Bool { args.contains("-uiTestDebug") }
     static var resetInk: Bool { args.contains("-uiTestResetInk") }
+    static var noOverlays: Bool { args.contains("-noInkOverlays") }   // perf baseline: plain PDFView
     static var scaleFix: Bool { UserDefaults.standard.object(forKey: "inkScaleFix") as? Bool ?? true }
 }
 
@@ -66,7 +67,7 @@ final class InkReaderViewController: UIViewController, PDFPageOverlayViewProvide
         pdfView.usePageViewController(false)
         pdfView.autoScales = true
         // Must be set before the document so PDFKit asks for overlays for the first pages.
-        pdfView.pageOverlayViewProvider = self
+        if !LaunchFlags.noOverlays { pdfView.pageOverlayViewProvider = self }
         // Markup mode: PDFView stops using its own gestures (text selection etc.) on the page so the overlays get the Pencil.
         pdfView.isInMarkupMode = true
         if let url = documentURL, let doc = PDFDocument(url: url) {
@@ -219,36 +220,45 @@ final class InkReaderViewController: UIViewController, PDFPageOverlayViewProvide
         for o in overlays.values { o.canvas.tool = currentTool }
     }
 
-    func setTool(_ tool: PKTool) {
+    /// viaPicker: false keeps the exact width (the picker snaps widths to its presets).
+    func setTool(_ tool: PKTool, viaPicker: Bool = true) {
         currentTool = tool
-        toolPicker.selectedTool = tool
+        if viaPicker { toolPicker.selectedTool = tool }
         for o in overlays.values { o.canvas.tool = tool }
     }
 
     // MARK: Zoom sharpness
 
+    private var scaleWork: DispatchWorkItem?
+
     @objc private func scaleChanged() {
         guard scaleFix else { return }
-        // Let PDFKit finish laying out the zoomed page views first.
-        DispatchQueue.main.async { for o in self.overlays.values { self.updateRenderScale(o) } }
+        // Re-render once the zoom settles (PDFKit re-renders its own tiles the same way).
+        scaleWork?.cancel()
+        let w = DispatchWorkItem { [weak self] in self?.updateAllRenderScales() }
+        scaleWork = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: w)
+    }
+
+    func updateAllRenderScales() {
+        for o in overlays.values { updateRenderScale(o) }
     }
 
     /// On-screen points per page point for this overlay.
     func magnification(_ o: InkPageOverlay) -> CGFloat {
-        let r = o.canvas.convert(o.canvas.bounds, to: nil)
+        let r = o.convert(o.bounds, to: nil)
         return r.width / max(o.pageSize.width, 1)
     }
 
     func updateRenderScale(_ o: InkPageOverlay) {
-        let screen = view.window?.screen.scale ?? UIScreen.main.scale
+        guard o.window != nil else { return }
         let m = magnification(o)
         guard m.isFinite, m > 0 else { return }
-        o.setRenderScale(screen * max(1, m))
+        o.setRenderMagnification(scaleFix ? m : 1)
     }
 
     func resetRenderScale() {
-        let screen = view.window?.screen.scale ?? UIScreen.main.scale
-        for o in overlays.values { o.setRenderScale(screen) }
+        for o in overlays.values { o.setRenderMagnification(1) }
     }
 }
 

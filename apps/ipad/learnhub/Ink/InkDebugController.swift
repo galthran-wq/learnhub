@@ -131,7 +131,7 @@ final class InkDebugController: NSObject, UITextFieldDelegate {
             case "monoline": tool = PKInkingTool(.monoline, color: color, width: width)
             default: tool = PKInkingTool(.pen, color: color, width: width)
             }
-            r.setTool(tool)
+            r.setTool(tool, viaPicker: false)
             var res: [String: Any] = ["ok": true]
             if let t = tool as? PKInkingTool {
                 res["width"] = Double(t.width)
@@ -143,7 +143,7 @@ final class InkDebugController: NSObject, UITextFieldDelegate {
             return ["ok": true, "visible": r.toolPicker.isVisible]
         case "scalefix":
             r.scaleFix = args.first != "off"
-            if r.scaleFix { for o in r.overlays.values { r.updateRenderScale(o) } } else { r.resetRenderScale() }
+            if r.scaleFix { r.updateAllRenderScales() } else { r.resetRenderScale() }
             return ["ok": true, "scaleFix": r.scaleFix]
         case "dump":
             let pages = args.compactMap { Int($0) }.map { $0 - 1 }
@@ -239,7 +239,8 @@ final class InkDebugController: NSObject, UITextFieldDelegate {
                 info["overlayBounds"] = rectArray(o.bounds)
                 info["canvasScale"] = [Double(o.canvasScale.width), Double(o.canvasScale.height)]
                 info["canvasFrameWin"] = rectArray(o.canvas.convert(o.canvas.bounds, to: nil))
-                info["canvasContentScale"] = Double(o.canvas.contentScaleFactor)
+                info["renderMag"] = Double(o.renderMag)
+                info["canvasZoomScale"] = Double(o.canvas.zoomScale)
                 info["magnification"] = Double(r.magnification(o))
                 info["createdCount"] = r.createdPerPage[idx] ?? 0
             } else {
@@ -321,6 +322,7 @@ final class InkDebugController: NSObject, UITextFieldDelegate {
     private var frameDts: [Double] = []
     private var expectedDts: [Double] = []
     private var memPeak = 0.0
+    private var worstFrames: [[Double]] = []   // [t s, frame ms, page] for frames > 100 ms
     private var memStart = 0.0
     private var createdAtStart = 0
     var perfResult: [String: Any] = [:]
@@ -332,7 +334,7 @@ final class InkDebugController: NSObject, UITextFieldDelegate {
         r.pdfView.go(to: r.document!.page(at: 0)!)
         self.speed = speed
         offsetY = sv.contentOffset.y
-        frameDts = []; expectedDts = []
+        frameDts = []; expectedDts = []; worstFrames = []
         lastTs = 0
         memStart = physFootprintMB(); memPeak = memStart
         createdAtStart = r.overlaysCreated
@@ -351,6 +353,8 @@ final class InkDebugController: NSObject, UITextFieldDelegate {
         let dt = l.timestamp - lastTs
         lastTs = l.timestamp
         frameDts.append(dt)
+        if dt > 0.1 { worstFrames.append([((l.timestamp - startTs) * 100).rounded() / 100, (dt * 1000).rounded(),
+                                          Double(r.pdfView.currentPage.map { r.document!.index(for: $0) + 1 } ?? 0)]) }
         expectedDts.append(l.duration)
         if frameDts.count % 20 == 0 { memPeak = max(memPeak, physFootprintMB()) }
         offsetY += speed * CGFloat(dt)
@@ -387,6 +391,9 @@ final class InkDebugController: NSObject, UITextFieldDelegate {
             "memStartMB": memStart, "memPeakMB": memPeak, "memEndMB": physFootprintMB(),
             "overlaysCreatedDuringScroll": r.overlaysCreated - createdAtStart,
             "maxLiveOverlaysDuringScroll": r.maxLiveOverlays,
+            "slowFrames": Array(worstFrames.sorted { $0[1] > $1[1] }.prefix(12)),
+            "slowFramesOver100ms": worstFrames.count,
+            "overlaysEnabled": !LaunchFlags.noOverlays,
         ]
         status.text = "autoscroll:done"
         status.accessibilityLabel = status.text

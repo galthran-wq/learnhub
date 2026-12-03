@@ -3,13 +3,19 @@ import PencilKit
 import UIKit
 
 /// The view PDFKit puts over one page (via `PDFPageOverlayViewProvider`). It hosts a transparent
-/// `PKCanvasView` whose *bounds* are always the page's display size in points, so the drawing's
-/// coordinates are page display space no matter how PDFKit sizes the overlay. Any size mismatch is
-/// absorbed by a scale transform (identity in practice; reported by the debug dump).
+/// `PKCanvasView` whose *content* coordinates are always the page's display space in points, so the
+/// drawing is stored in page display space no matter how PDFKit sizes or zooms the overlay.
+///
+/// Sharpness: PDFView zooms by scaling its document view, so a plain canvas is rasterised at
+/// 1 pt = screenScale px and then upscaled (blurry at 2-4x). Instead the canvas is laid out at k times the
+/// page size inside a `scaler` view transformed by 1/k, and uses its own `zoomScale = k`, where k is the
+/// on-screen magnification. PencilKit then renders strokes natively at the final resolution.
 final class InkPageOverlay: UIView {
     let pageIndex: Int
     let pageSize: CGSize          // display space, pt
     let canvas = PKCanvasView()
+    private let scaler = UIView()
+    private(set) var renderMag: CGFloat = 1
     var dirty = false
     var isLoading = false
 
@@ -21,17 +27,21 @@ final class InkPageOverlay: UIView {
         isOpaque = false
         // The page is always white paper: never let PencilKit invert ink colours for dark mode.
         overrideUserInterfaceStyle = .light
+        scaler.backgroundColor = .clear
+        scaler.isOpaque = false
         canvas.backgroundColor = .clear
         canvas.isOpaque = false
         canvas.isScrollEnabled = false          // fingers must reach PDFView's scroll view
         canvas.minimumZoomScale = 1
         canvas.maximumZoomScale = 1
+        canvas.bouncesZoom = false
         canvas.contentInsetAdjustmentBehavior = .never
         canvas.showsVerticalScrollIndicator = false
         canvas.showsHorizontalScrollIndicator = false
-        canvas.bounds = CGRect(origin: .zero, size: pageSize)
         canvas.accessibilityIdentifier = "inkCanvas-\(pageIndex + 1)"
-        addSubview(canvas)
+        addSubview(scaler)
+        scaler.addSubview(canvas)
+        layoutCanvas()
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -42,26 +52,35 @@ final class InkPageOverlay: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let s = canvasScale
-        canvas.transform = .identity
-        canvas.bounds = CGRect(origin: .zero, size: pageSize)
-        canvas.center = CGPoint(x: bounds.midX, y: bounds.midY)
-        if abs(s.width - 1) > 0.0001 || abs(s.height - 1) > 0.0001 {
-            canvas.transform = CGAffineTransform(scaleX: s.width, y: s.height)
-        }
+        layoutCanvas()
     }
 
-    /// Optional sharpness fix for zoom: raise the backing scale of PencilKit's layers to
-    /// screenScale × on-screen magnification so strokes are re-rasterised instead of upscaled.
-    func setRenderScale(_ scale: CGFloat) {
-        func apply(_ v: UIView) {
-            v.contentScaleFactor = scale
-            v.layer.contentsScale = scale
-            for sub in v.subviews { apply(sub) }
+    private func layoutCanvas() {
+        let k = renderMag
+        let s = canvasScale
+        let big = CGRect(x: 0, y: 0, width: pageSize.width * k, height: pageSize.height * k)
+        scaler.transform = .identity
+        scaler.bounds = big
+        scaler.center = CGPoint(x: bounds.midX, y: bounds.midY)
+        scaler.transform = CGAffineTransform(scaleX: s.width / k, y: s.height / k)
+        if canvas.frame != big { canvas.frame = big }
+        if abs(canvas.zoomScale - k) > 0.0001 {
+            canvas.minimumZoomScale = min(k, canvas.zoomScale)
+            canvas.maximumZoomScale = max(k, canvas.zoomScale)
+            canvas.zoomScale = k
         }
-        apply(canvas)
-        canvas.setNeedsDisplay()
-        canvas.layer.sublayers?.forEach { $0.setNeedsDisplay() }
+        canvas.minimumZoomScale = k
+        canvas.maximumZoomScale = k
+        canvas.contentSize = big.size
+        canvas.contentOffset = .zero
+    }
+
+    /// k = on-screen points per page point (1 disables the sharpness fix).
+    func setRenderMagnification(_ k: CGFloat) {
+        let k = min(max(k, 1), 12)
+        guard abs(k - renderMag) > 0.01 else { return }
+        renderMag = k
+        layoutCanvas()
     }
 }
 

@@ -138,10 +138,10 @@ final class InkTests: InkTestCase {
         shot("t1-07-zoom4x-scalefix-on")
         measurements["p2At4xScaleFixOn"] = pageInfo(2)["canvasContentScale"] ?? 0
 
-        // Write while zoomed: a short magenta tick at 4x lands at the right page coordinates.
+        // Write while zoomed: a short orange tick at 4x lands at the right page coordinates.
         cmd("input any")
         let z4 = map(pageInfo(2))
-        cmd("tool pen 3 #FF00FF")
+        cmd("tool pen 3 #FF8000")
         drag(z4.screen(CGPoint(x: 120, y: 225)), z4.screen(CGPoint(x: 140, y: 225)))
         sleep(1)
         let tick = strokes(pageInfo(2)).last.map { rect($0["path"]) } ?? .null
@@ -293,11 +293,12 @@ final class InkTests: InkTestCase {
 
     // MARK: 4. Performance
 
-    func scrollPerf(doc: String) throws {
-        launch(reset: true, doc: doc)
+    func scrollPerf(doc: String, overlays: Bool = true) throws {
+        let tag = overlays ? doc : "\(doc)-no-overlays"
+        launch(reset: true, doc: doc, extra: overlays ? [] : ["-noInkOverlays"])
         let pages = Int((app.descendants(matching: .any)["pdfView"].value as? String ?? "pages:0").dropFirst(6)) ?? 0
         let inked = stride(from: 2, through: pages, by: 10).map(String.init).joined(separator: ",")
-        cmd("seed \(inked) 48")
+        if overlays { cmd("seed \(inked) 48") }
         cmd("input pencil")
         cmd("goto 1")
         sleep(2)
@@ -309,32 +310,38 @@ final class InkTests: InkTestCase {
                           XCTMemoryMetric(application: app), XCTCPUMetric(application: app)], options: opts) {
             for _ in 0..<4 { pdf.swipeUp(velocity: .fast) }
         }
-        shot("t4-\(doc)-01-after-swipes")
+        shot("t4-\(tag)-01-after-swipes")
 
-        cmd("autoscroll 8000")
+        // In-app constant-speed scroll through the whole document. Don't touch the app (accessibility
+        // snapshots, screenshots) while it runs: that stalls its main thread and pollutes the frame times.
+        let speed = 8000.0
+        cmd("autoscroll \(Int(speed))")
+        let info = pageInfo(1)
+        let expected = Double(pages) * (map(info).frame.height + 8) / speed
+        sleep(UInt32(expected + 8))
         var t = 0
-        while t < 300 {
-            sleep(5); t += 5
-            if t == 10 || t == 25 { shot("t4-\(doc)-02-autoscroll-\(t)s") }
-            if app.staticTexts["dbgStatus"].label == "autoscroll:done" { break }
-        }
+        while app.staticTexts["dbgStatus"].label != "autoscroll:done" && t < 180 { sleep(5); t += 5 }
         XCTAssertEqual(app.staticTexts["dbgStatus"].label, "autoscroll:done", "autoscroll did not finish")
         let perf = cmd("perf")
         measurements["autoscroll"] = perf
-        measurements["inkedPages"] = inked
-        attachJSON(perf, name: "t4-\(doc)-perf.json")
+        measurements["inkedPages"] = overlays ? inked : ""
+        attachJSON(perf, name: "t4-\(tag)-perf.json")
+        shot("t4-\(tag)-02-end")
+        guard overlays else { return }
         // Ink still there after a full pass (seeded page in the middle).
         let mid = 2 + 10 * (pages / 20)
         cmd("goto \(mid)")
         sleep(2)
         XCTAssertEqual(strokes(pageInfo(mid)).count, 48, "seeded ink missing on p.\(mid) after a full scroll")
-        shot("t4-\(doc)-03-p\(mid)-inked")
+        shot("t4-\(tag)-03-p\(mid)-inked")
         cmd("zoom 4 \(mid) 200 120")
         sleep(3)
-        shot("t4-\(doc)-04-p\(mid)-inked-4x")
+        shot("t4-\(tag)-04-p\(mid)-inked-4x")
     }
 
     func test4_ScrollPerformanceBook() throws { try scrollPerf(doc: "book") }
+
+    func test6_ScrollPerformanceBookBaselineNoOverlays() throws { try scrollPerf(doc: "book", overlays: false) }
 
     func test5_ScrollPerformanceThinkPython() throws {
         launch(reset: false, doc: "thinkpython2")
