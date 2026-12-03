@@ -23,7 +23,7 @@ final class S4ShellUITests: XCTestCase {
             tapWeb("View state")
             tapWeb("Highlight Q1")
         }
-        XCTAssertEqual(status()["page"] as? Int, 8)
+        XCTAssertEqual(status()["page"] as? Int, 5)  // last tap: i=4 -> Navigate p.5
         tapWeb("Bench x60")
         let bench = app.staticTexts["benchResult"]
         let ok = waitUntil(120) { (bench.value as? String)?.contains("overall") == true }
@@ -122,7 +122,11 @@ final class S4ShellUITests: XCTestCase {
     @MainActor
     func test4Keyboard() throws {
         var log: [String] = []
-        func note(_ s: String) { log.append(s + "  " + statusJSON()); print("S4_KEY " + s) }
+        let t0 = Date()
+        func note(_ s: String) {
+            let line = String(format: "[%6.1fs] ", Date().timeIntervalSince(t0)) + s
+            log.append(line + "  " + statusJSON()); print("S4_KEY " + line)
+        }
         if status()["focus"] as? String != "reader" {
             note("initial focus not reader; tapping reader")
             app.descendants(matching: .any)["pdfView"].tap()
@@ -152,7 +156,8 @@ final class S4ShellUITests: XCTestCase {
         shot("4a-chat-focused")
 
         app.typeText("hello from keyboard")
-        app.typeKey(.return, modifierFlags: [])
+        note("typed")
+        app.typeText("\n")  // Enter
         XCTAssertTrue(waitUntil(4) { self.status()["lastChat"] as? String == "hello from keyboard" }, "typing + Enter in web input")
         note("after typing + Enter")
         let pWeb = status()["page"] as? Int ?? 0
@@ -164,6 +169,7 @@ final class S4ShellUITests: XCTestCase {
         shot("4b-after-typing")
 
         app.typeKey(.escape, modifierFlags: [])
+        note("esc sent")
         XCTAssertTrue(waitUntil(4) { self.status()["focus"] as? String == "reader" }, "Esc should hand focus back to the reader")
         note("after Esc")
         app.typeKey(.downArrow, modifierFlags: .command)
@@ -173,8 +179,7 @@ final class S4ShellUITests: XCTestCase {
         // Typing in the input after a tap (touch path) still works after the keyboard round trip.
         app.webViews.textFields["Chat input"].tap()
         XCTAssertTrue(waitUntil(4) { self.status()["focus"] as? String == "web" }, "tap focuses the web input")
-        app.typeText("second")
-        app.typeKey(.return, modifierFlags: [])
+        app.typeText("second\n")
         XCTAssertTrue(waitUntil(4) { self.status()["lastChat"] as? String == "second" })
         note("after tap + typing")
         // Tap the reader: focus returns natively.

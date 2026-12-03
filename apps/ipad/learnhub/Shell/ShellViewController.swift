@@ -169,6 +169,7 @@ final class ShellViewController: UIViewController, UIGestureRecognizerDelegate {
     }
 
     @objc func togglePanel() {
+        key("togglePanel")
         setPanel(width: panelWidth.constant > 0 ? 0 : lastPanelWidth)
     }
 
@@ -182,39 +183,69 @@ final class ShellViewController: UIViewController, UIGestureRecognizerDelegate {
     }
 
     // MARK: Keyboard
-    /// Reader shortcuts. ⌘H is taken by iPadOS (Home), so highlight is ⌘⇧H. ⌘↑/⌘↓ keep their
-    /// system text-editing meaning while a web text field is focused
-    /// (`wantsPriorityOverSystemBehavior = false`), so the two never fight.
-    lazy var shellKeyCommands: [UIKeyCommand] = {
+    /// Reader shortcuts. ⌘H is taken by iPadOS (Home), so highlight is ⌘⇧H.
+    /// The list depends on focus so the native reader and the web panel never fight:
+    /// - while the web chat input is focused, ⌘↑/⌘↓ are *not* offered (they stay caret
+    ///   movement in the text field) and Esc is offered (blur the input, focus the reader);
+    /// - otherwise ⌘↑/⌘↓ turn pages and Esc is left alone.
+    /// `wantsPriorityOverSystemBehavior = true`: without it, ⌘↓/⌘↑/⌘[ never reached us in
+    /// the simulator (run 47178861351 attempt 2) while letter shortcuts did.
+    func activeKeyCommands() -> [UIKeyCommand] {
         func cmd(_ title: String, _ input: String, _ mods: UIKeyModifierFlags, _ action: Selector) -> UIKeyCommand {
             let c = UIKeyCommand(title: title, action: action, input: input, modifierFlags: mods)
-            c.wantsPriorityOverSystemBehavior = false
+            c.wantsPriorityOverSystemBehavior = true
             return c
         }
-        return [
-            cmd("Next page", UIKeyCommand.inputDownArrow, .command, #selector(nextPage)),
-            cmd("Previous page", UIKeyCommand.inputUpArrow, .command, #selector(previousPage)),
+        var list = [
             cmd("Back", "[", .command, #selector(goBack)),
             cmd("Highlight selection", "h", [.command, .shift], #selector(highlightSelection)),
             cmd("Ask AI about selection", "j", .command, #selector(askAIAboutSelection)),
             cmd("Focus chat", "l", .command, #selector(focusChat)),
             cmd("Toggle panel", "\\", .command, #selector(togglePanel)),
         ]
-    }()
+        if webInputFocused {
+            list.append(cmd("Leave chat", UIKeyCommand.inputEscape, [], #selector(leaveChat)))
+        } else {
+            list.insert(cmd("Next page", UIKeyCommand.inputDownArrow, .command, #selector(nextPage)), at: 0)
+            list.insert(cmd("Previous page", UIKeyCommand.inputUpArrow, .command, #selector(previousPage)), at: 1)
+        }
+        return list
+    }
 
-    override var keyCommands: [UIKeyCommand]? { shellKeyCommands }
+    override var keyCommands: [UIKeyCommand]? { activeKeyCommands() }
     override var canBecomeFirstResponder: Bool { true }
 
-    @objc func nextPage() { if reader.canGoToNextPage { reader.goToNextPage(nil) } }
-    @objc func previousPage() { if reader.canGoToPreviousPage { reader.goToPreviousPage(nil) } }
+    private var lastKey = ""
+    private func key(_ name: String) { lastKey = name; updateStatus() }
+
+    @objc func nextPage() { key("nextPage"); go(pageOffset: 1) }
+    @objc func previousPage() { key("previousPage"); go(pageOffset: -1) }
+
+    private func go(pageOffset: Int) {
+        guard let doc = reader.document else { return }
+        let target = currentPageNumber - 1 + pageOffset
+        guard target >= 0, target < doc.pageCount, let page = doc.page(at: target) else { return }
+        reader.go(to: page)
+    }
+
+    @objc func leaveChat() {
+        key("leaveChat")
+        Task { @MainActor in
+            _ = try? await bridge.request("blurInput", [:])
+            webInputFocused = false
+            focusReader()
+        }
+    }
 
     @objc func goBack() {
+        key("back")
         guard let dest = backStack.popLast() else { return }
         reader.go(to: dest)
         updateStatus()
     }
 
     @objc func focusChat() {
+        key("focusChat")
         if panelWidth.constant == 0 { setPanel(width: lastPanelWidth) }
         Task { @MainActor in
             webView.becomeFirstResponder()
@@ -259,6 +290,7 @@ final class ShellViewController: UIViewController, UIGestureRecognizerDelegate {
     }
 
     @objc func askAIAboutSelection() {
+        key("askAI")
         guard let sel = selectionPayload() else { askAI = "no_selection"; updateStatus(); return }
         Task { @MainActor in
             do {
@@ -461,7 +493,7 @@ final class ShellViewController: UIViewController, UIGestureRecognizerDelegate {
                                 "lastReply": lastReply, "lastChat": lastChat, "askAI": askAI,
                                 "selection": selectionPayload()?["text"] ?? "", "backDepth": backStack.count,
                                 "panelWidth": Double(panelWidth?.constant ?? 0), "requests": requestCount,
-                                "pageEvents": pageEvents,
+                                "pageEvents": pageEvents, "lastKey": lastKey,
                                 "pdfViewKeyCommands": reader.inheritedKeyCommandNames]
         if let r = lastQuoteScreenRect { s["quoteScreenRect"] = [r.minX, r.minY, r.width, r.height].map(Double.init) }
         let data = (try? JSONSerialization.data(withJSONObject: s, options: [.sortedKeys])) ?? Data()
@@ -481,7 +513,7 @@ final class ReaderPDFView: PDFView {
     }
 
     override var keyCommands: [UIKeyCommand]? {
-        let mine = shell?.shellKeyCommands ?? []
+        let mine = shell?.activeKeyCommands() ?? []
         let inherited = (super.keyCommands ?? []).filter { c in
             !mine.contains { $0.input == c.input && $0.modifierFlags == c.modifierFlags }
         }

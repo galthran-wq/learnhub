@@ -144,6 +144,7 @@ lhBridge.on("askAI", (p) => {
   $("chatInput").placeholder = "Ask about the quote…";
   return { shown: true, cards: document.querySelectorAll(".quote").length };
 });
+lhBridge.on("blurInput", () => { $("chatInput").blur(); return { active: document.activeElement ? document.activeElement.id : null }; });
 lhBridge.on("focusInput", () => {
   const el = $("chatInput");
   el.focus();
