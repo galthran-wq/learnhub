@@ -208,6 +208,9 @@ final class ShellViewController: UIViewController, UIGestureRecognizerDelegate {
         } else {
             list.insert(cmd("Next page", UIKeyCommand.inputDownArrow, .command, #selector(nextPage)), at: 0)
             list.insert(cmd("Previous page", UIKeyCommand.inputUpArrow, .command, #selector(previousPage)), at: 1)
+            list.append(cmd("Next page", UIKeyCommand.inputPageDown, [], #selector(nextPage)))
+            list.append(cmd("Previous page", UIKeyCommand.inputPageUp, [], #selector(previousPage)))
+            list.append(cmd("Next page", "]", [.command, .shift], #selector(nextPage)))
         }
         return list
     }
@@ -216,6 +219,21 @@ final class ShellViewController: UIViewController, UIGestureRecognizerDelegate {
     override var canBecomeFirstResponder: Bool { true }
 
     private var lastKey = ""
+    /// Raw key presses that reached the responder chain unhandled (diagnostics for test 4).
+    var lastPresses: [String] = []
+    func recordPresses(_ presses: Set<UIPress>, at where_: String) {
+        for p in presses {
+            guard let k = p.key else { continue }
+            lastPresses.append("\(where_):\(k.modifierFlags.rawValue):\(k.keyCode.rawValue):\(k.charactersIgnoringModifiers.unicodeScalars.map { String($0.value, radix: 16) }.joined(separator: ","))")
+        }
+        if lastPresses.count > 12 { lastPresses.removeFirst(lastPresses.count - 12) }
+        updateStatus()
+    }
+
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        recordPresses(presses, at: "vc")
+        super.pressesBegan(presses, with: event)
+    }
     private func key(_ name: String) { lastKey = name; updateStatus() }
 
     @objc func nextPage() { key("nextPage"); go(pageOffset: 1) }
@@ -493,7 +511,7 @@ final class ShellViewController: UIViewController, UIGestureRecognizerDelegate {
                                 "lastReply": lastReply, "lastChat": lastChat, "askAI": askAI,
                                 "selection": selectionPayload()?["text"] ?? "", "backDepth": backStack.count,
                                 "panelWidth": Double(panelWidth?.constant ?? 0), "requests": requestCount,
-                                "pageEvents": pageEvents, "lastKey": lastKey,
+                                "pageEvents": pageEvents, "lastKey": lastKey, "presses": lastPresses,
                                 "pdfViewKeyCommands": reader.inheritedKeyCommandNames]
         if let r = lastQuoteScreenRect { s["quoteScreenRect"] = [r.minX, r.minY, r.width, r.height].map(Double.init) }
         let data = (try? JSONSerialization.data(withJSONObject: s, options: [.sortedKeys])) ?? Data()
@@ -518,6 +536,11 @@ final class ReaderPDFView: PDFView {
             !mine.contains { $0.input == c.input && $0.modifierFlags == c.modifierFlags }
         }
         return mine + inherited
+    }
+
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        shell?.recordPresses(presses, at: "reader")
+        super.pressesBegan(presses, with: event)
     }
 
     override func becomeFirstResponder() -> Bool {

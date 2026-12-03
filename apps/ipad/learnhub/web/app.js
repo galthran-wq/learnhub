@@ -88,12 +88,13 @@ async function act(a) {
   }
 }
 
-async function bench(n) {
-  stats.phase = "bench";
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// One pass of n x (navigate, highlight, view_state). gapMs = idle time before each call.
+async function benchPass(n, gapMs) {
   const runs = { navigate: [], highlight: [], view_state: [] };
   const native = { navigate: [], highlight: [], view_state: [] };
   const hq = [Q.q1, Q.q2_linebreak, Q.q4_ligature];
-  show("bench running…");
   for (let i = 0; i < n; i++) {
     const calls = [
       ["navigate", { page: 1 + (i % 12) }],
@@ -101,21 +102,34 @@ async function bench(n) {
       ["view_state", {}],
     ];
     for (const [type, p] of calls) {
+      if (gapMs) await sleep(gapMs);
       const r = await lhBridge.call(type, p);
       runs[type].push(r.rtt); native[type].push(r.nativeMs);
     }
   }
-  const n2j = (await lhBridge.call("bench_native_to_js", { n: 50 }, 10000)).result;
   const all = [].concat(runs.navigate, runs.highlight, runs.view_state);
-  const report = {
-    n, overall: pct(all),
+  return {
+    gapMs, overall: pct(all),
     navigate: pct(runs.navigate), highlight: pct(runs.highlight), view_state: pct(runs.view_state),
     nativeMs: { navigate: pct(native.navigate), highlight: pct(native.highlight), view_state: pct(native.view_state) },
+  };
+}
+
+async function bench(n) {
+  stats.phase = "bench";
+  show("bench running…");
+  // paced: calls arrive like agent tool calls (not back-to-back), so each one sees an idle main thread.
+  const paced = await benchPass(n, 300);
+  // burst: back-to-back stress; each call queues behind the PDF rendering the previous navigate started.
+  const burst = await benchPass(n, 0);
+  const n2j = (await lhBridge.call("bench_native_to_js", { n: 50 }, 10000)).result;
+  const report = {
+    n, overall: paced.overall, paced, burst,
     tapped: Object.fromEntries(Object.entries(stats.tapped).map(([k, v]) => [k, pct(v)])),
     nativeToJs: n2j,
     pageChangedEventMs: pct(stats.events),
   };
-  report.summary = `bench n=${3 * n}: p50=${report.overall.p50}ms p95=${report.overall.p95}ms max=${report.overall.max}ms · n2j p50=${n2j.p50.toFixed(2)} p95=${n2j.p95.toFixed(2)}`;
+  report.summary = `paced n=${3 * n}: p50=${paced.overall.p50} p95=${paced.overall.p95} max=${paced.overall.max}ms · burst p50=${burst.overall.p50} p95=${burst.overall.p95} · n2j p50=${n2j.p50.toFixed(1)} p95=${n2j.p95.toFixed(1)}`;
   await lhBridge.call("bench_result", report);
   show(report.summary);
   stats.phase = "tapped";

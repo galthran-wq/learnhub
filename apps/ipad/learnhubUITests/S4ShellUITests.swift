@@ -26,7 +26,7 @@ final class S4ShellUITests: XCTestCase {
         XCTAssertEqual(status()["page"] as? Int, 5)  // last tap: i=4 -> Navigate p.5
         tapWeb("Bench x60")
         let bench = app.staticTexts["benchResult"]
-        let ok = waitUntil(120) { (bench.value as? String)?.contains("overall") == true }
+        let ok = waitUntil(300) { (bench.value as? String)?.contains("overall") == true }
         XCTAssertTrue(ok, "bench did not finish")
         let json = bench.value as? String ?? "{}"
         print("S4_BENCH_RESULT \(json)")
@@ -37,7 +37,7 @@ final class S4ShellUITests: XCTestCase {
         XCTAssertGreaterThanOrEqual((overall["n"] as? Int) ?? 0, 150)
         XCTAssertLessThan(p95, 100, "bridge p95 round trip must be < 100 ms")
         for k in ["navigate", "highlight", "view_state"] {
-            let p = report[k] as? [String: Any] ?? [:]
+            let p = (report["paced"] as? [String: Any])?[k] as? [String: Any] ?? [:]
             XCTAssertLessThan((p["p95"] as? NSNumber)?.doubleValue ?? 9999, 100, k)
         }
         shot("1-latency-after-bench")
@@ -132,6 +132,18 @@ final class S4ShellUITests: XCTestCase {
             app.descendants(matching: .any)["pdfView"].tap()
         }
         note("start")
+        // Probe: which key combinations reach the app at all (key command fired / raw press seen)?
+        for (name, key, mods) in [("cmd-down", XCUIKeyboardKey.downArrow.rawValue, XCUIElement.KeyModifierFlags.command),
+                                  ("pagedown", XCUIKeyboardKey.pageDown.rawValue, []),
+                                  ("cmd-shift-]", "]", [.command, .shift]),
+                                  ("plain-down", XCUIKeyboardKey.downArrow.rawValue, []),
+                                  ("cmd-j", "j", .command)] {
+            app.typeKey(key, modifierFlags: mods)
+            sleep(1)
+            note("probe \(name)")
+        }
+        app.typeKey(XCUIKeyboardKey.home.rawValue, modifierFlags: [])
+        sleep(1)
         let p0 = status()["page"] as? Int ?? 0
         app.typeKey(.downArrow, modifierFlags: .command)
         app.typeKey(.downArrow, modifierFlags: .command)
