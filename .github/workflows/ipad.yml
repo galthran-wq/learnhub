@@ -1,0 +1,129 @@
+name: ipad
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "apps/ipad/**"
+      - ".github/workflows/ipad.yml"
+  pull_request:
+    paths:
+      - "apps/ipad/**"
+      - ".github/workflows/ipad.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: ipad-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  HOMEBREW_NO_AUTO_UPDATE: "1"
+  HOMEBREW_NO_INSTALL_CLEANUP: "1"
+  PROJECT_DIR: apps/ipad
+
+defaults:
+  run:
+    shell: bash
+    working-directory: apps/ipad
+
+jobs:
+  test:
+    name: UI tests (iPad simulator)
+    runs-on: macos-15   # standard runner only: free on public repos. Never use -large/-xlarge.
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select newest stable Xcode
+        run: ./scripts/select_xcode.sh
+
+      - name: Generate Xcode project (XcodeGen)
+        run: |
+          brew install xcodegen
+          xcodegen generate
+
+      - name: Pick iPad simulator
+        id: sim
+        run: |
+          xcrun simctl list runtimes
+          udid=$(xcrun simctl list devices available -j | python3 -I scripts/pick_simulator.py)
+          echo "udid=$udid" >> "$GITHUB_OUTPUT"
+          xcrun simctl boot "$udid" || true   # pre-boot so test timing excludes cold boot
+
+      - name: Build and test
+        run: |
+          set -o pipefail
+          xcodebuild test \
+            -project learnhub.xcodeproj -scheme learnhub \
+            -destination "id=${{ steps.sim.outputs.udid }}" \
+            -derivedDataPath build/DerivedData \
+            -resultBundlePath build/TestResults.xcresult \
+            CODE_SIGNING_ALLOWED=NO \
+            | xcbeautify --renderer github-actions
+
+      - name: Export screenshots from xcresult
+        if: always()
+        run: ./scripts/export_attachments.sh build/TestResults.xcresult build/screenshots
+
+      - name: Upload screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ipad-screenshots
+          path: apps/ipad/build/screenshots
+          if-no-files-found: warn
+
+      - name: Upload xcresult
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ipad-xcresult
+          path: apps/ipad/build/TestResults.xcresult
+          if-no-files-found: warn
+
+  ipa:
+    name: Unsigned device .ipa
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select newest stable Xcode
+        run: ./scripts/select_xcode.sh
+
+      - name: Generate Xcode project (XcodeGen)
+        run: |
+          brew install xcodegen
+          xcodegen generate
+
+      - name: Build for generic iOS device (unsigned)
+        run: |
+          set -o pipefail
+          xcodebuild build \
+            -project learnhub.xcodeproj -scheme learnhub \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            | xcbeautify --renderer github-actions
+
+      - name: Package Payload/learnhub.app into learnhub-unsigned.ipa
+        run: |
+          app=build/DerivedData/Build/Products/Release-iphoneos/learnhub.app
+          test -d "$app"
+          rm -rf build/ipa && mkdir -p build/ipa/Payload
+          cp -R "$app" build/ipa/Payload/
+          (cd build/ipa && zip -qry ../learnhub-unsigned.ipa Payload)
+          ls -la build/learnhub-unsigned.ipa
+          unzip -l build/learnhub-unsigned.ipa | head -20
+          /usr/libexec/PlistBuddy -c Print "$app/Info.plist"
+
+      - name: Upload ipa
+        uses: actions/upload-artifact@v4
+        with:
+          name: learnhub-unsigned-ipa
+          path: apps/ipad/build/learnhub-unsigned.ipa
+          if-no-files-found: error
