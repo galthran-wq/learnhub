@@ -14,7 +14,7 @@ struct InkReaderView: UIViewControllerRepresentable {
 /// Bundled PDFs: book (generated, 320 pp), thinkpython2 (downloaded in CI, if present), sample (6 pp).
 /// `-doc NAME` picks the initial one.
 enum BundledDocs {
-    static let all = ["book", "thinkpython2", "sample"].filter { Bundle.main.url(forResource: $0, withExtension: "pdf") != nil }
+    static let all: [String] = ["book", "thinkpython2", "sample"].filter { Bundle.main.url(forResource: $0, withExtension: "pdf") != nil }
     static var initial: String {
         if let d = UserDefaults.standard.string(forKey: "doc"), all.contains(d) { return d }
         return all.first ?? "sample"
