@@ -1,0 +1,41 @@
+# Decision records
+
+Each file is one decision: why we made it, what else we considered, and what would make us change it. Decisions point to the research notes behind them (`../research/`) and to the spec sections they shape (`../spec/`).
+
+**Rules**
+- Statuses: `proposed` → `accepted` → `superseded by NNNN` (or `rejected`).
+- **Don't rewrite history.** To change a decision, write a new record, mark the old one `superseded by NNNN`, and update the spec.
+- Every record has a **Revisit when** section: the concrete signals that should reopen it.
+
+| # | Decision | Status |
+|---|---|---|
+| [0001](0001-workspace-is-a-git-repo.md) | A workspace is a git repo of plain files | accepted (amended by 0016) |
+| [0002](0002-native-ipad-reader.md) | Native iPad reader (PDFKit + live PencilKit); pdf.js reader on PC | accepted |
+| [0003](0003-swift-shell-not-capacitor.md) | iPad app = Swift shell hosting web views, not Capacitor | accepted |
+| [0004](0004-web-ui-vite-react.md) | Web UI with Vite + React, not Next.js | accepted |
+| [0005](0005-quote-anchors.md) | Anchors are quotes, verified by the server | accepted |
+| [0006](0006-ink-storage.md) | Ink stored as .pkdrawing + PNG | accepted (amended) |
+| [0007](0007-harness-pydantic-ai.md) | Harness: pydantic-ai copied from distillcourse; pluggable models | accepted |
+| [0008](0008-no-mcp-in-core.md) | No MCP in the core; plain tool list | accepted |
+| [0009](0009-single-vm-gvisor-sandbox.md) | One VM, repos on disk, agent in a gVisor container | accepted (amended by 0016) |
+| [0010](0010-no-approval-git-undo.md) | AI acts without approval; undo = git revert | accepted |
+| [0011](0011-pluggable-teaching-strategies.md) | Teaching strategies are pluggable data | accepted |
+| [0012](0012-no-vector-db.md) | No vector DB; outline + search + read tools | accepted (amended by 0016) |
+| [0013](0013-fsrs-scheduling.md) | FSRS for spaced repetition | deferred |
+| [0014](0014-ios-builds-in-cloud.md) | iOS builds on cloud CI, distributed via TestFlight | accepted |
+| [0015](0015-licensing-and-borrowing.md) | Licence MIT; borrow ideas, not code | accepted |
+| [0016](0016-no-database-files-and-object-store.md) | No database in v1; threads and page text as files; PDFs in an S3 store (SeaweedFS) | accepted |
+| [0017](0017-artifacts-are-paged-documents.md) | Artifacts are paged documents with flow and canvas pages | proposed |
+
+## Template
+```markdown
+# NNNN: Title
+Status: proposed | accepted | superseded by NNNN · Date: YYYY-MM-DD
+
+## Context
+## Decision
+## Alternatives considered
+## Consequences
+## Evidence
+## Revisit when
+```

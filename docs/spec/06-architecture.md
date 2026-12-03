@@ -1,0 +1,42 @@
+# 06: Architecture
+
+Decisions: [0002](../decisions/0002-native-ipad-reader.md), [0003](../decisions/0003-swift-shell-not-capacitor.md), [0004](../decisions/0004-web-ui-vite-react.md), [0007](../decisions/0007-harness-pydantic-ai.md), [0008](../decisions/0008-no-mcp-in-core.md), [0009](../decisions/0009-single-vm-gvisor-sandbox.md), [0014](../decisions/0014-ios-builds-in-cloud.md), [0016](../decisions/0016-no-database-files-and-object-store.md)
+
+```
+iPad app (native Swift shell, iPadOS 17+)
+  ├─ Reader (NATIVE): PDFKit PDFView, continuous scroll/zoom
+  │    ├─ PencilKit canvas on every page (PDFPageOverlayViewProvider), live while scrolling
+  │    ├─ highlights drawn as PDFKit annotations from our annotation files (quote → PDFSelection)
+  │    └─ executes reader tools: navigate, highlight, get_view_state
+  ├─ Everything else (WEB, in WKWebView): tabs bar, chat, artifacts, map, settings
+  └─ Bridge: WKScriptMessageHandler ⇄ JS (reader events up, tool calls down)
+
+PC browser (WEB): the same web UI + a pdf.js reader; ink shown read-only from *.ink.png
+  React + Vite + TS
+  ├─ Reader (web): pdf.js, text-layer highlights, annotation list, back stack
+  ├─ Chat panel (streams; forwards client tools to whichever reader is active)
+  ├─ Artifact editor: CodeMirror 6 (markdown) + KaTeX + sanitized SVG (DOMPurify)
+  └─ Map: React Flow (or Excalidraw)
+        │ HTTPS + WebSocket (per project: file-changed events, client-tool calls)
+Server (one small VM, ~$7–15/mo, Caddy for TLS and auth)
+  FastAPI (Python)
+  ├─ Workspace service: git repos on a volume, auto-commit per turn, undo = revert AI commit
+  ├─ Ingest: PDF → object store; PyMuPDF page text → sources/<id>/pages/*.txt; TOC
+  ├─ Harness: pydantic-ai
+  │     streaming, compaction, steering, untrusted fencing, cost ledger + caps, strategies ([05](05-tutor.md))
+  │     models are pluggable; OpenRouter by default; prompt caching where the provider supports it
+  ├─ Tools ([04](04-agent-and-tools.md))
+  ├─ Sandbox: a rootless container (gVisor) with the project repo mounted, no secrets, network allowlist
+  └─ Server data dir: cost ledger, auth (plain files); no database
+Object store: SeaweedFS on the same VM (S3 API; Cloudflare R2 as a drop-in alternative)
+Backup: nightly git push of each workspace to a private remote, plus an object-store sync
+```
+
+**Two readers, one data model.** The iPad uses a native PDFKit reader, because writing directly on a scrolling PDF with Apple-quality latency needs it (this is how Goodnotes works on iPad). The PC uses pdf.js. Both readers:
+- read and write the same annotation files ([02 §Anchor](02-workspace-and-formats.md)), anchored by **quote**, not coordinates, so each reader resolves the quote with its own text engine;
+- implement the same small reader-tool interface (`navigate`, `highlight`, `get_view_state`).
+
+**Same PDF, same geometry?** Both readers render the same PDF file. Page sizes and coordinates (PDF points, CropBox) are defined by the file, so positions should match. Glyph rendering (anti-aliasing, font hinting) will differ slightly, which is cosmetic. Edge cases (CropBox vs MediaBox, rotated pages, odd page sizes) can break alignment of ink and highlights. **This is verified in spike S2** ([08](08-roadmap.md)) before anything is built on it.
+
+The server stays the single authority for quote verification ([04 §Quote verification](04-agent-and-tools.md)). The cost is that the reader UI exists twice (native and web); that duplication is kept deliberately small.
+

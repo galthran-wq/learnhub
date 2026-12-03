@@ -1,0 +1,23 @@
+# Research notes
+
+Dated snapshots of what we found. **Never rewrite a note:** if the facts change, add a new dated note and link the old one as superseded. Decisions (`../decisions/`) cite these notes.
+
+Evidence labels used in the notes:
+- **verified:** read in source code or official docs
+- **vendor:** comes only from the company's own pages
+- **third-party:** blogs and aggregators
+- **anecdotal:** Reddit, Hacker News, GitHub issues
+
+| Note | Topic |
+|---|---|
+| [2026-12-03-distillcourse](2026-12-03-distillcourse.md) | What the earlier project (distillcourse) built, why it cost so much, what's reusable |
+| [2026-12-03-competitors](2026-12-03-competitors.md) | Goodnotes, MarginNote, Heptabase, NotebookLM and others: what their AI actually does |
+| [2026-12-03-ipad-platform-and-ink](2026-12-03-ipad-platform-and-ink.md) | Web vs native vs hybrid on iPad; Pencil latency; how Goodnotes did it; anchoring across PDF engines |
+| [2026-12-03-goodnotes-engine](2026-12-03-goodnotes-engine.md) | How Goodnotes' own ink engine works and why they ported it to the web |
+| [2026-12-03-harness-and-backend](2026-12-03-harness-and-backend.md) | Agent harness options, sandboxes, tools that act in the client, MCP, storage, PDF ingestion |
+| [2026-12-03-perplexity-landscape](2026-12-03-perplexity-landscape.md) | Perplexity brief: landscape, agents inside readers, "Claude Code for textbooks", learning science |
+| [2026-12-03-prior-art-deeptutor-learnharness](2026-12-03-prior-art-deeptutor-learnharness.md) | DeepTutor (Apache-2.0) and LearnHarness (AGPL) checked against their code |
+| [2026-12-03-prior-art-reader-agent-tools](2026-12-03-prior-art-reader-agent-tools.md) | llm-for-zotero, MCP pdf-server, pdf-reader-writer-mcp, Nutrient and Syncfusion tool APIs |
+| [2026-12-03-prior-art-tutors-and-fsrs](2026-12-03-prior-art-tutors-and-fsrs.md) | Socratic tutor skills, Curio, claude-tutor variants, FSRS libraries |
+
+Local clones (read-only, may disappear): `/tmp/research/prior-art/*`, `/tmp/research/distillcourse`.
