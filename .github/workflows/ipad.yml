@@ -2,7 +2,7 @@ name: ipad
 
 on:
   push:
-    branches: [main]
+    branches: [main, "spike/**"]
     paths:
       - "apps/ipad/**"
       - "!apps/ipad/**/*.md"
