@@ -35,6 +35,7 @@ struct QuoteOut: Codable {
     var level: String?
     var matched: String?
     var rects: [[Double]]?
+    var rects_charbounds: [[Double]]?
     var find_string: FindOut?
 }
 struct InkStroke: Codable { var kind: String; var points: [[Double]]; var width: Double }
@@ -115,6 +116,30 @@ func lineRects(_ sel: PDFSelection, page: PDFPage, crop: CGRect, rotation: Int) 
         if b.isEmpty || b.isNull { return nil }
         return arr(rectToDisplay(b, crop: crop, rotation: rotation))
     }
+}
+
+/// Per-character bounds (PDFPage.characterBounds(at:)) grouped into lines,
+/// independent of PDFSelection's own line building.
+func charBoundRects(_ range: NSRange, text: NSString, page: PDFPage, crop: CGRect, rotation: Int) -> [[Double]] {
+    var rects: [CGRect] = []
+    for i in range.location..<(range.location + range.length) {
+        if let u = UnicodeScalar(text.character(at: i)), u.properties.isWhitespace { continue }
+        let b = page.characterBounds(at: i)
+        if b.isEmpty || b.isNull || b.width <= 0 { continue }
+        rects.append(rectToDisplay(b, crop: crop, rotation: rotation))
+    }
+    var lines: [CGRect] = []
+    var cur: CGRect?
+    for r in rects {
+        if let c = cur {
+            let sameLine = abs(c.midY - r.midY) < 0.5 * max(c.height, r.height) && r.minX > c.minX - 2
+            if sameLine { cur = c.union(r); continue }
+            lines.append(c)
+        }
+        cur = r
+    }
+    if let c = cur { lines.append(c) }
+    return lines.map(arr)
 }
 
 // MARK: - rendering
@@ -302,8 +327,10 @@ for sp in samples.pages {
             out.level = hit.0
             out.matched = (text as NSString).substring(with: range)
             out.rects = lineRects(sel, page: page, crop: crop, rotation: rotation)
+            out.rects_charbounds = charBoundRects(range, text: text as NSString, page: page, crop: crop, rotation: rotation)
+            // NB: PencilKit pen strokes thinner than ~2 pt rendered empty in PKDrawing.image (see README)
             for r in out.rects ?? [] {
-                ink.append(InkStroke(kind: "underline", points: [[r[0], r[3] + 1.5], [r[2], r[3] + 1.5]], width: 1.5))
+                ink.append(InkStroke(kind: "underline", points: [[r[0], r[3] + 3], [r[2], r[3] + 3]], width: 4))
             }
         }
         // PDFKit's own search on the normalized quote
@@ -315,14 +342,14 @@ for sp in samples.pages {
         quotes.append(out)
     }
     // orientation marker "F" near the top-left, plus crosses on the grid
-    ink.append(InkStroke(kind: "marker", points: [[20, 60], [20, 20], [44, 20]], width: 2))
-    ink.append(InkStroke(kind: "marker", points: [[20, 38], [36, 38]], width: 2))
+    ink.append(InkStroke(kind: "marker", points: [[20, 60], [20, 20], [44, 20]], width: 4))
+    ink.append(InkStroke(kind: "marker", points: [[20, 38], [36, 38]], width: 4))
     var gx: CGFloat = 36
     while gx < dw {
         var gy: CGFloat = 36
         while gy < dh {
-            ink.append(InkStroke(kind: "cross", points: [[Double(gx - 4), Double(gy)], [Double(gx + 4), Double(gy)]], width: 1))
-            ink.append(InkStroke(kind: "cross", points: [[Double(gx), Double(gy - 4)], [Double(gx), Double(gy + 4)]], width: 1))
+            ink.append(InkStroke(kind: "cross", points: [[Double(gx - 4), Double(gy)], [Double(gx + 4), Double(gy)]], width: 3))
+            ink.append(InkStroke(kind: "cross", points: [[Double(gx), Double(gy - 4)], [Double(gx), Double(gy + 4)]], width: 3))
             gy += 72
         }
         gx += 72
