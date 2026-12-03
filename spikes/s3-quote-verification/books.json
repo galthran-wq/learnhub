@@ -1,0 +1,22 @@
+[
+  {"name": "sicp", "title": "Structure and Interpretation of Computer Programs, 2e (sarabander LaTeX edition)",
+   "url": "https://github.com/sarabander/sicp-pdf/raw/master/sicp.pdf",
+   "sha256": "08709a87567d8311d6fd29c4f4a5386801153e71450e628c4a5a5d7e85feda8b",
+   "licence": "CC BY-SA 4.0 (Abelson, Sussman; typesetting by Andres Raba)"},
+  {"name": "thinkpython", "title": "Think Python, 2nd edition",
+   "url": "https://greenteapress.com/thinkpython2/thinkpython2.pdf",
+   "sha256": "6033000bac3f9268ad75ee041bf8e5d9a3bc8a33bb156399cbd014918cb59f94",
+   "licence": "CC BY-NC 3.0 (Allen B. Downey)"},
+  {"name": "mcs", "title": "Mathematics for Computer Science (MIT 6.042, spring 2018)",
+   "url": "https://courses.csail.mit.edu/6.042/spring18/mcs.pdf",
+   "sha256": "ea4ced500d4a4bae7beb7a72ae9784abb96ed656ad905976f54c828cf6337dc1",
+   "licence": "CC BY-SA 3.0 (Lehman, Leighton, Meyer)"},
+  {"name": "attention", "title": "Attention Is All You Need (arXiv 1706.03762, latest version)",
+   "url": "https://arxiv.org/pdf/1706.03762",
+   "sha256": "bdfaa68d8984f0dc02beaca527b76f207d99b666d31d1da728ee0728182df697",
+   "licence": "arXiv; authors grant permission to reproduce for journalistic/scholarly use. Test use only, not redistributed."},
+  {"name": "openstax-calc1", "title": "OpenStax Calculus Volume 1",
+   "url": "https://assets.openstax.org/oscms-prodcms/media/documents/CalculusVolume1-OP.pdf",
+   "sha256": "202c86537285adf7e5abeb64057c39ee7333ad8c8473b6dd6a9ddf3e72443286",
+   "licence": "CC BY-NC-SA 4.0 (OpenStax, Rice University)"}
+]
