@@ -5,10 +5,12 @@ on:
     branches: [main]
     paths:
       - "apps/ipad/**"
+      - "!apps/ipad/**/*.md"
       - ".github/workflows/ipad.yml"
   pull_request:
     paths:
       - "apps/ipad/**"
+      - "!apps/ipad/**/*.md"
       - ".github/workflows/ipad.yml"
   workflow_dispatch:
 

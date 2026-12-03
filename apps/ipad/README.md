@@ -28,6 +28,21 @@ Two jobs run in parallel:
 2. **ipa**: `xcodebuild build -destination generic/platform=iOS CODE_SIGNING_ALLOWED=NO` (Release) → zip `Payload/learnhub.app` into `learnhub-unsigned.ipa`.
    - Artifact: `learnhub-unsigned-ipa`. Sideloadly or AltStore signs it with your free Apple ID at install time.
 
+Measured on 2026-12-03 with `macos-15`, Xcode 26.3, an iPad Pro 13-inch (M5) simulator and iOS 26.2:
+
+| Step | Time |
+|---|---|
+| **ipa job, total** | **~40 s** (device build ~15–20 s) |
+| **test job, total** | **~10.5 min** |
+| ↳ first `simctl` call | ~1.5 min |
+| ↳ simulator boot | ~1.8 min |
+| ↳ build-for-testing | ~4 min (cold) |
+| ↳ test run | ~2.3 min (the test itself takes 38 s) |
+
+Almost all of the test job is simulator and runner warm-up, not our code. The cost is $0 because the repo is public.
+macOS jobs can sit **queued for up to ~10 min** when other macOS workflows in the repo are running (for example the S2 parity workflow).
+Docs-only changes (`*.md`) don't trigger the workflow.
+
 Fetch the results from a Linux box:
 ```bash
 gh run list -w ipad -L 5
