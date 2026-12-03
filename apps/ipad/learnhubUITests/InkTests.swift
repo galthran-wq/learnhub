@@ -234,10 +234,11 @@ final class InkTests: InkTestCase {
             drag(m.screen(CGPoint(x: 100, y: y)), m.screen(CGPoint(x: 450, y: y)))
         }
         measurements["tools"] = toolInfo
+        cmd("thin 3")   // exact-width programmatic pen strokes 0.5/1/1.5/2/3/4 pt at y = 470 + 25 i
         cmd("flush")
         sleep(2)
         let info = pageInfo(3)
-        XCTAssertEqual(strokes(info).count, bands.count)
+        XCTAssertEqual(strokes(info).count, bands.count + 6)
         measurements["strokes"] = strokes(info)
         let shotImg = shot("t3-01-bands-1x")
         let winW = CGFloat((rect(cmd("dump")["window"])).width)
@@ -284,6 +285,23 @@ final class InkTests: InkTestCase {
             }
             XCTAssertLessThanOrEqual(err, 1.5, "\(label): PNG bbox \(p.bbox) vs screen \(sPage)")
         }
+        // Exact-width strokes: S2 saw pen strokes <= ~2 pt vanish in PKDrawing.image on macOS.
+        var thin: [String: Any] = [:]
+        for (i, w) in [0.5, 1, 1.5, 2, 3, 4].enumerated() {
+            let y = 470 + CGFloat(i) * 25
+            let region = CGRect(x: 80, y: y - 10, width: 390, height: 20)
+            let p = png.stats(in: region, Ink.alpha)
+            let sc = screen.stats(in: mm.screen(region), Ink.saturated)
+            let sPage = sc.count > 0 ? mm.page(sc.bbox) : .null
+            thin["pen\(w)"] = ["pngPixels": p.count, "pngBBox": arr(p.bbox), "pngMeanAlpha": p.meanAlpha,
+                               "screenPixels": sc.count, "screenBBox": arr(sPage),
+                               "expectedPixelsAt3x": Int(350 * w * 9)] as [String: Any]
+            XCTAssertGreaterThan(p.count, 0, "\(w) pt pen stroke missing from the exported PNG")
+            if w >= 1 {
+                XCTAssertGreaterThan(Double(p.count), 0.3 * 350 * w * 9, "\(w) pt pen stroke too faint in the PNG (\(p.count) px)")
+            }
+        }
+        measurements["thinExact"] = thin
         let marker = res["marker20"] as? [String: Any] ?? [:]
         let pencil = res["pencil6"] as? [String: Any] ?? [:]
         XCTAssertLessThan(marker["pngMeanAlpha"] as? Double ?? 1, 0.9, "marker should be translucent in the PNG")

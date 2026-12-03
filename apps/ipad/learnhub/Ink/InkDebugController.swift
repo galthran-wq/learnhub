@@ -154,6 +154,28 @@ final class InkDebugController: NSObject, UITextFieldDelegate {
             for idx in pages { seed(pageIndex: idx, strokes: n) }
             r.store.flush()
             return ["ok": true, "pages": pages.map { $0 + 1 }, "strokesPerPage": n]
+        case "thin":
+            // Programmatic pen strokes with exact point sizes (finger input ignores the tool width in the simulator).
+            let pg = try page(0)
+            let idx = doc.index(for: pg)
+            let widths: [CGFloat] = [0.5, 1, 1.5, 2, 3, 4]
+            var strokes: [PKStroke] = []
+            for (i, w) in widths.enumerated() {
+                let y = 470 + CGFloat(i) * 25
+                let pts = (0...50).map { j in
+                    PKStrokePoint(location: CGPoint(x: 100 + CGFloat(j) * 7, y: y), timeOffset: Double(j) * 0.01,
+                                  size: CGSize(width: w, height: w), opacity: 1, force: 1, azimuth: 0, altitude: .pi / 2)
+                }
+                strokes.append(PKStroke(ink: PKInk(.pen, color: UIColor(hex: "#FF00FF")),
+                                        path: PKStrokePath(controlPoints: pts, creationDate: Date())))
+            }
+            var drawing = r.overlays[idx]?.canvas.drawing ?? r.store.load(idx) ?? PKDrawing()
+            drawing.strokes.append(contentsOf: strokes)
+            if let o = r.overlays[idx] { o.canvas.drawing = drawing } else {
+                r.store.saveDrawing(drawing, pageIndex: idx)
+                r.store.savePNG(drawing, pageIndex: idx, pageSize: displaySize(of: pg))
+            }
+            return ["ok": true, "widths": widths.map { Double($0) }, "y0": 470, "dy": 25]
         case "flush":
             r.saveAll()
             r.store.flush()
