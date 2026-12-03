@@ -5,3 +5,5 @@ DerivedData/
 *.xcresult/
 *.ipa
 learnhub/Info.plist
+learnhub/Resources/book.pdf
+learnhub/Resources/thinkpython2.pdf

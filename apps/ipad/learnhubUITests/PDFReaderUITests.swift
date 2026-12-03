@@ -8,6 +8,7 @@ final class PDFReaderUITests: XCTestCase {
     @MainActor
     func testLaunchShowsPDFAndScrolls() throws {
         let app = XCUIApplication()
+        app.launchArguments = ["-doc", "sample"]
         app.launch()
 
         let pdf = app.descendants(matching: .any)["pdfView"]

@@ -42,6 +42,13 @@ jobs:
       - name: Select newest stable Xcode
         run: ./scripts/select_xcode.sh
 
+      - name: Test PDFs (generated 320-page book; Think Python 2e, CC BY-NC 3.0, downloaded)
+        run: |
+          python3 -I scripts/make_book_pdf.py learnhub/Resources/book.pdf 320
+          curl -fsSL --retry 3 -o learnhub/Resources/thinkpython2.pdf https://greenteapress.com/thinkpython2/thinkpython2.pdf \
+            || { echo "::warning::thinkpython2 download failed"; rm -f learnhub/Resources/thinkpython2.pdf; }
+          ls -la learnhub/Resources
+
       - name: Generate Xcode project (XcodeGen)
         run: |
           brew install xcodegen
@@ -83,6 +90,16 @@ jobs:
         if: always()
         run: ./scripts/export_attachments.sh build/TestResults.xcresult build/screenshots
 
+      - name: Export metrics and app ink folder
+        if: always()
+        run: |
+          mkdir -p build/screenshots
+          xcrun xcresulttool get test-results metrics --path build/TestResults.xcresult > build/screenshots/metrics.json || true
+          xcrun xcresulttool get test-results tests --path build/TestResults.xcresult > build/screenshots/tests.json || true
+          data=$(xcrun simctl get_app_container "${{ steps.sim.outputs.udid }}" dev.learnhub.app data 2>/dev/null || true)
+          if [[ -n "$data" && -d "$data/Documents/ink" ]]; then cp -R "$data/Documents/ink" build/screenshots/app-ink; fi
+          ls -R build/screenshots | head -100
+
       - name: Upload screenshots
         if: always()
         uses: actions/upload-artifact@v4
@@ -108,6 +125,13 @@ jobs:
 
       - name: Select newest stable Xcode
         run: ./scripts/select_xcode.sh
+
+      - name: Test PDFs (generated 320-page book; Think Python 2e, CC BY-NC 3.0, downloaded)
+        run: |
+          python3 -I scripts/make_book_pdf.py learnhub/Resources/book.pdf 320
+          curl -fsSL --retry 3 -o learnhub/Resources/thinkpython2.pdf https://greenteapress.com/thinkpython2/thinkpython2.pdf \
+            || { echo "::warning::thinkpython2 download failed"; rm -f learnhub/Resources/thinkpython2.pdf; }
+          ls -la learnhub/Resources
 
       - name: Generate Xcode project (XcodeGen)
         run: |
