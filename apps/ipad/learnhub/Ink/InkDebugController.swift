@@ -159,8 +159,13 @@ final class InkDebugController: NSObject, UITextFieldDelegate {
             r.store.flush()
             return ["ok": true]
         case "autoscroll":
-            startAutoscroll(speed: (try? num(0)) ?? 6000)
-            return ["ok": true]
+            let speed = (try? num(0)) ?? 6000
+            startAutoscroll(speed: speed)
+            var est = 0.0
+            if let sv = r.pdfScrollView {
+                est = Double((sv.contentSize.height - sv.bounds.height + sv.adjustedContentInset.bottom) / speed)
+            }
+            return ["ok": true, "estimatedS": est]
         case "perf":
             var res = perfResult
             res["memoryMB"] = physFootprintMB()
