@@ -25,9 +25,8 @@ class InkTestCase: XCTestCase {
         app = XCUIApplication()
         app.launchArguments = ["-uiTestDebug", "-uiTestAnyInput", "-doc", doc] + (reset ? ["-uiTestResetInk"] : []) + extra
         app.launch()
-        let pdf = app.descendants(matching: .any)["pdfView"]
-        XCTAssertTrue(pdf.waitForExistence(timeout: 30), "PDFView not found")
-        XCTAssertTrue(app.textFields["dbgCmd"].waitForExistence(timeout: 10), "debug field not found")
+        // The PDFView's accessibility subtree is hidden in debug mode (see InkReaderViewController).
+        XCTAssertTrue(app.textFields["dbgCmd"].waitForExistence(timeout: 40), "debug field not found")
         sleep(2)
     }
 
@@ -194,5 +193,7 @@ enum Ink {
     static func cyan(_ r: Int, _ g: Int, _ b: Int, _ a: Int) -> Bool { r < 100 && g > 110 && b > 200 }
     /// Any clearly coloured (non-grey) pixel.
     static func saturated(_ r: Int, _ g: Int, _ b: Int, _ a: Int) -> Bool { max(r, g, b) - min(r, g, b) > 60 }
+    /// Any trace of magenta ink (grey text has r = g = b), for faint thin strokes.
+    static func pinkish(_ r: Int, _ g: Int, _ b: Int, _ a: Int) -> Bool { r - g > 12 && b - g > 12 }
     static func alpha(_ r: Int, _ g: Int, _ b: Int, _ a: Int) -> Bool { a > 8 }
 }

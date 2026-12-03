@@ -292,6 +292,7 @@ final class InkDebugController: NSObject, UITextFieldDelegate {
             "screenScale": Double(r.view.window?.screen.scale ?? 0),
             "window": rectArray(r.view.window?.bounds ?? .zero),
             "livePages": r.overlays.keys.sorted().map { $0 + 1 },
+            "pageCount": doc.pageCount,
             "currentPage": r.pdfView.currentPage.map { doc.index(for: $0) + 1 } ?? 0,
             "anyInput": r.anyInput,
             "scaleFix": r.scaleFix,
@@ -424,10 +425,9 @@ final class InkDebugController: NSObject, UITextFieldDelegate {
             "slowFrames": Array(worstFrames.sorted { $0[1] > $1[1] }.prefix(12)),
             "slowFramesOver100ms": worstFrames.count,
             "overlaysEnabled": !LaunchFlags.noOverlays,
-            "overlayPool": !LaunchFlags.noPool,
+            "overlayPool": LaunchFlags.pool,
             "overlaysReused": r.overlaysReused,
         ]
-        r.pdfView.accessibilityElementsHidden = false
         status.text = "autoscroll:done"
         status.accessibilityLabel = status.text
     }

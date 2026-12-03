@@ -13,7 +13,7 @@ enum LaunchFlags {
     static var debug: Bool { args.contains("-uiTestDebug") }
     static var resetInk: Bool { args.contains("-uiTestResetInk") }
     static var noOverlays: Bool { args.contains("-noInkOverlays") }   // perf baseline: plain PDFView
-    static var noPool: Bool { args.contains("-inkNoPool") }           // A/B: new PKCanvasView per page
+    static var pool: Bool { args.contains("-inkPool") }               // A/B: re-target torn-down overlays (off by default: no measurable gain in S1)
     static var scaleFix: Bool { UserDefaults.standard.object(forKey: "inkScaleFix") as? Bool ?? true }
 }
 
@@ -85,7 +85,12 @@ final class InkReaderViewController: UIViewController, PDFPageOverlayViewProvide
         toolPicker.selectedTool = currentTool
         toolPicker.setVisible(true, forFirstResponder: pickerAnchor)
 
-        if LaunchFlags.debug { debug = InkDebugController(reader: self) }
+        if LaunchFlags.debug {
+            debug = InkDebugController(reader: self)
+            // Tests never query PDFKit's page/annotation accessibility elements; on link-heavy PDFs
+            // (thinkpython2's index pages) XCUITest snapshots of them fail. Keep the PDFView element itself.
+            pdfView.accessibilityElementsHidden = true
+        }
 
         NotificationCenter.default.addObserver(self, selector: #selector(scaleChanged),
                                                name: .PDFViewScaleChanged, object: pdfView)
@@ -195,7 +200,7 @@ final class InkReaderViewController: UIViewController, PDFPageOverlayViewProvide
         if overlay.dirty { flushPage(overlay) }
         if overlays[overlay.pageIndex] === overlay { overlays[overlay.pageIndex] = nil }
         overlaysEnded += 1
-        if !LaunchFlags.noPool && pool.count < 6 && !pool.contains(where: { $0 === overlay }) { pool.append(overlay) }
+        if LaunchFlags.pool && pool.count < 6 && !pool.contains(where: { $0 === overlay }) { pool.append(overlay) }
     }
 
     // MARK: Saving

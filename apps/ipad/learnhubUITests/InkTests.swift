@@ -95,7 +95,7 @@ final class InkTests: InkTestCase {
 
         // Real finger scrolling through the canvases (Pencil-only policy: fingers scroll).
         cmd("input pencil")
-        let pdf = app.descendants(matching: .any)["pdfView"]
+        let pdf = app.windows.firstMatch
         for _ in 0..<4 { pdf.swipeUp(velocity: .fast) }
         sleep(2)
         let afterSwipe = cmd("dump")
@@ -291,7 +291,7 @@ final class InkTests: InkTestCase {
             let y = 470 + CGFloat(i) * 25
             let region = CGRect(x: 80, y: y - 10, width: 390, height: 20)
             let p = png.stats(in: region, Ink.alpha)
-            let sc = screen.stats(in: mm.screen(region), Ink.saturated)
+            let sc = screen.stats(in: mm.screen(region), Ink.pinkish)
             let sPage = sc.count > 0 ? mm.page(sc.bbox) : .null
             thin["pen\(w)"] = ["pngPixels": p.count, "pngBBox": arr(p.bbox), "pngMeanAlpha": p.meanAlpha,
                                "screenPixels": sc.count, "screenBBox": arr(sPage),
@@ -313,16 +313,17 @@ final class InkTests: InkTestCase {
 
     // MARK: 4. Performance
 
-    func scrollPerf(doc: String, overlays: Bool = true, pool: Bool = true) throws {
-        let tag = !overlays ? "\(doc)-no-overlays" : (pool ? doc : "\(doc)-no-pool")
-        launch(reset: true, doc: doc, extra: (overlays ? [] : ["-noInkOverlays"]) + (pool ? [] : ["-inkNoPool"]))
-        let pages = Int((app.descendants(matching: .any)["pdfView"].value as? String ?? "pages:0").dropFirst(6)) ?? 0
+    func scrollPerf(doc: String, overlays: Bool = true, pool: Bool = false) throws {
+        let tag = !overlays ? "\(doc)-no-overlays" : (pool ? "\(doc)-pool" : doc)
+        launch(reset: true, doc: doc, extra: (overlays ? [] : ["-noInkOverlays"]) + (pool ? ["-inkPool"] : []))
+        let pages = cmd("dump")["pageCount"] as? Int ?? 0
+        XCTAssertGreaterThan(pages, 0)
         let inked = stride(from: 2, through: pages, by: 10).map(String.init).joined(separator: ",")
         if overlays { cmd("seed \(inked) 48") }
         cmd("input pencil")
         cmd("goto 1")
         sleep(2)
-        let pdf = app.descendants(matching: .any)["pdfView"]
+        let pdf = app.windows.firstMatch
 
         let opts = XCTMeasureOptions()
         opts.iterationCount = 3
@@ -365,12 +366,12 @@ final class InkTests: InkTestCase {
 
     func test6_ScrollPerformanceBookBaselineNoOverlays() throws { try scrollPerf(doc: "book", overlays: false) }
 
-    func test7_ScrollPerformanceBookNoOverlayPool() throws { try scrollPerf(doc: "book", pool: false) }
+    func test7_ScrollPerformanceBookOverlayPool() throws { try scrollPerf(doc: "book", pool: true) }
 
     func test5_ScrollPerformanceThinkPython() throws {
         launch(reset: false, doc: "thinkpython2")
-        guard (app.descendants(matching: .any)["pdfView"].value as? String ?? "") != "pages:0",
-              app.navigationBars.staticTexts["learnhub · thinkpython2"].exists else {
+        guard app.navigationBars.staticTexts["learnhub · thinkpython2"].exists,
+              (cmd("dump")["pageCount"] as? Int ?? 0) > 0 else {
             throw XCTSkip("thinkpython2.pdf not bundled")
         }
         app.terminate()
