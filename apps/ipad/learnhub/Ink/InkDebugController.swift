@@ -208,9 +208,10 @@ final class InkDebugController: NSObject, UITextFieldDelegate {
             minP.x = min(minP.x, l.x); minP.y = min(minP.y, l.y)
             maxP.x = max(maxP.x, l.x); maxP.y = max(maxP.y, l.y)
         }
-        var rgba: [CGFloat] = [0, 0, 0, 0]
+        var cr: CGFloat = 0, cg: CGFloat = 0, cb: CGFloat = 0, ca: CGFloat = 0
         s.ink.color.resolvedColor(with: UITraitCollection(userInterfaceStyle: .light))
-            .getRed(&rgba[0], green: &rgba[1], blue: &rgba[2], alpha: &rgba[3])
+            .getRed(&cr, green: &cg, blue: &cb, alpha: &ca)
+        let rgba = [cr, cg, cb, ca]
         let width = s.path.first.map { Double($0.size.width) } ?? 0
         return [
             "ink": s.ink.inkType.rawValue,
