@@ -63,16 +63,17 @@ final class InkPageOverlay: UIView {
         scaler.bounds = big
         scaler.center = CGPoint(x: bounds.midX, y: bounds.midY)
         scaler.transform = CGAffineTransform(scaleX: s.width / k, y: s.height / k)
+        // Only touch the canvas when something changed: re-setting zoom/offset mid-stroke must not happen.
         if canvas.frame != big { canvas.frame = big }
         if abs(canvas.zoomScale - k) > 0.0001 {
             canvas.minimumZoomScale = min(k, canvas.zoomScale)
             canvas.maximumZoomScale = max(k, canvas.zoomScale)
             canvas.zoomScale = k
+            canvas.minimumZoomScale = k
+            canvas.maximumZoomScale = k
         }
-        canvas.minimumZoomScale = k
-        canvas.maximumZoomScale = k
-        canvas.contentSize = big.size
-        canvas.contentOffset = .zero
+        if canvas.contentSize != big.size { canvas.contentSize = big.size }
+        if canvas.contentOffset != .zero { canvas.contentOffset = .zero }
     }
 
     /// k = on-screen points per page point (1 disables the sharpness fix).

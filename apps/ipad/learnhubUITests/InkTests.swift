@@ -315,9 +315,9 @@ final class InkTests: InkTestCase {
         // In-app constant-speed scroll through the whole document. Don't touch the app (accessibility
         // snapshots, screenshots) while it runs: that stalls its main thread and pollutes the frame times.
         let speed = 8000.0
+        let pageH = map(pageInfo(1)).frame.height
+        let expected = Double(pages) * Double(pageH + 8) / speed
         cmd("autoscroll \(Int(speed))")
-        let info = pageInfo(1)
-        let expected = Double(pages) * (map(info).frame.height + 8) / speed
         sleep(UInt32(expected + 8))
         var t = 0
         while app.staticTexts["dbgStatus"].label != "autoscroll:done" && t < 180 { sleep(5); t += 5 }

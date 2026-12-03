@@ -187,7 +187,7 @@ final class InkReaderViewController: UIViewController, PDFPageOverlayViewProvide
     // MARK: Saving
 
     func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
-        guard let overlay = canvasView.superview as? InkPageOverlay, !overlay.isLoading else { return }
+        guard let overlay = canvasView.inkOverlay, !overlay.isLoading else { return }
         overlay.dirty = true
         // .pkdrawing immediately (a few ms), PNG debounced.
         store.saveDrawing(canvasView.drawing, pageIndex: overlay.pageIndex)
@@ -259,6 +259,15 @@ final class InkReaderViewController: UIViewController, PDFPageOverlayViewProvide
 
     func resetRenderScale() {
         for o in overlays.values { o.setRenderMagnification(1) }
+    }
+}
+
+extension PKCanvasView {
+    /// The page overlay hosting this canvas (the canvas sits inside the overlay's scaler view).
+    var inkOverlay: InkPageOverlay? {
+        var v = superview
+        while let cur = v { if let o = cur as? InkPageOverlay { return o }; v = cur.superview }
+        return nil
     }
 }
 
