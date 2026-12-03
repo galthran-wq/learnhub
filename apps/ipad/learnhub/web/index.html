@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>learnhub panel</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <strong>Chat</strong> <span id="conn">connecting…</span>
+</header>
+<section id="tools" aria-label="Bridge test buttons">
+  <button data-act="nav3">Navigate p.3</button>
+  <button data-act="nav5">Navigate p.5</button>
+  <button data-act="nav8">Navigate p.8</button>
+  <button data-act="navq">Navigate quote</button>
+  <button data-act="back">Back</button>
+  <button data-act="hl:q1">Highlight Q1</button>
+  <button data-act="hl:q2_linebreak">Highlight Q2 (line break)</button>
+  <button data-act="hl:q3_variant">Highlight Q3</button>
+  <button data-act="hl:q4_ligature">Highlight Q4</button>
+  <button data-act="hl:q5_prefix">Highlight Q5</button>
+  <button data-act="hl:q6_ambiguous">Highlight Q6</button>
+  <button data-act="hl:bogus">Highlight bogus</button>
+  <button data-act="vs">View state</button>
+  <button data-act="bench">Bench x60</button>
+  <button data-act="clear">Clear</button>
+</section>
+<div id="result" role="status" aria-label="Last result">-</div>
+<main id="log" role="log" aria-label="Chat messages"></main>
+<form id="composer">
+  <input id="chatInput" type="text" aria-label="Chat input" placeholder="Ask about the book… (Enter to send, Esc to leave)" autocomplete="off">
+  <button type="submit">Send</button>
+</form>
+<script src="fixture.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

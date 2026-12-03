@@ -1,0 +1,16 @@
+:root { color-scheme: light dark; font: 14px -apple-system, system-ui, sans-serif; }
+body { margin: 0; display: flex; flex-direction: column; height: 100vh; }
+header { padding: 8px 12px; border-bottom: 1px solid #8884; }
+#conn { color: #888; font-size: 12px; }
+#tools { display: flex; flex-wrap: wrap; gap: 4px; padding: 8px; border-bottom: 1px solid #8884; }
+#tools button { font-size: 12px; padding: 4px 6px; }
+#result { font: 11px ui-monospace, monospace; padding: 4px 8px; max-height: 6em; overflow: auto; white-space: pre-wrap; background: #8881; }
+#log { flex: 1; overflow: auto; padding: 8px 12px; }
+.msg { margin: 6px 0; padding: 6px 10px; border-radius: 10px; max-width: 90%; }
+.user { background: #2f6fed; color: white; margin-left: auto; width: fit-content; }
+.ai { background: #8882; width: fit-content; }
+.quote { border-left: 4px solid #e5b400; background: #e5b40022; padding: 6px 10px; margin: 6px 0; border-radius: 4px; }
+.quote small { display: block; color: #888; }
+#composer { display: flex; gap: 6px; padding: 8px; border-top: 1px solid #8884; padding-bottom: max(8px, env(safe-area-inset-bottom)); }
+#chatInput { flex: 1; font-size: 16px; padding: 6px 8px; }
+#chatInput:focus { outline: 2px solid #2f6fed; }
