@@ -313,9 +313,9 @@ final class InkTests: InkTestCase {
 
     // MARK: 4. Performance
 
-    func scrollPerf(doc: String, overlays: Bool = true) throws {
-        let tag = overlays ? doc : "\(doc)-no-overlays"
-        launch(reset: true, doc: doc, extra: overlays ? [] : ["-noInkOverlays"])
+    func scrollPerf(doc: String, overlays: Bool = true, pool: Bool = true) throws {
+        let tag = !overlays ? "\(doc)-no-overlays" : (pool ? doc : "\(doc)-no-pool")
+        launch(reset: true, doc: doc, extra: (overlays ? [] : ["-noInkOverlays"]) + (pool ? [] : ["-inkNoPool"]))
         let pages = Int((app.descendants(matching: .any)["pdfView"].value as? String ?? "pages:0").dropFirst(6)) ?? 0
         let inked = stride(from: 2, through: pages, by: 10).map(String.init).joined(separator: ",")
         if overlays { cmd("seed \(inked) 48") }
@@ -334,17 +334,20 @@ final class InkTests: InkTestCase {
 
         // In-app constant-speed scroll through the whole document. Don't touch the app (accessibility
         // snapshots, screenshots) while it runs: that stalls its main thread and pollutes the frame times.
+        // Two passes: the simulator on a shared runner is noisy, so one sample is not enough.
         let speed = 8000.0
-        let est = cmd("autoscroll \(Int(speed))")["estimatedS"] as? Double ?? 60
-        measurements["autoscrollEstimatedS"] = est
-        sleep(UInt32(est * 1.2 + 15))
-        var t = 0
-        while app.staticTexts["dbgStatus"].label != "autoscroll:done" && t < 180 { sleep(5); t += 5 }
-        XCTAssertEqual(app.staticTexts["dbgStatus"].label, "autoscroll:done", "autoscroll did not finish")
-        let perf = cmd("perf")
-        measurements["autoscroll"] = perf
+        for pass in 1...2 {
+            let est = cmd("autoscroll \(Int(speed))")["estimatedS"] as? Double ?? 60
+            measurements["autoscrollEstimatedS"] = est
+            sleep(UInt32(est * 1.2 + 15))
+            var t = 0
+            while app.staticTexts["dbgStatus"].label != "autoscroll:done" && t < 180 { sleep(5); t += 5 }
+            XCTAssertEqual(app.staticTexts["dbgStatus"].label, "autoscroll:done", "autoscroll pass \(pass) did not finish")
+            let perf = cmd("perf")
+            measurements["autoscroll\(pass)"] = perf
+            attachJSON(perf, name: "t4-\(tag)-perf-pass\(pass).json")
+        }
         measurements["inkedPages"] = overlays ? inked : ""
-        attachJSON(perf, name: "t4-\(tag)-perf.json")
         shot("t4-\(tag)-02-end")
         guard overlays else { return }
         // Ink still there after a full pass (seeded page in the middle).
@@ -361,6 +364,8 @@ final class InkTests: InkTestCase {
     func test4_ScrollPerformanceBook() throws { try scrollPerf(doc: "book") }
 
     func test6_ScrollPerformanceBookBaselineNoOverlays() throws { try scrollPerf(doc: "book", overlays: false) }
+
+    func test7_ScrollPerformanceBookNoOverlayPool() throws { try scrollPerf(doc: "book", pool: false) }
 
     func test5_ScrollPerformanceThinkPython() throws {
         launch(reset: false, doc: "thinkpython2")

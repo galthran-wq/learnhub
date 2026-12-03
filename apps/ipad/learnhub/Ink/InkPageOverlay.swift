@@ -11,8 +11,8 @@ import UIKit
 /// page size inside a `scaler` view transformed by 1/k, and uses its own `zoomScale = k`, where k is the
 /// on-screen magnification. PencilKit then renders strokes natively at the final resolution.
 final class InkPageOverlay: UIView {
-    let pageIndex: Int
-    let pageSize: CGSize          // display space, pt
+    private(set) var pageIndex: Int
+    private(set) var pageSize: CGSize          // display space, pt
     let canvas = PKCanvasView()
     private let scaler = UIView()
     private(set) var renderMag: CGFloat = 1
@@ -74,6 +74,21 @@ final class InkPageOverlay: UIView {
         }
         if canvas.contentSize != big.size { canvas.contentSize = big.size }
         if canvas.contentOffset != .zero { canvas.contentOffset = .zero }
+    }
+
+    /// Re-targets a pooled overlay to another page (cheaper than a new PKCanvasView while scrolling).
+    func reuse(pageIndex: Int, pageSize: CGSize) {
+        self.pageIndex = pageIndex
+        self.pageSize = pageSize
+        dirty = false
+        isLoading = true
+        canvas.drawing = PKDrawing()
+        canvas.undoManager?.removeAllActions()
+        isLoading = false
+        canvas.accessibilityIdentifier = "inkCanvas-\(pageIndex + 1)"
+        transform = .identity
+        frame = CGRect(origin: .zero, size: pageSize)
+        layoutCanvas()
     }
 
     /// k = on-screen points per page point (1 disables the sharpness fix).

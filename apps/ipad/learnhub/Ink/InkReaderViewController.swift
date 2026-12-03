@@ -13,6 +13,7 @@ enum LaunchFlags {
     static var debug: Bool { args.contains("-uiTestDebug") }
     static var resetInk: Bool { args.contains("-uiTestResetInk") }
     static var noOverlays: Bool { args.contains("-noInkOverlays") }   // perf baseline: plain PDFView
+    static var noPool: Bool { args.contains("-inkNoPool") }           // A/B: new PKCanvasView per page
     static var scaleFix: Bool { UserDefaults.standard.object(forKey: "inkScaleFix") as? Bool ?? true }
 }
 
@@ -30,6 +31,8 @@ final class InkReaderViewController: UIViewController, PDFPageOverlayViewProvide
     var anyInput = LaunchFlags.anyInput
     var scaleFix = LaunchFlags.scaleFix
     private var pngWork: [Int: DispatchWorkItem] = [:]
+    private var pool: [InkPageOverlay] = []
+    var overlaysReused = 0
     var debug: InkDebugController?
 
     // Lifecycle stats for the debug dump.
@@ -151,7 +154,14 @@ final class InkReaderViewController: UIViewController, PDFPageOverlayViewProvide
         guard let doc = view.document else { return nil }
         let idx = doc.index(for: page)
         if let existing = overlays[idx] { return existing }
-        let overlay = InkPageOverlay(pageIndex: idx, pageSize: displaySize(of: page))
+        let overlay: InkPageOverlay
+        if let i = pool.firstIndex(where: { $0.superview == nil }) {
+            overlay = pool.remove(at: i)
+            overlay.reuse(pageIndex: idx, pageSize: displaySize(of: page))
+            overlaysReused += 1
+        } else {
+            overlay = InkPageOverlay(pageIndex: idx, pageSize: displaySize(of: page))
+        }
         let canvas = overlay.canvas
         canvas.delegate = self
         canvas.drawingPolicy = anyInput ? .anyInput : .pencilOnly
@@ -171,6 +181,9 @@ final class InkReaderViewController: UIViewController, PDFPageOverlayViewProvide
 
     func pdfView(_ pdfView: PDFView, willDisplayOverlayView overlayView: UIView, for page: PDFPage) {
         guard let overlay = overlayView as? InkPageOverlay else { return }
+        // PDFKit may re-show a cached overlay without asking for a new one.
+        pool.removeAll { $0 === overlay }
+        overlays[overlay.pageIndex] = overlay
         toolPicker.addObserver(overlay.canvas)
         overlay.canvas.tool = currentTool
         if scaleFix { DispatchQueue.main.async { self.updateRenderScale(overlay) } }
@@ -182,6 +195,7 @@ final class InkReaderViewController: UIViewController, PDFPageOverlayViewProvide
         if overlay.dirty { flushPage(overlay) }
         if overlays[overlay.pageIndex] === overlay { overlays[overlay.pageIndex] = nil }
         overlaysEnded += 1
+        if !LaunchFlags.noPool && pool.count < 6 && !pool.contains(where: { $0 === overlay }) { pool.append(overlay) }
     }
 
     // MARK: Saving

@@ -35,7 +35,7 @@ jobs:
   test:
     name: UI tests (iPad simulator)
     runs-on: macos-15   # standard runner only: free on public repos. Never use -large/-xlarge.
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
 

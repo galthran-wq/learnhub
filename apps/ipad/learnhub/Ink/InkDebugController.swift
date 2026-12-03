@@ -424,6 +424,8 @@ final class InkDebugController: NSObject, UITextFieldDelegate {
             "slowFrames": Array(worstFrames.sorted { $0[1] > $1[1] }.prefix(12)),
             "slowFramesOver100ms": worstFrames.count,
             "overlaysEnabled": !LaunchFlags.noOverlays,
+            "overlayPool": !LaunchFlags.noPool,
+            "overlaysReused": r.overlaysReused,
         ]
         r.pdfView.accessibilityElementsHidden = false
         status.text = "autoscroll:done"
