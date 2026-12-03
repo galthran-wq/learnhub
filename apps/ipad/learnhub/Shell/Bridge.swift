@@ -30,6 +30,7 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
                                didReceive message: WKScriptMessage,
                                replyHandler: @escaping (Any?, String?) -> Void) {
         let t0 = CACurrentMediaTime()
+        let receivedAt = Date().timeIntervalSince1970 * 1000
         guard let env = message.body as? [String: Any], let type = env["type"] as? String else {
             replyHandler(nil, "bad envelope"); return
         }
@@ -51,6 +52,8 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
             }
             let ms = (CACurrentMediaTime() - t0) * 1000
             reply["nativeMs"] = ms
+            if let sent = env["sentAt"] as? Double { reply["inMs"] = receivedAt - sent }  // JS -> native leg (incl. main-thread wait)
+            reply["repliedAt"] = Date().timeIntervalSince1970 * 1000
             replyHandler(reply, nil)
             self.onRequest?(type, ms)
         }

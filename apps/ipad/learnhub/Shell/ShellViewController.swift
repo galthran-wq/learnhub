@@ -83,10 +83,10 @@ final class ShellViewController: UIViewController, UIGestureRecognizerDelegate {
         title.font = .preferredFont(forTextStyle: .headline)
         toolbar.addArrangedSubview(title)
         toolbar.addArrangedSubview(UIView())
-        for (label, id, action) in [("Back", "backButton", #selector(goBack)),
-                                    ("Highlight", "highlightButton", #selector(highlightSelection)),
-                                    ("Ask AI", "askAIButton", #selector(askAIAboutSelection)),
-                                    ("Panel", "togglePanelButton", #selector(togglePanel))] {
+        for (label, id, action) in [("Back", "backButton", #selector(lhGoBack)),
+                                    ("Highlight", "highlightButton", #selector(lhHighlightSelection)),
+                                    ("Ask AI", "askAIButton", #selector(lhAskAI)),
+                                    ("Panel", "togglePanelButton", #selector(lhTogglePanel))] {
             var cfg = UIButton.Configuration.bordered()
             cfg.title = label
             let b = UIButton(configuration: cfg, primaryAction: nil)
@@ -168,8 +168,8 @@ final class ShellViewController: UIViewController, UIGestureRecognizerDelegate {
         }
     }
 
-    @objc func togglePanel() {
-        key("togglePanel")
+    @objc func lhTogglePanel() {
+        key("lhTogglePanel")
         setPanel(width: panelWidth.constant > 0 ? 0 : lastPanelWidth)
     }
 
@@ -197,20 +197,20 @@ final class ShellViewController: UIViewController, UIGestureRecognizerDelegate {
             return c
         }
         var list = [
-            cmd("Back", "[", .command, #selector(goBack)),
-            cmd("Highlight selection", "h", [.command, .shift], #selector(highlightSelection)),
-            cmd("Ask AI about selection", "j", .command, #selector(askAIAboutSelection)),
-            cmd("Focus chat", "l", .command, #selector(focusChat)),
-            cmd("Toggle panel", "\\", .command, #selector(togglePanel)),
+            cmd("Back", "[", .command, #selector(lhGoBack)),
+            cmd("Highlight selection", "h", [.command, .shift], #selector(lhHighlightSelection)),
+            cmd("Ask AI about selection", "j", .command, #selector(lhAskAI)),
+            cmd(webInputFocused ? "Leave chat" : "Focus chat", "l", .command, #selector(lhFocusChat)),
+            cmd("Toggle panel", "\\", .command, #selector(lhTogglePanel)),
         ]
         if webInputFocused {
-            list.append(cmd("Leave chat", UIKeyCommand.inputEscape, [], #selector(leaveChat)))
+            list.append(cmd("Leave chat", UIKeyCommand.inputEscape, [], #selector(lhLeaveChat)))
         } else {
-            list.insert(cmd("Next page", UIKeyCommand.inputDownArrow, .command, #selector(nextPage)), at: 0)
-            list.insert(cmd("Previous page", UIKeyCommand.inputUpArrow, .command, #selector(previousPage)), at: 1)
-            list.append(cmd("Next page", UIKeyCommand.inputPageDown, [], #selector(nextPage)))
-            list.append(cmd("Previous page", UIKeyCommand.inputPageUp, [], #selector(previousPage)))
-            list.append(cmd("Next page", "]", [.command, .shift], #selector(nextPage)))
+            list.insert(cmd("Next page", UIKeyCommand.inputDownArrow, .command, #selector(lhNextPage)), at: 0)
+            list.insert(cmd("Previous page", UIKeyCommand.inputUpArrow, .command, #selector(lhPreviousPage)), at: 1)
+            list.append(cmd("Next page (Page Down)", UIKeyCommand.inputPageDown, [], #selector(lhNextPage)))
+            list.append(cmd("Previous page (Page Up)", UIKeyCommand.inputPageUp, [], #selector(lhPreviousPage)))
+            list.append(cmd("Next page (⌘⇧])", "]", [.command, .shift], #selector(lhNextPage)))
         }
         return list
     }
@@ -236,8 +236,8 @@ final class ShellViewController: UIViewController, UIGestureRecognizerDelegate {
     }
     private func key(_ name: String) { lastKey = name; updateStatus() }
 
-    @objc func nextPage() { key("nextPage"); go(pageOffset: 1) }
-    @objc func previousPage() { key("previousPage"); go(pageOffset: -1) }
+    @objc func lhNextPage() { key("lhNextPage"); go(pageOffset: 1) }
+    @objc func lhPreviousPage() { key("lhPreviousPage"); go(pageOffset: -1) }
 
     private func go(pageOffset: Int) {
         guard let doc = reader.document else { return }
@@ -246,8 +246,8 @@ final class ShellViewController: UIViewController, UIGestureRecognizerDelegate {
         reader.go(to: page)
     }
 
-    @objc func leaveChat() {
-        key("leaveChat")
+    @objc func lhLeaveChat() {
+        key("lhLeaveChat")
         Task { @MainActor in
             _ = try? await bridge.request("blurInput", [:])
             webInputFocused = false
@@ -255,15 +255,16 @@ final class ShellViewController: UIViewController, UIGestureRecognizerDelegate {
         }
     }
 
-    @objc func goBack() {
+    @objc func lhGoBack() {
         key("back")
         guard let dest = backStack.popLast() else { return }
         reader.go(to: dest)
         updateStatus()
     }
 
-    @objc func focusChat() {
-        key("focusChat")
+    @objc func lhFocusChat() {
+        key("lhFocusChat")
+        if webInputFocused { return lhLeaveChat() }  // ⌘L toggles between chat and reader
         if panelWidth.constant == 0 { setPanel(width: lastPanelWidth) }
         Task { @MainActor in
             webView.becomeFirstResponder()
@@ -307,7 +308,7 @@ final class ShellViewController: UIViewController, UIGestureRecognizerDelegate {
         return ["text": text, "page": doc.index(for: page) + 1]
     }
 
-    @objc func askAIAboutSelection() {
+    @objc func lhAskAI() {
         key("askAI")
         guard let sel = selectionPayload() else { askAI = "no_selection"; updateStatus(); return }
         Task { @MainActor in
@@ -322,7 +323,7 @@ final class ShellViewController: UIViewController, UIGestureRecognizerDelegate {
         }
     }
 
-    @objc func highlightSelection() {
+    @objc func lhHighlightSelection() {
         guard let sel = reader.currentSelection, let doc = reader.document else { return }
         var rects: [[Double]] = []
         var pageNo = 0
@@ -335,7 +336,7 @@ final class ShellViewController: UIViewController, UIGestureRecognizerDelegate {
         }
         reader.clearSelection()
         bridge.emit("highlightAdded", ["page": pageNo, "text": sel.string ?? "", "rects": rects])
-        lastReply = ["type": "highlightSelection", "rects": rects.count]
+        lastReply = ["type": "lhHighlightSelection", "rects": rects.count]
         updateStatus()
     }
 
@@ -371,7 +372,7 @@ final class ShellViewController: UIViewController, UIGestureRecognizerDelegate {
             return res
         }
         bridge.on("back") { [unowned self] _ in
-            self.goBack()
+            self.lhGoBack()
             return ["page": self.currentPageNumber, "backDepth": self.backStack.count]
         }
         bridge.on("highlight") { [unowned self] p in

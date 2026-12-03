@@ -15,10 +15,11 @@ const lhBridge = (() => {
     let timer;
     const timeout = new Promise((_, rej) => { timer = setTimeout(() => rej({ code: "timeout", message: type }), timeoutMs); });
     try {
-      const reply = await Promise.race([native.postMessage({ id, type, payload }), timeout]);
+      const reply = await Promise.race([native.postMessage({ id, type, payload, sentAt: Date.now() }), timeout]);
       const rtt = performance.now() - t0;
       if (reply.id !== id) throw { code: "id_mismatch", message: reply.id + " != " + id };
       stats.add(type, rtt, reply.nativeMs);
+      legs.in.push(reply.inMs); legs.back.push(Date.now() - reply.repliedAt);
       if (!reply.ok) throw reply.error;
       return { result: reply.result, rtt, nativeMs: reply.nativeMs };
     } finally { clearTimeout(timer); }
@@ -37,6 +38,7 @@ const lhBridge = (() => {
 })();
 window.lhBridge = lhBridge;
 
+const legs = { in: [], back: [], reset() { this.in = []; this.back = []; } };
 const stats = {
   all: {},       // type -> [rtt ms]
   tapped: {},    // calls from button taps only
@@ -92,6 +94,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // One pass of n x (navigate, highlight, view_state). gapMs = idle time before each call.
 async function benchPass(n, gapMs) {
+  legs.reset();
   const runs = { navigate: [], highlight: [], view_state: [] };
   const native = { navigate: [], highlight: [], view_state: [] };
   const hq = [Q.q1, Q.q2_linebreak, Q.q4_ligature];
@@ -109,7 +112,7 @@ async function benchPass(n, gapMs) {
   }
   const all = [].concat(runs.navigate, runs.highlight, runs.view_state);
   return {
-    gapMs, overall: pct(all),
+    gapMs, overall: pct(all), legs: { jsToNativeMs: pct(legs.in), nativeToJsReplyMs: pct(legs.back) },
     navigate: pct(runs.navigate), highlight: pct(runs.highlight), view_state: pct(runs.view_state),
     nativeMs: { navigate: pct(native.navigate), highlight: pct(native.highlight), view_state: pct(native.view_state) },
   };
