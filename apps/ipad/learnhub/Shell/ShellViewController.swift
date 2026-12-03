@@ -14,7 +14,10 @@ final class ShellViewController: UIViewController, UIGestureRecognizerDelegate {
     private let benchLabel = UILabel()
     private var panelWidth: NSLayoutConstraint!
     private var lastPanelWidth: CGFloat = 380
-    private var backStack: [PDFDestination] = []
+    /// Page numbers (1-based). PDFKit's `currentDestination` was imprecise in continuous mode
+    /// (going back to it landed 3 pages off in CI), so the stack stores pages.
+    private var backStack: [Int] = []
+    private let stalls = MainThreadStallMonitor()
     private var selectionWork: Task<Void, Never>?
 
     // Debug state, exposed to XCUITest through the accessibility value of `debugStatus`.
@@ -143,6 +146,7 @@ final class ShellViewController: UIViewController, UIGestureRecognizerDelegate {
         NotificationCenter.default.addObserver(self, selector: #selector(pageChanged), name: .PDFViewPageChanged, object: reader)
         NotificationCenter.default.addObserver(self, selector: #selector(selectionChanged), name: .PDFViewSelectionChanged, object: reader)
         registerBridgeHandlers()
+        stalls.start()
         updateStatus()
     }
 
@@ -257,8 +261,8 @@ final class ShellViewController: UIViewController, UIGestureRecognizerDelegate {
 
     @objc func lhGoBack() {
         key("back")
-        guard let dest = backStack.popLast() else { return }
-        reader.go(to: dest)
+        guard let n = backStack.popLast(), let page = reader.document?.page(at: n - 1) else { return }
+        reader.go(to: page)
         updateStatus()
     }
 
@@ -348,7 +352,7 @@ final class ShellViewController: UIViewController, UIGestureRecognizerDelegate {
         }
         bridge.on("navigate") { [unowned self] p in
             let page = try self.page(p)
-            if let cur = self.reader.currentDestination { self.backStack.append(cur) }
+            if self.currentPageNumber > 0 { self.backStack.append(self.currentPageNumber) }
             if self.backStack.count > 100 { self.backStack.removeFirst() }
             var quoteStatus: Any = NSNull()
             if let q = p["quote"] {
@@ -437,6 +441,8 @@ final class ShellViewController: UIViewController, UIGestureRecognizerDelegate {
             ms.sort()
             return ["n": n, "p50": ms[ms.count / 2], "p95": ms[Int(Double(ms.count - 1) * 0.95)], "max": ms.last!]
         }
+        bridge.on("stalls_reset") { [unowned self] _ in self.stalls.reset(); return true }
+        bridge.on("stalls") { [unowned self] _ in self.stalls.stats() }
         bridge.on("bench_result") { [unowned self] p in
             let data = (try? JSONSerialization.data(withJSONObject: p, options: [.sortedKeys])) ?? Data()
             let json = String(data: data, encoding: .utf8) ?? "{}"
@@ -554,4 +560,34 @@ final class ReaderPDFView: PDFView {
 struct ShellView: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> ShellViewController { ShellViewController() }
     func updateUIViewController(_ vc: ShellViewController, context: Context) {}
+}
+
+/// Measures how long the main thread is unavailable: a CADisplayLink callback that arrives late
+/// means the main run loop was busy (layout, PDF drawing, our handlers). Diagnostics for test 1.
+final class MainThreadStallMonitor: NSObject {
+    private var link: CADisplayLink?
+    private var last: CFTimeInterval = 0
+    private var gaps: [Double] = []
+
+    func start() {
+        link = CADisplayLink(target: self, selector: #selector(tick(_:)))
+        link?.add(to: .main, forMode: .common)
+    }
+
+    @objc private func tick(_ l: CADisplayLink) {
+        if last > 0 { gaps.append((l.timestamp - last) * 1000) }
+        last = l.timestamp
+        if gaps.count > 20000 { gaps.removeFirst(10000) }
+    }
+
+    func reset() { gaps.removeAll(); last = 0 }
+
+    func stats() -> [String: Any] {
+        let s = gaps.sorted()
+        guard !s.isEmpty else { return ["n": 0] }
+        let total = s.reduce(0, +)
+        let over50 = s.filter { $0 > 50 }
+        return ["frames": s.count, "p50": s[s.count / 2], "p95": s[Int(Double(s.count - 1) * 0.95)], "max": s.last!,
+                "stallsOver50ms": over50.count, "msInStallsOver50ms": over50.reduce(0, +), "totalMs": total]
+    }
 }

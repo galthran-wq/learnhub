@@ -95,6 +95,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // One pass of n x (navigate, highlight, view_state). gapMs = idle time before each call.
 async function benchPass(n, gapMs) {
   legs.reset();
+  await lhBridge.call("stalls_reset");
   const runs = { navigate: [], highlight: [], view_state: [] };
   const native = { navigate: [], highlight: [], view_state: [] };
   const hq = [Q.q1, Q.q2_linebreak, Q.q4_ligature];
@@ -111,7 +112,9 @@ async function benchPass(n, gapMs) {
     }
   }
   const all = [].concat(runs.navigate, runs.highlight, runs.view_state);
+  const mainThread = (await lhBridge.call("stalls")).result;
   return {
+    mainThreadFrameGaps: mainThread,
     gapMs, overall: pct(all), legs: { jsToNativeMs: pct(legs.in), nativeToJsReplyMs: pct(legs.back) },
     navigate: pct(runs.navigate), highlight: pct(runs.highlight), view_state: pct(runs.view_state),
     nativeMs: { navigate: pct(native.navigate), highlight: pct(native.highlight), view_state: pct(native.view_state) },
