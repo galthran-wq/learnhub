@@ -16,6 +16,11 @@ targets:
     platform: iOS
     sources:
       - path: learnhub
+        excludes:
+          - "web/**"
+      - path: learnhub/web
+        type: folder
+        buildPhase: resources
     info:
       path: learnhub/Info.plist
       properties:

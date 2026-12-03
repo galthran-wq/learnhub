@@ -2,12 +2,9 @@ import SwiftUI
 
 struct ContentView: View {
     var body: some View {
-        NavigationStack {
-            PDFKitView(url: Bundle.main.url(forResource: "sample", withExtension: "pdf"))
-                .ignoresSafeArea(edges: .bottom)
-                .navigationTitle("learnhub")
-                .navigationBarTitleDisplayMode(.inline)
-        }
+        // S4: native reader + WKWebView side panel (see Shell/). PDFKitView is kept for S1.
+        ShellView()
+            .ignoresSafeArea(.container, edges: .bottom)
     }
 }
 

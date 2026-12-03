@@ -12,7 +12,7 @@ final class PDFReaderUITests: XCTestCase {
 
         let pdf = app.descendants(matching: .any)["pdfView"]
         XCTAssertTrue(pdf.waitForExistence(timeout: 20), "PDFView not found")
-        XCTAssertEqual(pdf.value as? String, "pages:6", "bundled PDF did not load")
+        XCTAssertEqual(pdf.value as? String, "pages:\(BookFixture.pageCount)", "bundled PDF did not load")
 
         // Give PDFKit a moment to rasterise tiles before the first screenshot.
         sleep(2)
