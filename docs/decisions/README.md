@@ -9,7 +9,7 @@ Each file is one decision: why we made it, what else we considered, and what wou
 
 | # | Decision | Status |
 |---|---|---|
-| [0001](0001-workspace-is-a-git-repo.md) | A workspace is a git repo of plain files | accepted (amended by 0016, 0018) |
+| [0001](0001-workspace-is-a-git-repo.md) | A workspace is a git repo of plain files | accepted (amended by 0016) |
 | [0002](0002-native-ipad-reader.md) | Native iPad reader (PDFKit + live PencilKit); pdf.js reader on PC | accepted |
 | [0003](0003-swift-shell-not-capacitor.md) | iPad app = Swift shell hosting web views, not Capacitor | accepted |
 | [0004](0004-web-ui-vite-react.md) | Web UI with Vite + React, not Next.js | accepted |
@@ -17,7 +17,7 @@ Each file is one decision: why we made it, what else we considered, and what wou
 | [0006](0006-ink-storage.md) | Ink stored as .pkdrawing + PNG | accepted (amended) |
 | [0007](0007-harness-pydantic-ai.md) | Harness: pydantic-ai copied from distillcourse; pluggable models | accepted |
 | [0008](0008-no-mcp-in-core.md) | No MCP in the core; plain tool list | accepted |
-| [0009](0009-single-vm-gvisor-sandbox.md) | One VM, repos on disk, agent in a gVisor container | accepted (amended by 0016) |
+| [0009](0009-single-vm-gvisor-sandbox.md) | One VM, repos on disk, agent in a gVisor container | accepted (amended by 0016; 0018 proposed) |
 | [0010](0010-no-approval-git-undo.md) | AI acts without approval; undo = git revert | accepted |
 | [0011](0011-pluggable-teaching-strategies.md) | Teaching strategies are pluggable data | accepted |
 | [0012](0012-no-vector-db.md) | No vector DB; outline + search + read tools | accepted (amended by 0016) |
