@@ -45,8 +45,10 @@ final class NoteInkViewController: UIViewController, PKCanvasViewDelegate, WKNav
     private(set) var ready = false
     private(set) var loadMs = 0.0
     private(set) var inputAny = LaunchFlags.anyInput
-    /// When the lasso tool is active, let the canvas take touches itself (its selection handles live inside it).
-    var lassoInteractive = ProcessInfo.processInfo.arguments.contains("-noteLassoInteractive")
+    /// When the lasso tool is active, the canvas takes touches itself with its own drawing recognizer (the
+    /// configuration of a plain PKCanvasView; PencilKit's selection handling lives inside the canvas).
+    /// `-noteLassoOnHost` keeps the recognizer on `host` instead (A/B).
+    var lassoInteractive = !ProcessInfo.processInfo.arguments.contains("-noteLassoOnHost")
     private(set) var syncCount = 0
     private(set) var syncMsMax = 0.0
     private(set) var pencilFiltered = 0

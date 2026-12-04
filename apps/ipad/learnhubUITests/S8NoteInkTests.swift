@@ -608,15 +608,36 @@ final class S8OverlayTests: S8NoteInkBase {
                                           "after": s1.map { arr($0) }] as [String: Any]
             return hypot(moved.x - delta.x, moved.y - delta.y) + (other > 0.5 ? 100 : 0)
         }
-        var err = attempt("lasso-default")
+        // Both routings are tried. In the simulator, synthesized touches never make a lasso selection, not even
+        // on a plain PKCanvasView (test5b), so a miss here is reported, not failed: the lasso is a device check.
+        var err = attempt("lasso-canvas-owns-touches")
         if err > 1.5 {
-            // The selection handles may need the canvas to take touches itself.
             cmd("tool pen 4 #FF00FF")
-            cmd("lassoint on")
-            err = attempt("lasso-interactive")
+            cmd("lassoint off")
+            err = attempt("lasso-recognizer-on-host")
         }
         measurements["5-lassoError"] = Double(err)
-        XCTAssertLessThanOrEqual(err, 1.5, "lasso did not move the stroke by (60, 40)")
+        measurements["5-lassoDrivenBySimulator"] = err <= 1.5
+        cmd("tool pen 4 #FF00FF")
+        cmd("lassoint on")
+        if err > 1.5 {
+            // Apply the model change a lasso drag makes (stroke transform += translation), then check that
+            // saving, the PNG and reload keep it in note coordinates.
+            cmd("move 0 \(Int(delta.x)) \(Int(delta.y))")
+            let dm = cmd("dump")
+            let s1 = strokeRects(dm, "path")
+            let moved = CGPoint(x: s1[0].minX - s0[0].minX, y: s1[0].minY - s0[0].minY)
+            measurements["5-transformMove"] = ["moved": [Double(moved.x), Double(moved.y)], "after": s1.map { arr($0) }] as [String: Any]
+            XCTAssertLessThanOrEqual(hypot(moved.x - delta.x, moved.y - delta.y), 0.01)
+            let sm = shot("s8-overlay-5-transform-moved")
+            if let px = pixels(sm, dm), let r = strokeRects(dm).first {
+                let mp = nmap(dm)
+                let seen = blob(px, mp.win(r.insetBy(dx: -6, dy: -6)), Self.magenta)
+                let e = seen.map { edgeDelta(mp.note($0.bbox), r) } ?? 999
+                measurements["5-moved-screen"] = Double(e)
+                XCTAssertLessThanOrEqual(e, Self.absTol, "moved stroke drawn at its new note coordinates")
+            }
+        }
         // Saved: .pkdrawing right away, PNG + sidecar after (debounced, background).
         d = cmd("dump")
         let files0 = d["files"] as? [String: Any] ?? [:]

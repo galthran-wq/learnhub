@@ -10,6 +10,7 @@ import UIKit
 ///   tool pen W #RRGGBB | tool lasso
 ///   lassoint on|off          canvas takes touches itself while the lasso tool is active
 ///   seed [W]                 synthetic magenta strokes under every marker (y = marker bottom + 5)
+///   move I DX DY             translate stroke I (the model change a lasso drag makes)
 ///   clear                    remove all strokes
 ///   scroll Y|bottom          note y at the top of the view (no animation)
 ///   zoom Z [x y]             Z x fit, centred on note point (x, y); waits for WebKit to settle
@@ -144,6 +145,15 @@ final class NoteDebug: NSObject, UITextFieldDelegate {
                 c.canvas.drawing = d
                 self.after(0.4) { done(["strokes": c.canvas.drawing.strokes.count, "markers": markers.count]) }
             }
+        case "move":
+            // What a lasso drag does to the model: the selected stroke's transform gets a translation.
+            let i = Int(arg(1) ?? "0") ?? 0
+            let dx = CGFloat(Double(arg(2) ?? "0") ?? 0), dy = CGFloat(Double(arg(3) ?? "0") ?? 0)
+            var d = c.canvas.drawing
+            guard i < d.strokes.count else { return done(["error": "no stroke \(i)"]) }
+            d.strokes[i].transform = d.strokes[i].transform.concatenating(CGAffineTransform(translationX: dx, y: dy))
+            c.canvas.drawing = d
+            after(0.3) { done(["moved": i]) }
         case "clear":
             c.canvas.drawing = PKDrawing()
             done(["strokes": 0])
