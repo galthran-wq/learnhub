@@ -1,6 +1,6 @@
 # Spike S6: canvas pages (positioned elements + ink on top, iPad and PC)
 
-**Question.** Are canvas pages ([0017](../../docs/decisions/0017-artifacts-are-paged-documents.md)) practical? A fixed-size page with freely placed text (Markdown + math), images, SVG and PDF snippets, a PencilKit layer over all of it, elements the AI can add at a position, and a PC view that shows the same thing at the same positions.
+**Question.** Are canvas pages ([0017](../../docs/decisions/0017-notes-are-block-documents-with-ink.md)) practical? A fixed-size page with freely placed text (Markdown + math), images, SVG and PDF snippets, a PencilKit layer over all of it, elements the AI can add at a position, and a PC view that shows the same thing at the same positions.
 
 **Verdict: PASS on all five checks. Recommend accepting 0017.** Two conditions on the format came out of it:
 - text must use a font bundled with the renderer;
