@@ -59,3 +59,49 @@ test("split view: picker, divider, swap, links open in the other pane, layout re
   await page.click('[data-pane="0"] [data-close-pane]');
   await expect(page.locator("[data-pane]")).toHaveCount(1);
 });
+
+test("tutor panel: drag its left edge to resize, clamped, remembered, double-click resets; the reader re-fits", async ({ page }) => {
+  await page.goto(`/p/${project}/read/${source}`);
+  await page.evaluate(() => localStorage.removeItem("lh.chatWidth"));
+  await page.reload();
+  await expect(page.locator(".textLayer[data-page='1'][data-ready='1']")).toBeVisible();
+  const panel = page.locator("#tutor");
+  const width = async () => Math.round((await panel.boundingBox())!.width);
+  await expect.poll(width).toBe(380);
+  const zoom0 = await page.locator("[data-zoom-label]").textContent();
+
+  // a visible handle on hover
+  const handle = page.locator("#chat-resize");
+  const hb = (await handle.boundingBox())!;
+  await page.mouse.move(hb.x + hb.width / 2, hb.y + hb.height / 2);
+  await expect(handle.locator("span")).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+
+  const drag = async (dx: number) => {
+    const b = (await handle.boundingBox())!;
+    const x = b.x + b.width / 2, y = b.y + 200;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + dx / 2, y, { steps: 4 });
+    await page.mouse.move(x + dx, y, { steps: 4 });
+    await page.mouse.up();
+  };
+  await drag(-200);
+  await expect.poll(async () => Math.abs((await width()) - 580)).toBeLessThan(4);
+  // the reader (fit width) reflows
+  await expect(page.locator("[data-zoom-label]")).not.toHaveText(zoom0!);
+  // max 60% of the window, min 320 px
+  await drag(-2000);
+  await expect.poll(width).toBe(Math.round(page.viewportSize()!.width * 0.6));
+  await drag(3000);
+  await expect.poll(width).toBe(320);
+  await drag(-130);
+  await expect.poll(async () => Math.abs((await width()) - 450)).toBeLessThan(4);
+  // remembered
+  await page.reload();
+  await expect(page.locator(".textLayer[data-page='1'][data-ready='1']")).toBeVisible();
+  await expect.poll(async () => Math.abs((await width()) - 450)).toBeLessThan(4);
+  // double-click resets
+  await handle.dblclick();
+  await expect.poll(width).toBe(380);
+  expect(await page.evaluate(() => localStorage.getItem("lh.chatWidth"))).toBe("380");
+});

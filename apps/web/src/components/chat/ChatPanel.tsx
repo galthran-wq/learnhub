@@ -11,6 +11,11 @@ import { cn, shortDate, trunc } from "@/lib/utils";
 import { Button, Tip } from "../ui";
 import { Markdown } from "./Markdown";
 
+// the side panel's width: dragged by its left edge, remembered, double-click resets
+const CHAT_W = 380, CHAT_W_MIN = 320, CHAT_W_KEY = "lh.chatWidth";
+const clampChatWidth = (w: number) => Math.round(Math.max(CHAT_W_MIN, Math.min(w, Math.max(CHAT_W_MIN, innerWidth * 0.6))));
+const storedChatWidth = () => clampChatWidth(Number(localStorage.getItem(CHAT_W_KEY)) || CHAT_W);
+
 export function ChatPanel({ project, variant = "side" }: { project: string; variant?: "side" | "panel" }) {
   const d = useProject();
   const s = useStore(chat);
@@ -41,9 +46,29 @@ export function ChatPanel({ project, variant = "side" }: { project: string; vari
   const openQuote = (q: ChatQuote) => openTarget({ kind: "source", source: q.source, page: q.page, quote: q.quote });
   const lastAssistant = [...msgs].reverse().find((m) => m.role === "assistant");
   const srcTitle = (sid: string) => d.sources?.find((x) => x.id === sid)?.title;
+  const [width, setWidthState] = useState(storedChatWidth);
+  const setWidth = (w: number) => { const c = clampChatWidth(w); setWidthState(c); localStorage.setItem(CHAT_W_KEY, String(Math.round(c))); };
+  useEffect(() => { const r = () => setWidthState((w) => clampChatWidth(w)); addEventListener("resize", r); return () => removeEventListener("resize", r); }, []);
+  const startResize = (e: React.PointerEvent) => {
+    e.preventDefault();
+    const move = (ev: PointerEvent) => setWidth(innerWidth - ev.clientX);
+    const up = () => { removeEventListener("pointermove", move); removeEventListener("pointerup", up); document.body.style.cursor = ""; document.body.style.userSelect = ""; };
+    document.body.style.cursor = "col-resize";
+    document.body.style.userSelect = "none";
+    addEventListener("pointermove", move);
+    addEventListener("pointerup", up);
+  };
 
   return (
-    <aside id="tutor" data-chat-panel className={cn("flex h-full flex-col bg-white", variant === "side" ? "w-[380px] shrink-0 border-l border-stone-200 max-lg:absolute max-lg:inset-y-0 max-lg:right-0 max-lg:z-40 max-lg:w-[360px] max-lg:shadow-2xl" : "w-full")}>
+    <aside id="tutor" data-chat-panel style={variant === "side" ? { "--chat-w": `${width}px` } as React.CSSProperties : undefined}
+      className={cn("relative flex h-full flex-col bg-white", variant === "side" ? "w-[var(--chat-w)] shrink-0 border-l border-stone-200 max-lg:absolute max-lg:inset-y-0 max-lg:right-0 max-lg:z-40 max-lg:w-[360px] max-lg:shadow-2xl" : "w-full")}>
+      {variant === "side" && (
+        <div role="separator" aria-orientation="vertical" aria-label="Resize the tutor panel" id="chat-resize" onPointerDown={startResize} onDoubleClick={() => setWidth(CHAT_W)}
+          title="Drag to resize, double-click to reset"
+          className="group absolute inset-y-0 -left-1.5 z-30 w-3 cursor-col-resize max-lg:hidden">
+          <span className="absolute inset-y-0 left-[5px] w-[2px] bg-transparent transition-colors group-hover:bg-indigo-300 group-active:bg-indigo-400" />
+        </div>
+      )}
       <div className="flex h-12 shrink-0 items-center gap-1 border-b border-stone-200 px-2">
         {history ? (
           <><Button size="icon-sm" onClick={() => setHistory(false)} aria-label="Back to the chat"><ChevronLeft /></Button><span className="font-medium">All chats</span></>
