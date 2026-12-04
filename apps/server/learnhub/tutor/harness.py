@@ -46,7 +46,7 @@ from .ledger import CostCapReached, Ledger, responses_usage, run_cost
 from .links import link_pages
 from .models import Models
 from .pdf import Pdfs
-from .prompts import CONSOLIDATE, SYSTEM
+from .prompts import CONSOLIDATE, SYSTEM, VOICE
 from .quotes import display_text
 from .sandbox import Sandbox
 from .skills import load_skills, slash_command
@@ -93,6 +93,7 @@ class Running:
     turn_id: str
     task: asyncio.Task
     steering: Steering
+    spoken: str | None = None  # voice: the part of the answer actually played when the learner cut in (chat_stop)
 
 
 class Tutor:
@@ -144,7 +145,7 @@ class Tutor:
 
         return OpenAIChatModel(name, provider=OpenAIProvider(base_url=self.s.tutor_base_url, api_key=key))
 
-    def model_settings(self, model_id: str | None = None) -> dict:
+    def model_settings(self, model_id: str | None = None, effort: str | None = None) -> dict:
         if self.model_override is not None or "openrouter.ai" not in self.s.tutor_base_url:
             return {"max_tokens": self.s.tutor_max_tokens}
         out = {
@@ -154,8 +155,10 @@ class Tutor:
             "openrouter_cache_tool_definitions": True,
             "openrouter_cache_messages": True,
         }
-        effort = reasoning_effort(self.s.tutor_reasoning, model_id or self.s.tutor_model)
-        if effort:
+        effort = effort or reasoning_effort(self.s.tutor_reasoning, model_id or self.s.tutor_model)
+        if effort == "off":  # no reasoning at all (voice profiles: time to first word)
+            out["openrouter_reasoning"] = {"enabled": False}
+        elif effort:
             out["openrouter_reasoning"] = {"effort": effort}
         return out
 
@@ -230,12 +233,28 @@ class Tutor:
         if chat_id is not None and (not isinstance(chat_id, str) or not _valid_chat_id(chat_id)):
             raise ToolError("bad_request", "bad chat_id")
         msg_id = p.get("msg_id") if isinstance(p.get("msg_id"), str) and _valid_chat_id(p["msg_id"]) else None
+        voice = _clean_voice(p.get("voice"))
         cur = self.running.get((conn.project, chat_id)) if chat_id else None
+        if cur is not None and p.get("interrupt") is True:
+            # voice barge-in: the learner talked over the answer, so the running turn stops (keeping what was
+            # heard) and this message starts a new one instead of steering it
+            if isinstance(p.get("spoken"), str):
+                cur.spoken = p["spoken"][:20_000]
+            cur.task.cancel()
+            await asyncio.wait([cur.task])
+            cur = None
+        elif cur is None and voice and p.get("interrupt") is True and isinstance(p.get("cut_turn"), str):
+            # the answer had already been generated but was still being spoken: mark it cut off in this turn
+            voice["cut"] = {"turn_id": p["cut_turn"][:64], "spoken": str(p.get("spoken") or "")[:20_000]}
         if cur is not None:
             steer = {
                 "type": "message", "id": msg_id or chatmod.new_msg_id("u"), "role": "user", "turn_id": cur.turn_id,
                 "text": text, "at": now_iso(), "device": device, "steer": True,
             }  # fmt: skip
+            if voice:
+                steer["voice"] = True
+                if voice.get("asr"):
+                    steer["asr"] = voice["asr"]
             if quotes:
                 steer["quotes"] = [_clean_quote(q) for q in quotes[:20] if isinstance(q, dict)]
             if cur.steering.offer(steer):
@@ -279,6 +298,11 @@ class Tutor:
             user["source"] = source
         if p.get("walkthrough") in ("next", "prev", "exit"):
             user["walkthrough"] = p["walkthrough"]
+        if voice:
+            user["voice"] = True
+            for k in ("asr", "call"):
+                if voice.get(k):
+                    user[k] = voice[k]
         key = (conn.project, chat.id)
         if key in self.running:
             raise ToolError("busy", "the tutor is still answering in this chat; send chat_stop first")
@@ -286,7 +310,7 @@ class Tutor:
         if h:
             h.cancel()
         steering = Steering(prompt=_steer_prompt)
-        task = asyncio.get_running_loop().create_task(self.run_turn(ws, chat, user, device, steering))
+        task = asyncio.get_running_loop().create_task(self.run_turn(ws, chat, user, device, steering, voice))
         self.running[key] = Running(turn_id, task, steering)
         self.st.tasks.add(task)
         task.add_done_callback(self.st.tasks.discard)
@@ -297,11 +321,21 @@ class Tutor:
         cur = self.running.get(key)
         if cur is None or (p.get("turn_id") and p["turn_id"] != cur.turn_id):
             return {"stopped": False}
+        if isinstance(p.get("spoken"), str):  # voice: what the learner heard before cutting in
+            cur.spoken = p["spoken"][:20_000]
         cur.task.cancel()
         return {"stopped": True}
 
     # ---------------------------------------------------------------------------------------------- one turn
-    async def run_turn(self, ws, chat: chatmod.Chat, user: dict, device: str, steering: Steering | None = None) -> None:
+    async def run_turn(
+        self,
+        ws,
+        chat: chatmod.Chat,
+        user: dict,
+        device: str,
+        steering: Steering | None = None,
+        voice: dict | None = None,
+    ) -> None:
         project, turn_id = ws.project, user["turn_id"]
         base = {"chat_id": chat.id, "turn_id": turn_id}
         steering = steering or Steering(prompt=_steer_prompt)
@@ -327,6 +361,8 @@ class Tutor:
                     chat.model = fresh.model or chat.model  # the picker may have changed it since
                 model_id = chat.model = self.models.resolve(chat.model)
                 first = not chat.messages
+                if voice and voice.get("cut"):
+                    _mark_cut(chat, voice["cut"])
                 chat.entries.append(user)
                 if first and (chat.title in ("New chat", "Chat") or chat.title.startswith("Chat: ")):
                     chat.title = chatmod.title_from(user["text"] or "Quoted passage")
@@ -343,13 +379,19 @@ class Tutor:
                                     if m.get("role") == "assistant"), None)  # fmt: skip
                     if prev_wt and prev_wt.get("active"):
                         deps.walkthrough = dict(prev_wt)
-                    deps.view_state = await self._view_state(project, device)
+                    deps.voice = bool(voice)
+                    deps.view_state = await self._view_state(project, device, timeout=1.0 if voice else 3.0)
                     if deps.view_state:
                         user["view_state"] = deps.view_state
                     on_screen = await self._on_screen(ws, deps.view_state)
                     prompt = self._user_prompt(ws, user, deps, on_screen)
                     history = self._history(chat, exclude=user["id"])
                     instructions = self._instructions(ws, deps, skills)
+                    if voice:
+                        instructions.append(VOICE)
+                        # a voice profile may run the call on another allowed model (spike S9: latency)
+                        if voice.get("model") and self.models.resolve(voice["model"]) == voice["model"]:
+                            model_id = voice["model"]
                     model = self.model(model_id)
                     async with self.agent.run_stream_events(
                         prompt,
@@ -357,7 +399,7 @@ class Tutor:
                         deps=deps,
                         message_history=history,
                         instructions=instructions,
-                        model_settings=self.model_settings(model_id),
+                        model_settings=self.model_settings(model_id, (voice or {}).get("reasoning")),
                         usage_limits=UsageLimits(request_limit=self.s.tutor_max_requests_per_turn),
                     ) as events:
                         part_open = False
@@ -426,6 +468,11 @@ class Tutor:
                         turn.summary = _commit_summary(deps.actions, chat.title)
                     if stopped:
                         assistant["stopped"] = True
+                        cur = self.running.get((project, chat.id))
+                        if voice and cur is not None and cur.spoken is not None:
+                            assistant["spoken"] = cur.spoken
+                    if voice:
+                        assistant["voice"] = True
                     if error:
                         assistant["error"] = {"code": error[0], "message": error[1]}
                     # the ledger: the run's responses, also when it ended without a result (an error, a timeout,
@@ -484,9 +531,9 @@ class Tutor:
         for c, o in zip(with_offset, offs, strict=True):
             c["offset"] = o
 
-    async def _view_state(self, project: str, device: str) -> dict | None:
+    async def _view_state(self, project: str, device: str, timeout: float = 3.0) -> dict | None:
         try:
-            r = await self.st.hub.request(project, device, "get_view_state", {}, timeout=3)
+            r = await self.st.hub.request(project, device, "get_view_state", {}, timeout=timeout)
             if isinstance(r, dict):
                 return r
         except ToolError:
@@ -656,7 +703,10 @@ class Tutor:
                 out.append(ModelRequest(parts=[UserPromptPart(content=t)]))
             else:
                 out.extend(_replayed_tools(m))
-                out.append(ModelResponse(parts=[TextPart(content=m.get("text") or "(no text)")]))
+                text = m.get("text") or "(no text)"
+                if m.get("stopped") and isinstance(m.get("spoken"), str):  # a voice answer the learner cut off
+                    text = (m["spoken"].strip() or "(nothing yet)") + " [the learner interrupted here]"
+                out.append(ModelResponse(parts=[TextPart(content=text)]))
         return out
 
     # ---------------------------------------------------------------------------------------------- memory
@@ -842,6 +892,35 @@ def _steer_prompt(m: dict) -> str:
     for q in m.get("quotes") or []:
         t += "\n" + fence(q.get("quote", ""), kind="quote", source=q.get("source"), page=q.get("page"))
     return t
+
+
+def _mark_cut(chat: chatmod.Chat, cut: dict) -> None:
+    """The learner talked over a finished answer while it was still being spoken: store it as stopped, with what
+    they heard (`spoken`), as if the turn had been stopped there."""
+    for m in reversed(chat.messages):
+        if m.get("role") == "assistant" and m.get("turn_id") == cut["turn_id"]:
+            if not m.get("stopped"):
+                m["stopped"], m["spoken"] = True, cut["spoken"]
+            return
+
+
+def _clean_voice(v) -> dict | None:
+    """chat_send `voice` (the voice worker): {call?: {id, mode, provider, started}, asr?: {provider, lang?,
+    confidence?}, model?} or true. None when absent."""
+    if v is True:
+        return {"on": True}
+    if not isinstance(v, dict):
+        return None
+    out: dict = {"on": True}
+    if isinstance(v.get("asr"), dict):
+        out["asr"] = {k: v["asr"][k] for k in ("provider", "lang", "confidence") if k in v["asr"]}
+    if isinstance(v.get("call"), dict):
+        out["call"] = {k: str(v["call"][k])[:80] for k in ("id", "mode", "provider", "started") if k in v["call"]}
+    if isinstance(v.get("model"), str):
+        out["model"] = v["model"][:120]
+    if v.get("reasoning") in ("off", "minimal", "low", "medium", "high"):
+        out["reasoning"] = v["reasoning"]
+    return out
 
 
 def _clean_quote(q: dict) -> dict:

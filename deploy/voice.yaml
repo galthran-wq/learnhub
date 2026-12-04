@@ -1,0 +1,20 @@
+# Voice calls (spike S9): which pipeline a call uses. Read by the voice worker for every call (no restart needed);
+# the api reads `mode` and the provider only to show them. Format and options: apps/voice/lhvoice/config.py.
+mode: cascade # cascade | realtime
+
+cascade:
+  stt: openrouter:deepgram/nova-3 # OpenRouter /audio/transcriptions; untested options: deepgram:nova-3, soniox:
+  tts: openrouter:x-ai/grok-voice-tts-1.0:eve # OpenRouter /audio/speech; untested: cartesia:sonic-3:<voice>, elevenlabs:...
+  tutor_model: deepseek/deepseek-v4.1-flash # voice profile ("" = the chat's model); see RESULTS.md
+  language: en
+  endpointing: { min_delay: 0.5, max_delay: 2.5 }
+  interruption: { min_duration: 0.3 }
+  narration_after: 3.0
+  detector: model # model | vad
+
+realtime:
+  provider: phonic # phonic; gemini_live / gpt_live are not reachable with our keys
+  model: phonic_v1_1
+  voice: ""
+  tutor_model: deepseek/deepseek-v4.1-flash
+  language: en

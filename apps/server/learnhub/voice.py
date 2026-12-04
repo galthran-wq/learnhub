@@ -1,0 +1,188 @@
+"""Voice calls (spike S9, research note 2026-12-04-voice-mode): LiveKit room tokens and the voice worker's hooks.
+
+- `POST /api/p/{p}/voice/token {chat_id?, device}` -> `{url, token, room, chat_id, mode, provider}`: a LiveKit token
+  for one call. One call = one chat: without `chat_id` a new chat is created; with one, the call continues it. The
+  token dispatches the voice worker (agent `voice_agent_name`) into the room with `{project, chat_id, device}` as
+  its job metadata, so the worker's tutor turns go to that chat and its client tools to that device.
+- The worker connects to the project WebSocket with `voice_worker_token` like any device (`kind: "voice-worker"`)
+  and sends `chat_send` with `voice: {...}` (harness.py). Three requests are only for it: `voice_usage` (one ledger
+  line per ASR / TTS / realtime charge) and `voice_append` (the realtime voice layer's own small-talk lines, stored
+  in the chat at hang-up in one commit) and `voice_context` (the chat summary and last messages, to seed it).
+
+The LiveKit JWT is HS256 with the API key as issuer (LiveKit's access token format), built here without a client
+library.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import json
+import re
+import secrets
+import time
+from pathlib import Path
+
+from .hub import Conn, ToolError
+from .tutor import chats as chatmod
+from .util import now_iso
+
+WORKER_SESSION = "voice-worker"
+TOKEN_TTL = 6 * 3600
+USAGE_KINDS = {"stt", "tts", "realtime"}
+
+
+def _b64(b: bytes) -> str:
+    return base64.urlsafe_b64encode(b).rstrip(b"=").decode()
+
+
+def livekit_jwt(api_key: str, api_secret: str, claims: dict, ttl: int = TOKEN_TTL) -> str:
+    now = int(time.time())
+    body = {**claims, "iss": api_key, "nbf": now - 5, "exp": now + ttl}
+    head = _b64(json.dumps({"alg": "HS256", "typ": "JWT"}, separators=(",", ":")).encode())
+    payload = _b64(json.dumps(body, separators=(",", ":")).encode())
+    sig = hmac.new(api_secret.encode(), f"{head}.{payload}".encode(), hashlib.sha256).digest()
+    return f"{head}.{payload}.{_b64(sig)}"
+
+
+def read_config(path: Path | None) -> dict:
+    """mode and provider from voice.yaml (a tiny reader: top-level `mode:` and the `<mode>:` block's `provider:`)."""
+    out = {"mode": "cascade", "provider": "unknown"}
+    if not path or not Path(path).is_file():
+        return out
+    text = Path(path).read_text(encoding="utf-8", errors="replace")
+    m = re.search(r"^mode:\s*([A-Za-z_-]+)", text, re.M)
+    if m:
+        out["mode"] = m.group(1)
+    block = re.search(rf"^{re.escape(out['mode'])}:\s*\n((?:[ \t]+.*\n?|\s*\n)*)", text, re.M)
+    if block:
+        p = re.search(r"^[ \t]+(?:provider|realtime|llm_label):\s*['\"]?([^'\"\n#]+)", block.group(1), re.M)
+        if p:
+            out["provider"] = p.group(1).strip()
+    return out
+
+
+class Voice:
+    def __init__(self, state):
+        self.st = state
+        self.s = state.s
+        state.hub.on("voice_usage", self.on_usage)
+        state.hub.on("voice_append", self.on_append)
+        state.hub.on("voice_context", self.on_context)
+
+    @property
+    def enabled(self) -> bool:
+        return bool(self.s.livekit_url and self.s.livekit_api_key and self.s.livekit_api_secret)
+
+    def status(self) -> dict:
+        return {"enabled": self.enabled, **read_config(self.s.voice_config)}
+
+    def is_worker_token(self, token: str | None) -> bool:
+        want = self.s.voice_worker_token
+        return bool(want and token and len(want) >= 16 and hmac.compare_digest(want, token))
+
+    async def token(self, ws, chat_id: str | None, device: str) -> dict:
+        if not self.enabled:
+            raise LookupError("voice is not configured")
+        tutor = self.st.tutor
+        if chat_id:
+            if chatmod.load(ws, chat_id) is None:
+                raise LookupError("no such chat")
+        else:
+            chat_id = (await tutor.create_chat(ws)).id
+        call_id = "call_" + secrets.token_hex(6)
+        room = f"lh-{ws.project}-{chat_id}-{call_id[5:]}"
+        meta = json.dumps({"project": ws.project, "chat_id": chat_id, "device": device, "call_id": call_id})
+        claims = {
+            "sub": f"learner-{secrets.token_hex(4)}",
+            "name": "learner",
+            "metadata": meta,
+            "video": {"roomJoin": True, "room": room, "canPublish": True, "canSubscribe": True, "canPublishData": True},
+            "roomConfig": {"agents": [{"agentName": self.s.voice_agent_name, "metadata": meta}]},
+        }
+        tok = livekit_jwt(self.s.livekit_api_key, self.s.livekit_api_secret, claims)
+        return {"url": self.s.livekit_url, "token": tok, "room": room, "chat_id": chat_id, "call_id": call_id,
+                **read_config(self.s.voice_config)}  # fmt: skip
+
+    # ------------------------------------------------------------------------------------- worker-only requests
+    def _worker(self, conn: Conn) -> None:
+        if conn.session_id != WORKER_SESSION:
+            raise ToolError("forbidden", "voice worker only")
+
+    async def on_context(self, conn: Conn, p: dict) -> dict:
+        """What a realtime voice layer is seeded with: {chat_id, last?} -> {title, summary?, messages: [{role,
+        text}]} (the chat's latest summary and its last `last` messages, default 10, text clipped)."""
+        self._worker(conn)
+        chat = chatmod.load(self.st.workspace(conn.project), str(p.get("chat_id") or ""))
+        if chat is None:
+            raise ToolError("not_found", "no such chat")
+        n = max(0, min(int(p.get("last") or 10), 40))
+        msgs = [m for m in chat.messages if m.get("text")][-n:] if n else []
+        summ = chat.latest("summary")
+        return {"title": chat.title, "summary": summ["text"] if summ else None,
+                "messages": [{"role": m["role"], "text": m["text"][:1500]} for m in msgs]}  # fmt: skip
+
+    async def on_usage(self, conn: Conn, p: dict) -> dict:
+        """One ledger line for a voice charge: {kind: stt|tts|realtime, model, chat_id?, call_id?, seconds?, chars?,
+        cost, cost_source?}. Replies with the totals and whether a cap is reached (the worker hangs up then)."""
+        self._worker(conn)
+        kind = str(p.get("kind") or "")
+        if kind not in USAGE_KINDS:
+            raise ToolError("bad_request", "kind must be stt, tts or realtime")
+        entry = {"project": conn.project, "kind": f"voice_{kind}", "model": str(p.get("model") or "")[:120],
+                 "cost": round(float(p.get("cost") or 0), 6),
+                 "cost_source": str(p.get("cost_source") or "provider")[:20]}  # fmt: skip
+        for k in ("chat_id", "call_id"):
+            if isinstance(p.get(k), str):
+                entry["chat" if k == "chat_id" else "call"] = p[k][:64]
+        for k in ("seconds", "chars", "requests"):
+            if isinstance(p.get(k), int | float):
+                entry[k] = round(float(p[k]), 3) if k == "seconds" else int(p[k])
+        ledger = self.st.tutor.ledger
+        ledger.add(entry)
+        try:
+            ledger.check()
+            capped = None
+        except Exception as e:
+            capped = str(e)
+        return {"totals": ledger.totals(), "cap_reached": capped}
+
+    async def on_append(self, conn: Conn, p: dict) -> dict:
+        """The realtime voice layer's own lines (small talk the tutor didn't answer), stored at hang-up:
+        {chat_id, call: {id, mode, provider, started, ended?}, messages: [{role, text, at?, tools?}]} -> one commit."""
+        self._worker(conn)
+        chat_id = p.get("chat_id")
+        msgs = p.get("messages") if isinstance(p.get("messages"), list) else []
+        if not isinstance(chat_id, str) or not msgs:
+            return {"stored": 0}
+        ws = self.st.workspace(conn.project)
+        call = p.get("call") if isinstance(p.get("call"), dict) else {}
+        via = f"realtime:{str(call.get('provider') or 'unknown')[:40]}"
+        tutor = self.st.tutor
+        key = (conn.project, chat_id)
+        cur = tutor.running.get(key)
+        if cur is not None:  # never interleave with a running turn's file write
+            import asyncio
+
+            await asyncio.wait([cur.task])
+        async with ws.ai_turn(f"voice call {str(call.get('id') or '')}".strip()) as turn:
+            chat = chatmod.load(ws, chat_id)
+            if chat is None:
+                raise ToolError("not_found", "no such chat")
+            n = 0
+            for m in msgs[:500]:
+                if not isinstance(m, dict) or m.get("role") not in ("user", "assistant") or not m.get("text"):
+                    continue
+                e = {"type": "message", "id": chatmod.new_msg_id("v"), "role": m["role"], "turn_id": "",
+                     "text": str(m["text"])[:4000], "voice": True, "via": via,
+                     "at": str(m.get("at") or now_iso())}  # fmt: skip
+                if isinstance(m.get("tools"), list):
+                    e["tools"] = m["tools"][:20]
+                chat.entries.append(e)
+                n += 1
+            if call:
+                chat.entries.append({"type": "call", **{k: call[k] for k in ("id", "mode", "provider", "started",
+                                                                              "ended") if k in call}})  # fmt: skip
+            await turn.put(chatmod.chat_path(chat_id), chat.dumps())
+        return {"stored": n, "commit": turn.commit}

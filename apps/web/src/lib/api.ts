@@ -44,6 +44,9 @@ export interface TreeEntry { path: string; sha: string; size: number }
 export interface RecordOp { op: "add" | "update" | "delete"; id: string; record?: Record<string, unknown> }
 export interface ChatSummary { id: string; title: string; source?: string; model?: string; updated?: string }
 
+export interface VoiceConfig { enabled: boolean; mode: "cascade" | "realtime"; provider: string }
+export interface VoiceToken { url: string; token: string; room: string; chat_id: string; mode: string; provider: string }
+
 export const api = {
   async me() { const r = await req("GET", "/api/auth/me", { allow: [401] }); return r.ok ? json<{ session: unknown }>(r) : null; },
   async login(password: string, totp: string) {
@@ -106,6 +109,11 @@ export const api = {
     });
   },
 
+  /** Voice mode (S9): whether calls are on, and a LiveKit token for one (a new chat if `chat_id` is omitted). */
+  async voice() { return json<VoiceConfig>(await req("GET", "/api/voice")); },
+  async voiceToken(p: string, body: { chat_id?: string; device: string }) {
+    return json<VoiceToken>(await req("POST", `/api/p/${encodeURIComponent(p)}/voice/token`, { json: body }));
+  },
   async chats(p: string) { return json<ChatSummary[]>(await req("GET", `/api/p/${encodeURIComponent(p)}/chats`)); },
   async chat(p: string, id: string) { return json<{ id: string; title: string; model?: string; messages: unknown[] }>(await req("GET", `/api/p/${encodeURIComponent(p)}/chats/${encodeURIComponent(id)}`)); },
   async newChat(p: string, source?: string, model?: string) { return json<ChatSummary>(await req("POST", `/api/p/${encodeURIComponent(p)}/chats`, { json: { ...(source ? { source } : {}), ...(model ? { model } : {}) } })); },

@@ -16,6 +16,9 @@ export interface ToNative {
   walkthrough: { active: boolean; step?: number; total?: number; title?: string };
   focus_changed: { focused: boolean };
   focus_reader: Record<string, never>;
+  /** Voice call (S9): before the mic opens, the shell sets AVAudioSession to .playAndRecord / .voiceChat (hardware
+   *  echo cancellation); after hang-up it deactivates it. */
+  voice_audio_session: { active: boolean };
 }
 export type QuoteIn = { source: string; page: number; quote: string; prefix?: string; suffix?: string };
 /** Native → web message types. */

@@ -71,6 +71,14 @@ class Settings(BaseSettings):
     sandbox_token: str | None = None  # LEARNHUB_SANDBOX_TOKEN, shared with the sandbox service
     sandbox_timeout: float = 60.0
 
+    # voice (spike S9): a self-hosted LiveKit server and the voice worker (apps/voice), see voice.py
+    livekit_url: str = ""  # what browsers connect to, e.g. wss://lk.<host>; empty = voice off
+    livekit_api_key: str = ""
+    livekit_api_secret: str = ""
+    voice_agent_name: str = "learnhub-voice"  # the worker's LiveKit agent name (explicit dispatch)
+    voice_worker_token: str = ""  # the worker's own WebSocket token (it connects like a device)
+    voice_config: Path | None = None  # the worker's voice.yaml, read only to show the mode and provider
+
 
 @lru_cache
 def get_settings() -> Settings:
