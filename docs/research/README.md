@@ -19,5 +19,6 @@ Evidence labels used in the notes:
 | [2026-12-03-prior-art-deeptutor-learnharness](2026-12-03-prior-art-deeptutor-learnharness.md) | DeepTutor (Apache-2.0) and LearnHarness (AGPL) checked against their code |
 | [2026-12-03-prior-art-reader-agent-tools](2026-12-03-prior-art-reader-agent-tools.md) | llm-for-zotero, MCP pdf-server, pdf-reader-writer-mcp, Nutrient and Syncfusion tool APIs |
 | [2026-12-03-prior-art-tutors-and-fsrs](2026-12-03-prior-art-tutors-and-fsrs.md) | Socratic tutor skills, Curio, claude-tutor variants, FSRS libraries |
+| [2026-12-04-voice-mode](2026-12-04-voice-mode.md) | Voice mode: cascade vs speech-to-speech, LiveKit Agents, providers, costs, S9 plan |
 
 Local clones (read-only, may disappear): `/tmp/research/prior-art/*`, `/tmp/research/distillcourse`.
