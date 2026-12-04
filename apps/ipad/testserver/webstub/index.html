@@ -12,9 +12,19 @@
   button { font: inherit; margin: 3px 0; padding: 6px 10px; display: block; }
   #log li { font-size: 13px; }
   input { font: inherit; width: 90%; }
+  /* Note in ink mode (lhHost.noteInk, contract §iPad bridge): the 720 px column is the document, at (0, 0). */
+  html.note-ink, html.note-ink body { margin: 0; padding: 0; background: #fff; -webkit-text-size-adjust: 100%; }
+  html.note-ink #generic { display: none; }
+  #note { position: relative; width: 720px; box-sizing: border-box; padding: 40px 56px 480px; font: 17px/26px Georgia, serif; color: #222; outline: none; }
+  #note h1 { font: bold 28px/36px Georgia, serif; margin: 0 0 26px; }
+  #note p { margin: 0 0 13px; }
+  /* alignment markers: solid teal boxes (text painted the same colour), as in spike S8 */
+  #note span[data-m] { background: #1a9a9a; color: #1a9a9a; }
 </style>
 </head>
 <body>
+<div id="note" hidden contenteditable="true"></div>
+<div id="generic">
 <p id="route"></p>
 <p id="ws">ws: connecting</p>
 <button id="walk">Start walkthrough</button>
@@ -23,6 +33,48 @@
 <button id="nav">Bridge navigate page 5</button>
 <input id="chatInput" placeholder="message">
 <ul id="log"></ul>
+</div>
+<script>
+// A note route in a pane with native ink: a stand-in for the web app's note in ink mode. The column holds 60
+// paragraphs; every fifth starts with a teal marker box. window.stubNote.measure() reports marker rects in note
+// coordinates (CSS px from the column's top-left); insertAbove(n) adds text at the top (ink must not move).
+(function () {
+  const host = window.lhHost || {};
+  const m = location.pathname.match(/^\/p\/[^/]+\/notes\/(.+)$/);
+  if (!m || !host.noteInk) return;
+  const path = "notes/" + decodeURIComponent(m[1]);
+  document.querySelector('meta[name="viewport"]').setAttribute("content", "width=720, maximum-scale=6");
+  document.documentElement.classList.add("note-ink");
+  const note = document.getElementById("note");
+  note.hidden = false;
+  const words = "Retrieval practice strengthens memory because every successful recall makes the next one easier";
+  let html = "<h1>Stub note " + path + "</h1>";
+  for (let i = 1; i <= 60; i++) {
+    const marker = i % 5 === 1 ? '<span data-m="M' + String((i - 1) / 5 + 1).padStart(2, "0") + '">MMMMMM</span> ' : "";
+    html += "<p>" + marker + "Paragraph " + i + ". " + words + ".</p>";
+  }
+  note.innerHTML = html;
+  let inserted = 0;
+  window.stubNote = {
+    path,
+    measure() {
+      const n = note.getBoundingClientRect();
+      const rect = (el) => { const r = el.getBoundingClientRect(); return [r.left - n.left, r.top - n.top, r.width, r.height]; };
+      return { markers: [...note.querySelectorAll("span[data-m]")].map((el) => ({ id: el.dataset.m, rect: rect(el) })),
+               height: n.height, noteOrigin: [n.left + scrollX, n.top + scrollY], innerWidth, inkExtent: window.stubNote.inkExtent || 0 };
+    },
+    insertAbove(k) {
+      const first = note.querySelector("p");
+      for (let i = 0; i < k; i++) { const p = document.createElement("p"); p.textContent = "Inserted line " + (++inserted) + " above the ink."; note.insertBefore(p, first); }
+      return window.stubNote.measure();
+    },
+    inkExtent: 0,
+    setInkExtent(h) { window.stubNote.inkExtent = h; note.style.minHeight = (h + 480) + "px"; },
+  };
+  const send = () => { const h = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.lh; if (h) h.postMessage({ id: "nv" + Date.now(), type: "note_view", payload: { path, column: 720 } }); };
+  if (document.readyState === "complete") send(); else addEventListener("load", send);
+})();
+</script>
 <script>
 (function () {
   const host = window.lhHost || {};
@@ -45,6 +97,7 @@
       const p = env.payload;
       if (env.type === "ask_tutor") log("ask_tutor: " + (p.quotes || []).map(q => q.quote).join(" | "));
       else if (env.type === "insert_quote") log("insert_quote: " + p.quote);
+      else if (env.type === "ink_extent") { if (window.stubNote) window.stubNote.setInkExtent(Number(p.h) || 0); }
       else if (env.type === "walkthrough_step") {
         log("walkthrough_step: " + p.action);
         if (walk) {

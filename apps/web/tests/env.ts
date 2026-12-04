@@ -170,10 +170,15 @@ const test_project = () => project || "run";
 /** An RGBA PNG, transparent except a red square near the top left. */
 export function redDotPng(w: number, h: number) {
   // an RGBA PNG, transparent except a red square near the top left
+  return boxesPng(w, h, [[61, 61, 19, 19]], [220, 30, 30, 255]);
+}
+
+/** A transparent RGBA PNG of w × h px with solid boxes [x, y, w, h] (px) in one colour (an ink PNG stand-in). */
+export function boxesPng(w: number, h: number, boxes: [number, number, number, number][], rgba: [number, number, number, number]) {
   const raw = Buffer.alloc((w * 4 + 1) * h);
   for (let y = 0; y < h; y++) {
     raw[y * (w * 4 + 1)] = 0;
-    for (let x = 0; x < w; x++) if (x > 60 && x < 80 && y > 60 && y < 80) raw.set([220, 30, 30, 255], y * (w * 4 + 1) + 1 + x * 4);
+    for (let x = 0; x < w; x++) if (boxes.some(([bx, by, bw, bh]) => x >= bx && x < bx + bw && y >= by && y < by + bh)) raw.set(rgba, y * (w * 4 + 1) + 1 + x * 4);
   }
   const crcTable = Array.from({ length: 256 }, (_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c >>> 0; });
   const crc = (b: Buffer) => { let c = 0xffffffff; for (const x of b) c = crcTable[(c ^ x) & 255] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };

@@ -16,6 +16,8 @@ export interface ToNative {
   walkthrough: { active: boolean; step?: number; total?: number; title?: string };
   focus_changed: { focused: boolean };
   focus_reader: Record<string, never>;
+  /** A note is on screen in ink mode (`lhHost.noteInk`), or none (`path: null`). */
+  note_view: { path: string | null; column?: number };
 }
 export type QuoteIn = { source: string; page: number; quote: string; prefix?: string; suffix?: string };
 /** Native → web message types. */
@@ -27,6 +29,8 @@ export interface FromNative {
   blur_input: Record<string, never>;
   view_changed: { source: string; page: number; visible_pages?: number[] };
   selection_changed: (QuoteIn & { prefix?: string; suffix?: string }) | null;
+  /** Bottom of the note's ink in note px (0 = no ink): the note keeps writing room below it. */
+  ink_extent: { h: number };
 }
 
 type WK = { postMessage: (env: unknown) => Promise<Reply> };

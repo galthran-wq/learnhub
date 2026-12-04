@@ -90,6 +90,14 @@ Each call goes to exactly one connection of that device: a non-panel connection 
 ## Notes (0017)
 `notes/<folder…>/<slug>.md` with frontmatter `title`, `created`, `updated`, `author: you|ai`, optional `anchor: {source, page, quote, prefix?, suffix?}` (0005). Images next to the note (`<slug>.assets/…`) or `/api/blobs/<sha>`. Ink: `<slug>.pkdrawing`, `<slug>.ink.png`, `<slug>.ink.json` in note coordinates; the note column is **720 CSS px wide** (scaled to fit). Body Markdown: math `$…$`/`$$…$$`, fenced code, images, `lh://` links. A fenced ` ```mermaid ` block stays plain Mermaid in the file; the app renders it as a diagram (Pele, loaded on demand), with an edit mode (source + live preview), inline errors and "Copy to map" (§Maps, Mermaid).
 
+**Note ink** (added 2026-12-04, spike S8). Written only by the iPad; every client finds it from the note's path:
+- Files: `notes/<folder…>/<slug>.md` → `notes/<folder…>/<slug>.pkdrawing`, `.ink.png`, `.ink.json`, next to the note. They move with the note (the web's move copies them).
+- **Note coordinates:** CSS px from the top-left corner of the note column `#note` (its border box, which holds the title, the meta line and the body), unzoomed. The column is 720 px wide on every host and lays out the same: bundled Inter, integer line heights, and a meta line of fixed height (touch sizing on the iPad must not move the text).
+- `.pkdrawing`: strokes in note coordinates. `.ink.png`: `PKDrawing.image` of `[0, 0, 720, h]` at scale 3 (2160 × 3h px), light appearance, rendered in bands of at most 2000 pt and stitched (GPU texture limit). `h` follows the ink, not the text: the bottom of the lowest stroke + 2, rounded up. `.ink.json`: `{v: 1, w: 720, h, scale: 3, layer: "<slug>", space: "note column (top-left origin)"}`.
+- Saving: the `.pkdrawing` is written locally on every change. After a pause in writing it is queued in the outbox, then the PNG and the sidecar are rendered in the background and queued after it (whole-file PUTs with `If-Match`, as for PDF ink). Erasing every stroke deletes all three files.
+- **PC:** the PNG is an `<img>` at the column origin, stretched to `w × h` note px, under the column's zoom, `pointer-events: none`. The column is at least `h + 160` px tall.
+- The text and the ink don't move together (0017): text inserted above a drawing moves the text, the ink stays.
+
 ## Maps
 `maps/<folder…>/<slug>.excalidraw` in the S7 normalized format (`apps/web/S7-RESULTS.md`). Links: `lh://source/<id>?page=N&q=…`, `lh://note/<path>`, `lh://map/<path>`.
 On an element, `customData.lh` is `{anchor: {source, page, quote: {exact}}}`, `{note: "<path under notes/>"}` or `{map: "<path under maps/>"}`, and `link` is derived from it as the `lh://` URL above (S7's `{artifact}` and `lh:anchor/…` forms are replaced). The server's `map_add` writes this. Its normalizer (`apps/server/learnhub/tutor/maps.py`) is checked byte for byte against `apps/web/src/map/mapFile.ts` in server CI.
@@ -106,7 +114,16 @@ On an element, `customData.lh` is `{anchor: {source, page, quote: {exact}}}`, `{
 `annotations/<source>.jsonl` via record ops. Record: `{id, kind: highlight|ai, color, anchor: {page, quote, prefix?, suffix?, rects?}, comment?, note?: "<note path>", created, author}`.
 
 ## iPad bridge (web panel ↔ native shell, 0003)
-Only in `?host=ipad`. The shell injects, before any page script, `window.lhHost = {host: "ipad", device, project}`. `device` is the iPad's device name (`ipad-<uuid>`): the panel uses it in `hello {device, kind: "ipad-panel"}` and in `chat_send.device`. The native app is also connected under the same name and answers the client tools itself, so a tool call reaches the reader whichever connection the server picks.
+Only in `?host=ipad`. The shell injects, before any page script, `window.lhHost = {host: "ipad", device, project, noteInk?}`. `device` is the iPad's device name (`ipad-<uuid>`): the panel uses it in `hello {device, kind: "ipad-panel"}` and in `chat_send.device`. The native app is also connected under the same name and answers the client tools itself, so a tool call reaches the reader whichever connection the server picks.
+
+**Native note ink** (added 2026-12-04, spike S8). `noteInk: true` (pane panels, not the chat panel) means the shell draws note ink itself with a PencilKit layer over the web view, which copies the web view's scroll view (zoom, offset, content size) on every change. While a note is open in such a panel, the web app:
+- sets `<meta name="viewport" content="width=720, maximum-scale=6">`, so WebKit scales the column to the pane's width and pinch zooms it. The shell loads pane panels with `preferredContentMode = .mobile`; desktop-class browsing would ignore the fixed width.
+- puts the column `#note` at the document origin, unzoomed, and lets the document scroll (`html.note-ink-host`: no inner scroller, no CSS zoom). One note pt = one CSS px = one unit of the shell's ink layer. Nothing may sit above or left of the column; notices are `position: fixed`.
+- keeps 480 px of writing room below the last text and below the ink (`min-height` = ink extent + 480).
+- doesn't show the PNG overlay (the shell shows the live ink), and restores the viewport when the note closes.
+A panel without `noteInk` (an older shell) keeps the PC layout and the PNG overlay.
+
+The shell's input routing: the Pencil draws, fingers scroll, place the caret, select and type. The canvas's drawing recognizer sits on an ancestor of the web view and accepts only the Pencil. WebKit's own recognizers (and the scroll view's pan and pinch) don't accept the Pencil, and Scribble is off. While the lasso tool is picked, the canvas takes touches itself. In "Pencil selects" (⌘⇧D) the canvas takes nothing and the Pencil is given back to WebKit.
 
 Envelope as on the WebSocket: `{id, type, payload}` → `{id, ok: true, result}` | `{id, ok: false, error: {code, message}}`.
 - **Web → native:** `await window.webkit.messageHandlers.lh.postMessage(env)` resolves to the reply envelope.
@@ -114,12 +131,14 @@ Envelope as on the WebSocket: `{id, type, payload}` → `{id, ok: true, result}`
   - `open {url}`: an `lh://source|note|map/…` link (or an app path such as `/p/x/notes/a.md`). The shell opens it in the *other* pane (from the chat: sources in the reader, notes and maps in the second pane). Panels should not navigate themselves for `lh://` links.
   - `walkthrough {active, step, total, title?}`: the chat panel reports walkthrough state; the shell shows "Step 2 of 6 ‹ › ×" over the reader. Send `{active: false}` when it ends.
   - `focus_changed {focused}` (a text input got/lost focus) and `focus_reader {}` (Esc): keyboard plumbing.
+  - `note_view {path, column: 720}` / `note_view {path: null}` (only with `lhHost.noteInk`): a note is laid out for native ink (`path` = `notes/…/<slug>.md`), or none is any more. The shell puts its ink layer over that note (files per §Notes, Note ink) and removes it on `null`, a reload or another route.
 - **Native → web:** the shell calls `window.lhBridge.receive(env)`; requests return a value or a Promise (timeout 5 s on the shell's side), events have `id: ""`.
   - `ask_tutor {quotes: [{source, page, quote, prefix?, suffix?}]}` (chat panel): add the quote cards to the composer and focus it.
   - `insert_quote {source, page, quote, prefix?, suffix?}` (note panel): insert a quote block with an `lh://source` citation at the cursor.
   - `walkthrough_step {action: "next" | "prev" | "exit"}` (chat panel).
   - `focus_input {}` / `blur_input {}` (⌘L toggles between the chat input and the reader).
   - Events: `view_changed {source, page, visible_pages, visible?, active_annotation?}` (fields as in `get_view_state`), `selection_changed {source, page, quote, prefix, suffix}` or `null`.
+  - `ink_extent {h}` event (note panel with `noteInk`): the bottom of the note's ink in note px (0 = no ink), sent after `note_view` and whenever it changes by more than 1 px. The note grows to `h` + 480.
 - "New note" from a selection is created by the shell (a note file per §Notes with `anchor`, body = a quote block) and opened in the second pane at `/p/:project/notes/<path>?host=ipad`.
 
 ## Bookmarks

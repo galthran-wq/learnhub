@@ -58,6 +58,14 @@ button:disabled { cursor: default; }
 /* ---------------------------------------------------------------- note column (0017: fixed 720 px, scaled to fit)
    Note coordinates = CSS px from the top-left corner of #note (border box), as in spike S8. Ink lines up there. */
 #note { position: relative; width: 720px; box-sizing: border-box; padding: 40px 56px 160px; background: #fff; font-kerning: normal; }
+/* The column lays out the same on every host (iPad touch sizing must not move the text under the ink). */
+#note [data-note-meta] button { min-height: 0; }
+/* iPad with native ink (lhHost.noteInk): the note is the document. A 720 px viewport, the column at (0, 0), the
+   page scrolls in WebKit's own scroll view (the shell's PencilKit layer follows it), and writing room below. */
+html.note-ink-host, html.note-ink-host body, html.note-ink-host #root { height: auto; min-height: 0; overflow: visible; }
+html.note-ink-host body { background: #fff; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+html.note-ink-host [data-panel] { height: auto; }
+html.note-ink-host #note { padding-bottom: 480px; }
 .note-prose { font-size: 16px; line-height: 26px; color: #292524; }
 .note-prose > * + * { margin-top: 10px; }
 .note-prose h1 { font-size: 26px; line-height: 34px; font-weight: 650; letter-spacing: -.01em; margin-top: 26px; }

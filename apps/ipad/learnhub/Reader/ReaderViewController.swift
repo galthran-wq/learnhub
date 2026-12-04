@@ -37,7 +37,7 @@ final class ReaderViewController: UIViewController, PDFPageOverlayViewProvider, 
     let annotations: AnnotationStore
     private(set) var inkStore: InkStore!
     private(set) var overlays: [Int: InkPageOverlay] = [:]
-    let toolPicker = PKToolPicker()
+    var toolPicker: PKToolPicker { InkToolPalette.picker }   // shared with notes
     var currentTool: PKTool = PKInkingTool(.pen, color: .black, width: 2)
     private var pngWork: [Int: DispatchWorkItem] = [:]
     private(set) var backStack: [Int] = []
@@ -142,7 +142,7 @@ final class ReaderViewController: UIViewController, PDFPageOverlayViewProvider, 
         pdfView.addInteraction(editMenu)
 
         toolPicker.addObserver(self)
-        toolPicker.selectedTool = currentTool
+        currentTool = toolPicker.selectedTool
 
         NotificationCenter.default.addObserver(self, selector: #selector(pageChanged), name: .PDFViewPageChanged, object: pdfView)
         NotificationCenter.default.addObserver(self, selector: #selector(scaleChanged), name: .PDFViewScaleChanged, object: pdfView)

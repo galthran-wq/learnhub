@@ -32,7 +32,27 @@ About 20 minutes. Install the `learnhub-unsigned-ipa` artifact with Sideloadly (
 ## 6. Network
 18. Turn on Airplane mode, highlight and write, then turn it off: everything uploads by itself (the cloud button goes back to a tick).
 
+## 7. Pencil on notes (about 10 minutes)
+Open a note in a pane: the pane picker → Notes, or select a passage → **New note**. Note pass, fail or a short remark for each item.
+
+19. **Feel:** write with the Pencil over the text and in the blank space below it. Do latency and smoothness feel like writing on a book page?
+20. **Pencil vs finger:**
+    - A finger tap places the caret and the keyboard types there. A finger double-tap or long press selects a word. A finger swipe scrolls.
+    - A finger never draws.
+    - The Pencil never moves the caret, never selects text and never scrolls.
+21. **Scribble off:** writing over the text with the Pencil stays ink. It never turns into typed text, even with Settings → Apple Pencil → Scribble on.
+22. **Scrolling:** flick fast through a note with ink on it. Does the ink ever lag behind the text, even for a frame?
+23. **Zoom:** pinch to about 3×. Is the ink sharp and still on the same letters?
+24. **Lasso:** pick the lasso in the tool palette, circle some strokes and drag them elsewhere. Do they move? Is the palette still there to switch back to the pen? Close and reopen the note: are they still where you put them? (While the lasso is picked, fingers don't edit the text; that is intended.)
+25. **Same palette as the book:** pick a highlighter on a book page, then write on the note: same tool. ⌘⇧D (or the Pencil-mode button) → "Pencil selects": the palette hides, the Pencil selects text in the note and draws nothing. ⌘⇧D again: the Pencil writes.
+26. **Text grows above the ink:** type a few new lines above a drawing. The text moves down, the ink stays where it was (0017). Is that acceptable with the lasso to fix it up?
+27. **Rotate and Split View:** rotate the iPad, drag the pane divider, put the app in Split View. The note re-fits the width and the ink stays on the same words.
+28. **Keyboard:** does the tool palette stay usable while the keyboard is up?
+29. **PNG render time:** write a long note (several screens of ink, or ink far down a long note), stop, and watch the cloud button in the bar: how long until it goes back to the tick? Then open the note on the PC: the ink is there, on the same words. (The simulator needed 1.5–6 s for a 2160 × 10638 px PNG; report the device's time and whether anything stutters meanwhile.)
+30. **Files:** on the server, the note's folder has `<note>.pkdrawing`, `<note>.ink.png` and `<note>.ink.json` next to `<note>.md`. Erase all the ink on a note: the three files go away.
+
 ## Tell me
 - Pencil feel, zoom sharpness (with and without "Sharp zoom ink"), scroll smoothness.
+- Notes: items 19–30, especially the lasso (24), Scribble (21) and the PNG time (29).
 - Select vs draw: is "Pencil writes, finger long-press selects" right, or should the Pencil select by default?
 - Anything that looked wrong, with a screenshot.

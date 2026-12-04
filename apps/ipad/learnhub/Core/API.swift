@@ -273,6 +273,20 @@ func isoNow() -> String {
     return f.string(from: Date())
 }
 
+/// Replaces values JSONSerialization can't write (NaN, infinity, CGFloat, other objects), recursively.
+func jsonSafe(_ v: Any) -> Any {
+    switch v {
+    case let d as [String: Any]: return d.mapValues(jsonSafe)
+    case let a as [Any]: return a.map(jsonSafe)
+    case is String, is NSNull, is Bool, is Int: return v
+    case let x as CGFloat: return x.isFinite ? Double(x) : -1
+    case let x as Double: return x.isFinite ? x : -1
+    case let x as Float: return x.isFinite ? Double(x) : -1
+    case let n as NSNumber: return n.doubleValue.isFinite ? n : -1
+    default: return "\(v)"
+    }
+}
+
 func jsonString(_ o: Any) -> String {
     guard JSONSerialization.isValidJSONObject(o), let d = try? JSONSerialization.data(withJSONObject: o, options: [.sortedKeys]) else { return "{}" }
     return String(data: d, encoding: .utf8) ?? "{}"

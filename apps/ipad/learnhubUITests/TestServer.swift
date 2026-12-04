@@ -22,10 +22,11 @@ final class TestServer {
     struct Reply { let status: Int; let data: Data; var json: Any? { try? JSONSerialization.jsonObject(with: data) } }
 
     @discardableResult
-    func call(_ method: String, _ path: String, json: Any? = nil, query: String = "") throws -> Reply {
+    func call(_ method: String, _ path: String, json: Any? = nil, query: String = "", headers: [String: String] = [:]) throws -> Reply {
         var r = URLRequest(url: URL(string: Self.base.absoluteString + "/" + path + query)!)
         r.httpMethod = method
         if !token.isEmpty { r.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+        for (k, v) in headers { r.setValue(v, forHTTPHeaderField: k) }
         if let json {
             r.httpBody = try JSONSerialization.data(withJSONObject: json)
             r.setValue("application/json", forHTTPHeaderField: "Content-Type")

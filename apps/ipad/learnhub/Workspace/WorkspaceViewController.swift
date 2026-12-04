@@ -50,6 +50,7 @@ final class WorkspaceViewController: UIViewController, ReaderHost, UIGestureReco
     // UI-test diagnostics
     private let debugLabel = UILabel()
     private let debugField = UITextField()
+    private let inkStatus = UILabel()
 
     init(ctx: ProjectContext, source: String?) {
         self.ctx = ctx
@@ -132,6 +133,8 @@ final class WorkspaceViewController: UIViewController, ReaderHost, UIGestureReco
     func shutdown() {
         primary?.reader?.saveAll()
         secondary?.reader?.saveAll()
+        primary?.web?.inkLayer = nil
+        secondary?.web?.inkLayer = nil
         saveLayout()
         for l in listeners { ctx.removeListener(l) }
         ctx.live.onRequest = nil
@@ -291,6 +294,7 @@ final class WorkspaceViewController: UIViewController, ReaderHost, UIGestureReco
         toast.frame = CGRect(x: view.bounds.midX - tw / 2, y: view.bounds.height - safe.bottom - th - 24, width: tw, height: th)
         if AppConfig.isUITest {
             debugField.frame = CGRect(x: paneArea.minX + 8, y: view.bounds.height - safe.bottom - 70, width: 260, height: 28)
+            inkStatus.frame = CGRect(x: paneArea.minX + 276, y: view.bounds.height - safe.bottom - 70, width: 200, height: 28)
             debugLabel.frame = CGRect(x: paneArea.minX + 8, y: view.bounds.height - safe.bottom - 38, width: min(paneArea.width - 16, 700), height: 30)
         }
     }
@@ -469,6 +473,7 @@ final class WorkspaceViewController: UIViewController, ReaderHost, UIGestureReco
     private func closePane(_ pane: PaneController) {
         guard pane === secondary else { return }
         pane.reader?.saveAll()
+        pane.web?.inkLayer = nil
         if activeReader.map({ paneOf($0) === pane }) == true { activeReader = primary.reader }
         pane.willMove(toParent: nil)
         pane.view.removeFromSuperview()
@@ -492,7 +497,8 @@ final class WorkspaceViewController: UIViewController, ReaderHost, UIGestureReco
     // MARK: chat panel
 
     private func makeWeb(path: String, role: String) -> WebPanelController {
-        let w = WebPanelController(api: ctx.api, project: ctx.project.id, path: path)
+        // pane panels get native note ink; the chat panel never shows a note
+        let w = WebPanelController(api: ctx.api, project: ctx.project.id, path: path, noteInk: role != "chat")
         w.onOpenLink = { [weak self, weak w] url in self?.openLink(url, from: w) }
         registerBridge(w, role: role)
         return w
@@ -542,9 +548,16 @@ final class WorkspaceViewController: UIViewController, ReaderHost, UIGestureReco
             self?.setWalkthrough(p)
             return ["ok": true]
         }
-        b.on("focus_changed") { [weak self] p in
+        b.on("focus_changed") { [weak self, weak w] p in
             self?.webInputFocused = p["focused"] as? Bool ?? false
+            // WebKit adds some recognizers when the editor gains focus: keep the Pencil out of them
+            if self?.webInputFocused == true { w?.inkLayer?.webChanged() }
             self?.updateDebug()
+            return ["ok": true]
+        }
+        b.on("note_view") { [weak self, weak w] p in
+            guard let self, let w else { throw BridgeFailure(code: "no_panel", message: "panel closed") }
+            self.noteView(p["path"] as? String, in: w)
             return ["ok": true]
         }
         b.on("focus_reader") { [weak self] _ in
@@ -558,6 +571,23 @@ final class WorkspaceViewController: UIViewController, ReaderHost, UIGestureReco
     }
 
     private var webPanels: [WebPanelController] { [chat, primary?.web, secondary?.web].compactMap { $0 } }
+
+    // MARK: note ink (contract §iPad bridge "Native note ink")
+
+    private var inkLayers: [NoteInkLayer] { [primary?.web, secondary?.web].compactMap { $0?.inkLayer } }
+
+    /// `note_view {path}` from a pane panel: put the ink layer over that note (or take it off for `null`).
+    private func noteView(_ path: String?, in w: WebPanelController) {
+        guard w.noteInk else { return }
+        defer { updateBar(); updateDebug() }
+        guard let path else { w.inkLayer = nil; return }
+        if let l = w.inkLayer, l.notePath == path { l.webChanged(); return }
+        guard let l = NoteInkLayer(ctx: ctx, panel: w, notePath: path) else { w.inkLayer = nil; return }
+        w.inkLayer = l
+        l.onChange = { [weak self] in self?.updateDebug() }
+        l.attach(mode: inputMode)
+        if readers.isEmpty { l.takeFocus() }
+    }
 
     private func emitToPanels(_ type: String, _ payload: Any) {
         for w in webPanels where w.isLoaded { w.bridge.emit(type, payload) }
@@ -834,7 +864,8 @@ final class WorkspaceViewController: UIViewController, ReaderHost, UIGestureReco
             titleLabel.text = ctx.project.title
             backPill.isHidden = true
         }
-        for b in [highlightButton, listButton, bookmarkButton, modeButton] { b.isEnabled = r != nil }
+        for b in [highlightButton, listButton, bookmarkButton] { b.isEnabled = r != nil }
+        modeButton.isEnabled = r != nil || !inkLayers.isEmpty   // the Pencil mode applies to notes too
         var mc = modeButton.configuration
         mc?.image = UIImage(systemName: inputMode == .draw ? "pencil.tip" : "character.cursor.ibeam")
         modeButton.configuration = mc
@@ -929,6 +960,7 @@ final class WorkspaceViewController: UIViewController, ReaderHost, UIGestureReco
         inputMode = inputMode == .draw ? .select : .draw
         UserDefaults.standard.set(inputMode.rawValue, forKey: "inputMode")
         for r in readers { r.applyInputPolicy() }
+        for l in inkLayers { l.applyInputPolicy(inputMode) }
         showToast(inputMode == .draw ? "Pencil draws. Long-press with a finger to select text." : "Pencil selects text. Ink is paused.")
         updateBar()
     }
@@ -984,15 +1016,30 @@ final class WorkspaceViewController: UIViewController, ReaderHost, UIGestureReco
         debugField.autocorrectionType = .no
         debugField.autocapitalizationType = .none
         debugField.addTarget(self, action: #selector(debugCommand), for: .editingDidEndOnExit)
+        inkStatus.font = .monospacedSystemFont(ofSize: 8, weight: .regular)
+        inkStatus.backgroundColor = UIColor.systemBackground.withAlphaComponent(0.85)
+        inkStatus.accessibilityIdentifier = "inkStatus"
+        inkStatus.isAccessibilityElement = true
+        inkStatus.text = "-"
         view.addSubview(debugLabel)
         view.addSubview(debugField)
+        view.addSubview(inkStatus)
     }
 
-    /// Commands typed by UI tests: `select <page> <quote>`, `goto <page>`, `asktutor`, `newnote`, `highlight`, `menu`.
+    /// Commands typed by UI tests: `select <page> <quote>`, `goto <page>`, `asktutor`, `newnote`, `highlight`, `menu`,
+    /// `opennote <path under notes/> [primary|secondary]`, and `ink <seq> <command…>` (NoteInkDebug, result on
+    /// `inkStatus`).
     @objc private func debugCommand() {
         let text = debugField.text ?? ""
         debugField.text = ""
         let parts = text.split(separator: " ", maxSplits: 2).map(String.init)
+        if parts.first == "ink" { return inkDebug(text) }
+        if parts.first == "opennote", parts.count >= 2 {
+            let content = PaneContent.web(path: "/p/\(ctx.project.id)/notes/\(parts[1])", title: parts[1])
+            if parts.count > 2 && parts[2] == "primary" { show(content, in: primary) } else { openSecondary(content) }
+            updateDebug()
+            return
+        }
         guard let cmd = parts.first, let r = activeReader else { return }
         switch cmd {
         case "select":
@@ -1005,6 +1052,20 @@ final class WorkspaceViewController: UIViewController, ReaderHost, UIGestureReco
         default: break
         }
         updateDebug()
+    }
+
+    private func inkDebug(_ text: String) {
+        var p = Array(text.split(separator: " ").map(String.init).dropFirst())
+        let seq = p.first ?? "0"
+        p = Array(p.dropFirst())
+        guard let l = inkLayers.first else { return publishInk(seq, ["error": "no note ink layer"]) }
+        l.debug(p) { [weak self] res in self?.publishInk(seq, res) }
+    }
+
+    private func publishInk(_ seq: String, _ obj: [String: Any]) {
+        let s = "\(seq)|" + jsonString(jsonSafe(obj))
+        inkStatus.accessibilityValue = s
+        inkStatus.text = s
     }
 
     private func updateDebug() {
@@ -1025,6 +1086,7 @@ final class WorkspaceViewController: UIViewController, ReaderHost, UIGestureReco
             },
             "bridgeIn": webPanels.flatMap { $0.bridge.received }.suffix(8).map { $0 },
         ]
+        if let l = inkLayers.first { s["noteInk"] = l.status }
         if let r {
             s["source"] = r.source.id
             s["page"] = r.currentPageNumber

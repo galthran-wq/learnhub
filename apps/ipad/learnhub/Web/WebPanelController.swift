@@ -3,12 +3,20 @@ import WebKit
 
 /// A web panel: one route of the server's web app in a WKWebView with `?host=ipad` (11-mvp-contracts). The
 /// device token is set as the `lh_session` cookie (0019), `window.lhHost` is injected before page scripts, and
-/// `lh://` links are handed to the shell instead of navigating.
+/// `lh://` links are handed to the shell instead of navigating. Pane panels say `noteInk: true`: a note opened
+/// in them is laid out for the native ink layer (NoteInkLayer, contract §iPad bridge "Native note ink").
 @MainActor
 final class WebPanelController: UIViewController, WKNavigationDelegate, WKUIDelegate {
     let api: API
     let project: String
     private(set) var path: String
+    /// The shell draws note ink over this panel (`lhHost.noteInk`).
+    let noteInk: Bool
+    /// The ink layer over the note on screen, if any (set on `note_view`). Replacing or clearing it flushes and
+    /// detaches the old one.
+    var inkLayer: NoteInkLayer? {
+        didSet { if oldValue !== inkLayer { oldValue?.detach() } }
+    }
     let bridge = Bridge()
     private(set) var webView: WKWebView!
     var onOpenLink: ((URL) -> Void)?
@@ -20,10 +28,11 @@ final class WebPanelController: UIViewController, WKNavigationDelegate, WKUIDele
     private let errorLabel = UILabel()
     private var observation: NSKeyValueObservation?
 
-    init(api: API, project: String, path: String) {
+    init(api: API, project: String, path: String, noteInk: Bool = false) {
         self.api = api
         self.project = project
         self.path = path
+        self.noteInk = noteInk
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -36,7 +45,13 @@ final class WebPanelController: UIViewController, WKNavigationDelegate, WKUIDele
         config.websiteDataStore = .default()
         let ucc = config.userContentController
         ucc.addScriptMessageHandler(bridge, contentWorld: .page, name: Bridge.name)
-        let host = jsonString(["host": "ipad", "device": api.device, "project": project])
+        var hostInfo: [String: Any] = ["host": "ipad", "device": api.device, "project": project]
+        if noteInk {
+            hostInfo["noteInk"] = true
+            // iPad defaults to desktop-class browsing, which ignores a note's fixed-width (720 px) viewport (S8)
+            config.defaultWebpagePreferences.preferredContentMode = .mobile
+        }
+        let host = jsonString(hostInfo)
         ucc.addUserScript(WKUserScript(source: "window.lhHost = \(host);", injectionTime: .atDocumentStart, forMainFrameOnly: true))
         // lh:// links the page doesn't handle itself go to the shell (`open`), which picks the pane
         ucc.addUserScript(WKUserScript(source: Self.linkScript, injectionTime: .atDocumentStart, forMainFrameOnly: true))
@@ -110,6 +125,7 @@ final class WebPanelController: UIViewController, WKNavigationDelegate, WKUIDele
     }
 
     func reload() {
+        inkLayer = nil   // a new page reports its note again (`note_view`)
         errorView.isHidden = true
         isLoaded = false
         let target = url(for: path)
@@ -175,6 +191,7 @@ final class WebPanelController: UIViewController, WKNavigationDelegate, WKUIDele
         isLoaded = true
         errorView.isHidden = true
         releaseWaiters()
+        inkLayer?.webChanged()   // `note_view` can come before didFinish: send the ink extent now
         onLoaded?()
     }
 

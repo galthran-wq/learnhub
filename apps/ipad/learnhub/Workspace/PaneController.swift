@@ -140,6 +140,7 @@ final class PaneController: UIViewController {
         self.content = content
         if let old = child {
             if let r = old as? ReaderViewController { r.saveAll() }
+            if let w = old as? WebPanelController { w.inkLayer = nil }   // flushes the note's ink
             old.willMove(toParent: nil)
             old.view.removeFromSuperview()
             old.removeFromParent()
