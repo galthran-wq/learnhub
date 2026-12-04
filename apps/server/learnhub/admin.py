@@ -5,7 +5,7 @@ python -m learnhub.admin totp-setup [--secret BASE32]     prints an otpauth:// U
 python -m learnhub.admin totp-disable
 python -m learnhub.admin sessions
 python -m learnhub.admin revoke SESSION_ID
-python -m learnhub.admin sandbox-check [PROJECT]                runs `uname -a` in the bash tool's sandbox
+python -m learnhub.admin sandbox-check [PROJECT]                runs `uname -a` in the sandbox service
 """
 
 import argparse
@@ -74,11 +74,11 @@ def sandbox_check(project: str | None) -> int:
         print("no project to mount; create one first", file=sys.stderr)
         return 1
     try:
-        r = asyncio.run(Sandbox(s).run(project, s.repos_dir / project, "uname -a; id; ls /work | head -5"))
+        r = asyncio.run(Sandbox(s).run(project, "uname -a; id; dmesg 2>/dev/null | head -2; ls | head -5"))
     except SandboxUnavailable as e:
         print(f"sandbox unavailable: {e}", file=sys.stderr)
         return 1
-    print(f"runtime {s.sandbox_runtime}, image {s.sandbox_image}, exit {r.exit_code}\n{r.output}")
+    print(f"{s.sandbox_url} project {project}: exit {r.exit_code}\n{r.output}")
     return 0 if r.exit_code == 0 else 1
 
 

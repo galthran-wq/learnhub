@@ -134,4 +134,10 @@ A pydantic-ai agent ([0007](../../docs/decisions/0007-harness-pydantic-ai.md)) s
 
 **Skills** are teaching modes. They are Markdown files with `name` and `description` frontmatter in `tutor/skills/` (`walkthrough`, `low-energy`), and a project can override or add skills in `<project>/skills/*.md`. The learner invokes one in words or with `/name`. A walkthrough does one passage per turn: navigate, highlight or annotate, a short explanation, `walkthrough_step` (shown as step controls), and a closing prompt.
 
-**Sandbox:** `bash` runs `sh -c cmd` in a fresh container with runtime `LEARNHUB_SANDBOX_RUNTIME` (default `runsc`). The project is at `/work` with `.git` read-only. There is no network, no environment, all capabilities are dropped, the root filesystem is read-only, and memory, CPU, pids and time are limited. Files written there join the turn's commit; ink files are restored. If Docker or the runtime isn't available, the tool answers "sandbox unavailable". To enable it, see [deploy/enable-gvisor.md](../../deploy/enable-gvisor.md). Check with `python -m learnhub.admin sandbox-check`. Tests run the same code path with `runc`.
+**Sandbox:** `bash` posts `{project, cmd, timeout}` to the `sandbox` Compose service (`LEARNHUB_SANDBOX_URL`, default `http://sandbox:8080`; token `LEARNHUB_SANDBOX_TOKEN`).
+- The service runs under gVisor (`runtime: ${LEARNHUB_SANDBOX_RUNTIME:-runsc}`) on an internal network with no internet access.
+- It mounts `repos` read-only and runs each command in a fresh copy of the project without `.git`, killing the process group on timeout.
+- The files the command created, changed or deleted come back and are written into the turn; ink files are refused.
+- With no token or no service, the tool answers "sandbox unavailable".
+
+Setup: [deploy/enable-gvisor.md](../../deploy/enable-gvisor.md). Check: `python -m learnhub.admin sandbox-check`. Tests start the runner as a process; CI also smoke-tests the image with runc.

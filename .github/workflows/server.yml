@@ -87,3 +87,16 @@ jobs:
           curl -sf http://127.0.0.1:8000/ | grep -q learnhub
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8000/api/projects)" = 401
           docker exec api python -m learnhub.admin totp-setup | grep -q '^otpauth://totp/'
+      - name: sandbox image (runc here; runsc on the VPS)
+        run: |
+          docker build -t learnhub-sandbox:ci apps/server/sandbox
+          mkdir -p /tmp/srepos/p1 && git init -q /tmp/srepos/p1 && echo hi > /tmp/srepos/p1/PROJECT.md
+          docker run -d --name sbx --runtime=runc --network none --user 1000:1000 --read-only \
+            --tmpfs /tmp:size=256m,mode=1777 --cap-drop ALL --security-opt no-new-privileges:true \
+            -e LEARNHUB_SANDBOX_TOKEN=tok -v /tmp/srepos:/repos:ro \
+            -v "$PWD/apps/server/sandbox/smoke.py:/opt/smoke.py:ro" learnhub-sandbox:ci
+          sleep 3
+          docker exec sbx python /opt/smoke.py p1 tok
+      - name: compose config with runc (CI has no gVisor)
+        run: |
+          LEARNHUB_SANDBOX_RUNTIME=runc docker compose config | grep -q 'runtime: runc'

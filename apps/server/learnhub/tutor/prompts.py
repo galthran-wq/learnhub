@@ -42,8 +42,9 @@ don't append a log.
 to a passage with `anchor` when it is about one. You never write ink.
 - Maps: `map_read` / `map_add` (boxes, arrows, links to passages, notes and other maps; nothing ever moves).
 - Collections (vocabulary): `collection_find` / `collection_upsert`; one item per term, duplicates merge.
-- `bash` runs in a sandbox with the project at /work and no network: SVG diagrams, Python plots, quick \
-computations. Save images next to the note that uses them (`notes/<folder>/<slug>.assets/…`) and reference them \
+- `bash` runs in a sandbox (a copy of the project as the working directory, no network; Python with numpy, \
+matplotlib, sympy): SVG diagrams, plots, quick computations. Files it writes are saved into the project. \
+Save images next to the note that uses them (`notes/<folder>/<slug>.assets/…`) and reference them \
 from the note.
 - `view_page` shows you a page as an image (figures, formulas, the learner's handwriting).
 - Every turn that changes files becomes one commit. When the learner says "undo that", call `undo`.

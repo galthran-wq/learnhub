@@ -27,16 +27,43 @@ services:
       LEARNHUB_S3_ENDPOINT: http://seaweedfs:8333
       LEARNHUB_S3_ACCESS_KEY: ${S3_ACCESS_KEY:-}
       LEARNHUB_S3_SECRET_KEY: ${S3_SECRET_KEY:-}
-      NO_PROXY: seaweedfs,localhost,127.0.0.1
+      NO_PROXY: seaweedfs,sandbox,localhost,127.0.0.1
       PYDANTIC_AI_NO_BANNER: "1"
-      # the bash tool's sandbox mounts a project from this volume (it stays "unavailable" until gVisor is set up
-      # and the Docker socket is given to this service: deploy/enable-gvisor.md)
-      LEARNHUB_SANDBOX_REPOS_VOLUME: learnhub_repos
     volumes:
       - repos:/data/repos
       - server-data:/data/server
+    networks:
+      - default
+      - sandbox
     depends_on:
       - seaweedfs
+      - sandbox
+
+  # the tutor's `bash` tool (decision 0009): gVisor, repos read-only, internal network only (no internet), no secrets
+  # but the api<->runner token. CI and hosts without gVisor: LEARNHUB_SANDBOX_RUNTIME=runc.
+  sandbox:
+    build:
+      context: apps/server/sandbox
+    image: learnhub-sandbox:latest
+    runtime: ${LEARNHUB_SANDBOX_RUNTIME:-runsc}
+    restart: unless-stopped
+    user: "1000:1000"
+    environment:
+      LEARNHUB_SANDBOX_TOKEN: ${LEARNHUB_SANDBOX_TOKEN:-}
+    read_only: true
+    tmpfs:
+      - /tmp:size=768m,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 1536m
+    cpus: 1.0
+    pids_limit: 256
+    volumes:
+      - repos:/repos:ro
+    networks:
+      - sandbox
 
   seaweedfs:
     image: chrislusf/seaweedfs:4.56
@@ -55,6 +82,10 @@ services:
         -master.volumeSizeLimitMB=1024 -volume.max=0 -ip.bind=0.0.0.0
     volumes:
       - blobs:/data
+
+networks:
+  sandbox:
+    internal: true  # api <-> sandbox only; no route to the internet
 
 volumes:
   repos:

@@ -60,14 +60,10 @@ class Settings(BaseSettings):
     tutor_tool_timeout: float = 20.0  # client tools (navigate, highlight, …)
     memory_idle_seconds: float = 900.0  # consolidate MEMORY.md after a chat is idle this long (0 = never on idle)
 
-    # sandbox for the `bash` tool (decision 0009): a container with the project mounted, no network, no secrets
-    sandbox_runtime: str = "runsc"  # must be registered with Docker (deploy/enable-gvisor.md); runc only in tests
-    sandbox_image: str = "python:3.12-slim"
-    sandbox_docker_socket: str = "/var/run/docker.sock"
-    sandbox_repos_volume: str | None = None  # Docker volume holding repos_dir (Compose: learnhub_repos); else bind
+    # sandbox for the `bash` tool (decision 0009): the `sandbox` Compose service (gVisor), see tutor/sandbox.py
+    sandbox_url: str = "http://sandbox:8080"
+    sandbox_token: str | None = None  # LEARNHUB_SANDBOX_TOKEN, shared with the sandbox service
     sandbox_timeout: float = 60.0
-    sandbox_memory_mb: int = 512
-    sandbox_user: str = "1000:1000"  # the api container's user, so files written in /work belong to it
 
 
 @lru_cache

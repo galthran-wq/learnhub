@@ -973,61 +973,46 @@ async def memory_update(ctx: RunContext[Deps], section: str, content: str) -> di
 
 
 # ------------------------------------------------------------------------------------------------ sandbox
-async def _status(ws) -> dict[str, str | None]:
-    out = await ws.git("status", "--porcelain", "-z", "--untracked-files=all", check=False)
-    paths = {}
-    items = out.split("\0")
-    i = 0
-    while i < len(items):
-        it = items[i]
-        if len(it) > 3:
-            code, p = it[:2], it[3:]
-            if code[0] == "R":
-                i += 1  # skip the rename source
-            paths[p] = ws.sha(p) if (ws.root / p).is_file() else None
-        i += 1
-    return paths
-
-
 @tool
 async def bash(ctx: RunContext[Deps], cmd: str) -> dict:
-    """Run a shell command in a sandbox: the project is the working directory (/work), no network, about a minute
-    of time. Python 3 is there; use it for plots and SVG. Files you write become part of this turn.
+    """Run a shell command in a sandbox, in a copy of the project (no .git), with no network, for about a minute.
+    Python 3 with numpy, matplotlib (Agg) and sympy is there; use it for plots, SVG and computations. Files the
+    command creates, changes or deletes are written back into the project as part of this turn.
 
     Args:
-        cmd: the command (sh -c)
+        cmd: the command (sh -c), run in the project's root
     """
     d = ctx.deps
-    before = await _status(d.ws)
     try:
-        res = await d.tutor.sandbox.run(d.project, d.ws.root, cmd)
+        res = await d.tutor.sandbox.run(d.project, cmd)
     except SandboxUnavailable as e:
         raise ToolFailure(f"sandbox unavailable: {e}") from e
-    after = await _status(d.ws)
-    changed = []
-    for p, sha in after.items():
-        if before.get(p, "<absent>") != sha:
-            changed.append((p, sha))
-    for p in before:
-        if p not in after and (d.ws.root / p).exists() is False and before[p] is not None:
-            changed.append((p, None))
-    ink = [p for p, _ in changed if p.endswith(INK_SUFFIXES)]
-    if ink:  # ink is the learner's: put it back as it was
-        tracked = set((await d.ws.git("ls-files", "-z", "--", *ink)).split("\0")) - {""}
-        for p in ink:
-            if p in tracked:
-                await d.ws.git("checkout", "-q", "HEAD", "--", p, check=False)
-            else:
-                (d.ws.root / p).unlink(missing_ok=True)
-        changed = [(p, s) for p, s in changed if p not in ink]
-    if changed:
-        await d.turn.adopt(changed)
-    out = {"exit_code": res.exit_code, "output": fence(res.output, kind="command-output"),
-           "changed": [p for p, _ in changed]}  # fmt: skip
+    changed, refused = [], []
+    for path, data in res.files.items():
+        try:
+            check_path(path)
+        except BadPath:
+            refused.append(path)
+            continue
+        if path.endswith(INK_SUFFIXES) or path.startswith(".git/"):
+            refused.append(path)
+            continue
+        await d.turn.put(path, data)
+        changed.append(path)
+    for path in res.deleted:
+        if path.endswith(INK_SUFFIXES) or d.ws.read(path) is None:
+            if path.endswith(INK_SUFFIXES):
+                refused.append(path)
+            continue
+        await d.turn.delete(path)
+        changed.append(path)
+    out = {"exit_code": res.exit_code, "output": fence(res.output, kind="command-output"), "changed": changed}
     if res.timed_out:
         out["timed_out"] = True
-    if ink:
-        out["refused"] = f"ink files are the learner's; restored {ink}"
+    if refused:
+        out["refused"] = f"not written (ink is the learner's; .git is off limits): {refused}"
+    if res.skipped:
+        out["skipped"] = res.skipped
     return Out(out, f"exit {res.exit_code}" + (", timed out" if res.timed_out else ""),
                f"bash ({len(changed)} files)" if changed else None)  # fmt: skip
 

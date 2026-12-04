@@ -106,14 +106,6 @@ class Turn:
     async def records(self, path: str, ops: list[dict]):
         return await self.ws.records(path, ops, turn=self)
 
-    async def adopt(self, changes: list[tuple[str, str | None]]) -> None:
-        """Files changed outside the workspace API (the sandbox) join this turn's commit: [(path, sha or None)]."""
-        async with self.ws.lock:
-            for path, _ in changes:
-                self.ws._sha_cache.pop(path, None)
-                self.ws._note(path, describe(path, "delete" if _ is None else None), self)
-        await self.ws._changed(changes, self, None)
-
 
 class Workspace:
     def __init__(self, root: Path, project: str, quiet_seconds: float, emit: Emit | None = None):
