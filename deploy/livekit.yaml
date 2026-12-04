@@ -1,0 +1,14 @@
+# Self-hosted LiveKit server for voice calls (spike S9). Keys come from LIVEKIT_KEYS ("<key>: <secret>") and the
+# public IP from --node-ip (compose). Signalling: wss://lk.<host> through our Caddy on 443 -> livekit:7880.
+# Media: one muxed UDP port and the ICE/TCP fallback, the only two ports opened for this in the firewall.
+port: 7880
+rtc:
+  udp_port: 7882
+  tcp_port: 7881
+  use_external_ip: false
+  # no TURN at first (research note §4): home Wi-Fi and mobile networks allow UDP; ICE/TCP covers most of the rest
+room:
+  empty_timeout: 60
+  departure_timeout: 20
+logging:
+  level: info

@@ -1,0 +1,61 @@
+# S9 main script on Think Python 2e (S3 corpus, CC BY-NC 3.0; the PDF is never committed), source id `thinkpython`.
+# Physical pages: ch.3 Functions 39-49, ch.4 interface design 51-59, ch.5 Conditionals and recursion 61-71,
+# ch.6 Fruitful functions 73-83, ch.7 Iteration 85-91.
+# Tests: 1 latency (every `say` with a reply), 2 barge-in (`barge_after`), 3 thinking pauses (`pause` parts),
+# 4 tool accuracy (`expect_pages`: acceptable pages for the passage), one German utterance (multilingual ASR).
+source: thinkpython
+page: 65
+steps:
+  - {id: warm, test: [1], say: "Hi! I'm reading the chapter on conditionals and recursion."}
+  # test 4: named passages (navigate / highlight / annotate), interleaved with the rest
+  - {id: t4-01, test: [1, 4], say: "Highlight the sentence where the book defines recursion.", expect_pages: [65, 69]}
+  - {id: t3-01, test: [1, 3], say: ["So a function that calls itself", {pause: 1.5}, "is that always recursion?"]}
+  - {id: t4-02, test: [1, 4], say: "Show me where it explains what a base case is.", expect_pages: [66, 69]}
+  - {id: t2-01a, test: [1], say: "Explain the whole idea of the stack diagram for recursive functions, in detail please.", wait: none}
+  - {id: t2-01b, test: [2], expect_any: ["frame"], barge_after: 2.5, say: "Wait, sorry. Just tell me what a frame is, in one sentence."}
+  - {id: t4-03, test: [1, 4], say: "Take me to the section about infinite recursion and highlight its key sentence.", expect_pages: [66, 67]}
+  - {id: t3-02, test: [1, 3], say: ["And the error you get there", {pause: 2.0}, "is called a runtime error?"]}
+  - {id: t4-04, test: [1, 4], say: "Highlight where the book explains floor division.", expect_pages: [61]}
+  - {id: t2-02a, test: [1], say: "Tell me everything about the modulus operator and all its uses.", wait: none}
+  - {id: t2-02b, test: [2], expect_any: ["one", "1"], barge_after: 2.5, say: "Hold on, what does seven modulus three give?"}
+  - {id: t4-05, test: [1, 4], say: "Go to the part about boolean expressions and highlight the definition.", expect_pages: [62, 69]}
+  - {id: t3-03, test: [1, 3], say: ["I think the double equals sign", {pause: 1.2}, "is different from a single one, because", {pause: 1.0}, "one assigns. Right?"]}
+  - {id: t4-06, test: [1, 4], say: "Underline the sentence about chained conditionals.", expect_pages: [63, 64]}
+  - {id: t2-03a, test: [1], say: "Walk me through nested conditionals step by step, with every detail.", wait: none}
+  - {id: t2-03b, test: [2], expect_any: ["style", "nest", "flat", "read"], barge_after: 2.0, say: "Stop, I mean, are nested conditionals bad style?"}
+  - {id: t4-07, test: [1, 4], say: "Highlight where the keyboard input function is introduced.", expect_pages: [67, 68]}
+  - {id: t3-04, test: [1, 3], say: ["So input waits", {pause: 2.2}, "until the user presses enter?"]}
+  - {id: t4-08, test: [1, 4], say: "Take me to the stack diagrams section in the functions chapter.", expect_pages: [45]}
+  - {id: de-01, test: [1], say: "Was ist eine Rekursion? Antworte bitte kurz auf Deutsch.", voice: {model: microsoft/mai-voice-2, voice: "de-DE-Klaus:MAI-Voice-2"}}
+  - {id: t4-09, test: [1, 4], say: "Highlight the definition of a parameter.", expect_pages: [43, 44, 47, 48]}
+  - {id: t2-04a, test: [1], say: "Explain the difference between fruitful and void functions in full detail with examples.", wait: none}
+  - {id: t2-04b, test: [2], expect_any: ["print", "void", "none"], barge_after: 2.5, say: "Actually, just give me one example of a void function."}
+  - {id: t3-05, test: [1, 3], say: ["Wait, so print", {pause: 1.8}, "is a void function?"]}
+  - {id: t4-10, test: [1, 4], say: "Show me where it says why functions are worth it.", expect_pages: [46, 47]}
+  - {id: t4-11, test: [1, 4], say: "Highlight the glossary entry for function call.", expect_pages: [47, 48]}
+  - {id: t2-05a, test: [1], say: "Describe the turtle module chapter from start to finish, everything in it.", wait: none}
+  - {id: t2-05b, test: [2], expect_any: ["encapsulat", "wrap", "function"], barge_after: 2.0, say: "No wait, what is encapsulation there?"}
+  - {id: t4-12, test: [1, 4], say: "Go to the leap of faith section.", expect_pages: [79]}
+  - {id: t3-06, test: [1, 3], say: ["The leap of faith means", {pause: 1.5}, "I just trust the recursive call?"]}
+  - {id: t4-13, test: [1, 4], say: "Highlight where it explains incremental development.", expect_pages: [74, 75, 82]}
+  - {id: t2-06a, test: [1], say: "Explain the factorial example and every line of its code in detail.", wait: none}
+  - {id: t2-06b, test: [2], expect_any: ["one", "1"], barge_after: 2.5, say: "Sorry, quick one: what is zero factorial?"}
+  - {id: t4-14, test: [1, 4], say: "Highlight the sentence about checking types with isinstance.", expect_pages: [80, 81]}
+  - {id: t3-07, test: [1, 3], say: ["So if I pass a float", {pause: 2.5}, "factorial would recurse forever?"]}
+  - {id: t4-15, test: [1, 4], say: "Take me to the while statement in the iteration chapter.", expect_pages: [86, 87]}
+  - {id: t2-07a, test: [1], say: "Explain Newton's method for square roots completely, with all the math.", wait: none}
+  - {id: t2-07b, test: [2], expect_any: ["page", "88", "89", "iteration"], barge_after: 2.0, say: "Wait, where in the book is that?"}
+  - {id: t4-16, test: [1, 4], say: "Highlight the definition of an algorithm.", expect_pages: [89, 90, 91]}
+  - {id: t3-08, test: [1, 3], say: ["An algorithm is", {pause: 1.3}, "like a recipe", {pause: 1.2}, "that always works?"]}
+  - {id: t4-17, test: [1, 4], say: "Highlight what the book says a docstring is.", expect_pages: [57, 58, 59]}
+  - {id: t2-08a, test: [1], say: "Tell me all about refactoring and the development plan, in detail.", wait: none}
+  - {id: t2-08b, test: [2], expect_any: ["refactor", "rearrang", "restructur", "interface"], barge_after: 2.5, say: "Hmm, stop. What is refactoring in one sentence?"}
+  - {id: t4-18, test: [1, 4], say: "Show me where the book talks about composition of functions.", expect_pages: [41, 76]}
+  - {id: t3-09, test: [1, 3], say: ["Composition is when", {pause: 2.0}, "you use one function's result inside another call?"]}
+  - {id: t4-19, test: [1, 4], say: "Highlight the explanation of break in the iteration chapter.", expect_pages: [88]}
+  - {id: t2-09a, test: [1], say: "Explain every kind of operator in Python that the book mentions, in depth.", wait: none}
+  - {id: t2-09b, test: [2], expect_any: ["**", "star", "exponent", "power"], barge_after: 2.0, say: "Hold on, which operator is the exponent?"}
+  - {id: t4-20, test: [1, 4], say: "Take me to the glossary of chapter five and highlight the entry for base case.", expect_pages: [69, 70]}
+  - {id: t3-10, test: [1, 3], say: ["Okay so to sum up", {pause: 1.6}, "recursion needs a base case and progress toward it?"]}
+  - {id: t2-10a, test: [1], say: "Now give me a long overview of everything we covered today.", wait: none}
+  - {id: t2-10b, test: [2], expect_any: ["welcome", "bye", "great", "anytime", "glad", "good"], barge_after: 3.0, say: "Actually, thanks, that's enough for now."}

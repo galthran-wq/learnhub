@@ -25,3 +25,15 @@ learnhub.5.9.39.154.sslip.io {
 		-Server
 	}
 }
+
+# Voice calls (spike S9): LiveKit signalling (WebSocket) on a second hostname, same TLS-ALPN certificate flow.
+# Media goes straight to the livekit service on 7882/udp and 7881/tcp. Only with deploy/compose.voice.yaml.
+lk.learnhub.5.9.39.154.sslip.io {
+	tls {
+		issuer acme {
+			disable_http_challenge
+		}
+	}
+	reverse_proxy livekit:7880
+	header -Server
+}

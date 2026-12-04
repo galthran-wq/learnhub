@@ -1,0 +1,52 @@
+# Voice calls (spike S9): the self-hosted LiveKit server and the voice worker, next to the main stack.
+#   docker compose -f compose.yaml -f deploy/compose.voice.yaml up -d
+# The api needs LEARNHUB_LIVEKIT_URL/_API_KEY/_API_SECRET and LEARNHUB_VOICE_WORKER_TOKEN (see deploy/env.example),
+# and Caddy the lk.<host> site (deploy/Caddyfile). Firewall: 7882/udp and 7881/tcp.
+services:
+  livekit:
+    image: livekit/livekit-server:v1.13.11
+    restart: unless-stopped
+    command: ["--config", "/etc/livekit.yaml", "--node-ip", "${LIVEKIT_NODE_IP:-5.9.39.154}"]
+    environment:
+      LIVEKIT_KEYS: "${LIVEKIT_API_KEY:?}: ${LIVEKIT_API_SECRET:?}"
+    ports:
+      - "7881:7881/tcp" # ICE/TCP fallback
+      - "7882:7882/udp" # WebRTC media (one muxed port)
+    volumes:
+      - ./deploy/livekit.yaml:/etc/livekit.yaml:ro
+
+  voice:
+    build:
+      context: .
+      dockerfile: apps/voice/Dockerfile
+    image: learnhub-voice:latest
+    restart: unless-stopped
+    environment:
+      LIVEKIT_URL: ws://livekit:7880
+      LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:?}
+      LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:?}
+      LEARNHUB_API_URL: http://api:8000
+      LEARNHUB_VOICE_WORKER_TOKEN: ${LEARNHUB_VOICE_WORKER_TOKEN:?}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      PHONIC_API_KEY: ${PHONIC_API_KEY:-}
+      LEARNHUB_VOICE_CONFIG: /config/voice.yaml
+    mem_limit: 2g
+    volumes:
+      - ./deploy/voice.yaml:/config/voice.yaml:ro
+      - voice-logs:/data/voice-logs
+    depends_on:
+      - livekit
+      - api
+
+  api:
+    environment:
+      LEARNHUB_LIVEKIT_URL: ${LEARNHUB_LIVEKIT_URL:-wss://lk.learnhub.5.9.39.154.sslip.io}
+      LEARNHUB_LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:?}
+      LEARNHUB_LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:?}
+      LEARNHUB_VOICE_WORKER_TOKEN: ${LEARNHUB_VOICE_WORKER_TOKEN:?}
+      LEARNHUB_VOICE_CONFIG: /config/voice.yaml
+    volumes:
+      - ./deploy/voice.yaml:/config/voice.yaml:ro
+
+volumes:
+  voice-logs:

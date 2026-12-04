@@ -67,6 +67,7 @@ class Deps:
     text_offset: Any = None  # () -> int: length of the assistant text so far (where a tool call sits in it)
     steering: Any = None  # steering.Steering: messages the learner sends while this turn runs
     responses: list = field(default_factory=list)  # the turn's model responses so far (harness.RecordResponses)
+    voice: bool = False  # a voice call turn (spike S9): the answer is spoken
 
     @property
     def project(self) -> str:

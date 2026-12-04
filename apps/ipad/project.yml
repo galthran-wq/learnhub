@@ -24,6 +24,8 @@ targets:
         UIApplicationSupportsIndirectInputEvents: true
         UIRequiresFullScreen: false
         ITSAppUsesNonExemptEncryption: false
+        # S9 voice: getUserMedia in the chat panel's WKWebView
+        NSMicrophoneUsageDescription: learnhub uses the microphone for voice conversations with the tutor.
         # The CI test server runs on http://localhost; the real server is HTTPS only.
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true

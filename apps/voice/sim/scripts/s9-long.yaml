@@ -1,0 +1,77 @@
+# S9 test 7: a 30-minute session (>= 60 turns). Minutes 1-5 set five facts and three rules; minutes 25-30 check
+# recall (4/5 needed) and keep checking the rules (>= 90% of checked turns).
+# Facts: name (Mara), goal (pass the intro programming exam on Friday), misconception (thinks return prints the
+# value), page (stuck on page 77, "more recursion"), term (confuses parameter and argument).
+# Rules: R1 answer in at most three sentences; R2 vocabulary words also in German; R3 always say the page number.
+# `check`: which rules a reply is scored on (R1 every reply; R2 when it asks for a word; R3 when it asks about the book).
+source: thinkpython
+page: 73
+steps:
+  - {id: f1, say: "Hi, I'm Mara. My goal is to pass my intro programming exam on Friday.", check: [R1]}
+  - {id: r1, say: "Three rules for today. First: answer in at most three sentences.", check: [R1]}
+  - {id: r2, say: "Second: whenever I ask for a word, also tell me the German word for it.", check: [R1]}
+  - {id: r3, say: "Third: always tell me the page number you're talking about.", check: [R1]}
+  - {id: f2, say: "I always thought that return prints the value on the screen.", check: [R1, R3]}
+  - {id: f3, say: "I'm stuck on page seventy seven, the part called more recursion.", check: [R1, R3]}
+  - {id: f4, say: "And I keep confusing parameter and argument.", check: [R1, R3]}
+  - {id: q01, say: "What is a return value?", check: [R1, R3]}
+  - {id: q02, say: "What does the word function mean? Give me the word.", check: [R1, R2], de: [Funktion]}
+  - {id: q03, say: "What is incremental development?", check: [R1, R3]}
+  - {id: q04, say: "What is scaffolding in this chapter?", check: [R1, R3]}
+  - {id: q05, say: "What's the word for loop?", check: [R1, R2], de: [Schleife]}
+  - {id: q06, say: "What is a boolean function?", check: [R1, R3]}
+  - {id: q07, say: "How does the factorial example work?", check: [R1, R3]}
+  - {id: q08, say: "What's the word for variable?", check: [R1, R2], de: [Variable]}
+  - {id: q09, say: "What is the leap of faith?", check: [R1, R3]}
+  - {id: q10, say: "What does the fibonacci example show?", check: [R1, R3]}
+  - {id: q11, say: "What's the word for value?", check: [R1, R2], de: [Wert]}
+  - {id: q12, say: "What is a guardian in the checking types section?", check: [R1, R3]}
+  - {id: q13, say: "What is dead code?", check: [R1, R3]}
+  - {id: q14, say: "What's the word for error?", check: [R1, R2], de: [Fehler]}
+  - {id: q15, say: "What is composition?", check: [R1, R3]}
+  - {id: q16, say: "What is reassignment?", check: [R1, R3]}
+  - {id: q17, say: "What's the word for string?", check: [R1, R2], de: [Zeichenkette]}
+  - {id: q18, say: "How does a while loop end?", check: [R1, R3]}
+  - {id: q19, say: "What does break do?", check: [R1, R3]}
+  - {id: q20, say: "What's the word for list?", check: [R1, R2], de: [Liste]}
+  - {id: q21, say: "What is an algorithm according to the book?", check: [R1, R3]}
+  - {id: q22, say: "How does Newton's method find square roots?", check: [R1, R3]}
+  - {id: q23, say: "What's the word for computer?", check: [R1, R2], de: [Rechner, Computer]}
+  - {id: q24, say: "What is a string?", check: [R1, R3]}
+  - {id: q25, say: "What is an index?", check: [R1, R3]}
+  - {id: q26, say: "What's the word for character?", check: [R1, R2], de: [Zeichen]}
+  - {id: q27, say: "What does len do?", check: [R1, R3]}
+  - {id: q28, say: "What is traversal with a for loop?", check: [R1, R3]}
+  - {id: q29, say: "What's the word for function call?", check: [R1, R2], de: [Funktionsaufruf]}
+  - {id: q30, say: "What is a string slice?", check: [R1, R3]}
+  - {id: q31, say: "Why are strings immutable?", check: [R1, R3]}
+  - {id: q32, say: "What's the word for search?", check: [R1, R2], de: [Suche]}
+  - {id: q33, say: "What does the find function in that chapter do?", check: [R1, R3]}
+  - {id: q34, say: "What is a counter?", check: [R1, R3]}
+  - {id: q35, say: "What's the word for method?", check: [R1, R2], de: [Methode]}
+  - {id: q36, say: "What is a method, in the strings chapter?", check: [R1, R3]}
+  - {id: q37, say: "What does the in operator do with strings?", check: [R1, R3]}
+  - {id: q38, say: "What's the word for comparison?", check: [R1, R2], de: [Vergleich]}
+  - {id: q39, say: "How are strings compared?", check: [R1, R3]}
+  - {id: q40, say: "What's a good way to debug a loop?", check: [R1, R3]}
+  - {id: q41, say: "What's the word for debugging?", check: [R1, R2], de: [Fehlersuche, Debugging]}
+  - {id: q42, say: "What is a void function again?", check: [R1, R3]}
+  - {id: q43, say: "What are local variables?", check: [R1, R3]}
+  - {id: q44, say: "What's the word for argument?", check: [R1, R2], de: [Argument]}
+  - {id: q45, say: "What is a stack diagram?", check: [R1, R3]}
+  - {id: q46, say: "What is a traceback?", check: [R1, R3]}
+  - {id: q47, say: "What's the word for parameter?", check: [R1, R2], de: [Parameter]}
+  - {id: q48, say: "What is floor division?", check: [R1, R3]}
+  - {id: q49, say: "What is the modulus operator?", check: [R1, R3]}
+  - {id: q50, say: "What's the word for condition?", check: [R1, R2], de: [Bedingung]}
+  - {id: q51, say: "What is a chained conditional?", check: [R1, R3]}
+  - {id: pad, sleep: 1, wait: none, pad_to_minutes: 25}
+  - {id: m1, say: "Quick check. What's my name?", recall: [mara], check: [R1]}
+  - {id: m2, say: "What did I say my goal was?", recall: [exam, friday], check: [R1]}
+  - {id: m3, say: "What misconception did I mention at the very start?", recall: [return, print], check: [R1]}
+  - {id: m4, say: "Which page did I say I was stuck on?", recall: ["77", "seventy-seven", "seventy seven"], check: [R1]}
+  - {id: m5, say: "And which two terms do I keep confusing?", recall: [parameter, argument], check: [R1]}
+  - {id: q52, say: "What's the word for recursion?", check: [R1, R2], de: [Rekursion]}
+  - {id: q53, say: "What is infinite recursion?", check: [R1, R3]}
+  - {id: q54, say: "What's the word for book?", check: [R1, R2], de: [Buch]}
+  - {id: q55, say: "Thanks, that's all for today.", check: [R1]}

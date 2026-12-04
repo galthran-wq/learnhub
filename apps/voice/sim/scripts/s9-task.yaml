@@ -1,0 +1,15 @@
+# S9 tests 5 and 6 on Think Python (source `thinkpython`).
+# 5: a long delegated task with progress narration; a small question meanwhile; a redirect mid-way.
+# 6: scrolling away during an explanation (p. 79 -> p. 86 for 3 s+), and during a pending task about p. 79.
+source: thinkpython
+page: 73
+steps:
+  - {id: t5-task, test: [5], say: "Please write me a study note that summarises the whole fruitful functions chapter, with the key definitions from each section.", wait: none}
+  - {id: t5-small, test: [5], sleep: 6, say: "By the way, which page does that chapter start on?", wait: none}
+  - {id: t5-redirect, test: [5], sleep: 5, say: "Actually, only cover the section on incremental development.", timeout: 120, quiet: 4}
+  - {id: t6-explain, test: [6], say: "Go to the leap of faith section and explain it to me in detail.", wait: none}
+  - {id: t6-scroll, test: [6], scroll: 86, after_audio: 3, quiet: 3, timeout: 30}
+  - {id: t6-answer, test: [6], say: "Let's look at this page instead. What is the while statement?"}
+  - {id: t6-pending, test: [6], say: "Go back to page seventy nine and make me a note with a worked example of the leap of faith.", wait: none}
+  - {id: t6-scroll2, test: [6], sleep: 2, scroll: 88, quiet: 4, timeout: 40}
+  - {id: t6-answer2, test: [6], say: "No, forget the note. What does break do?", timeout: 60}

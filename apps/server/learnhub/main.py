@@ -25,6 +25,7 @@ from .hub import Conn, Hub
 from .tutor import chats as chatmod
 from .tutor.harness import Tutor
 from .util import now_iso, slugify
+from .voice import WORKER_SESSION, Voice
 from .workspace import (
     PROJECT_ID,
     BadPath,
@@ -65,6 +66,11 @@ class ChatPatch(BaseModel):
     model: str = Field(max_length=120)
 
 
+class VoiceTokenIn(BaseModel):
+    chat_id: str | None = Field(default=None, max_length=64)
+    device: str = Field(min_length=1, max_length=100)
+
+
 class State:
     def __init__(self, s: Settings):
         self.s = s
@@ -76,6 +82,7 @@ class State:
         self.tasks: set[asyncio.Task] = set()
         self.create_lock = asyncio.Lock()
         self.tutor = Tutor(self)
+        self.voice = Voice(self)
 
     def spawn(self, coro) -> asyncio.Task:
         t = asyncio.create_task(coro)
@@ -526,6 +533,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(400, str(e)) from e
         return chat.summary()
 
+    # --- voice (spike S9) ---------------------------------------------------------------------------------------
+    @app.get("/api/voice")
+    def voice_status(_: Session = auth):
+        return st.voice.status()
+
+    @app.post("/api/p/{project}/voice/token")
+    async def voice_token(project: str, body: VoiceTokenIn, _: Session = auth):
+        ws = ws_of(project)
+        if body.chat_id and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", body.chat_id):
+            raise HTTPException(404, "no such chat")
+        try:
+            return await st.voice.token(ws, body.chat_id, body.device)
+        except LookupError as e:
+            raise HTTPException(404 if "chat" in str(e) else 503, str(e)) from e
+
     # --- live channel -------------------------------------------------------------------------------------------
     @app.get("/api/p/{project}/devices")
     def devices(project: str, _: Session = auth):
@@ -535,13 +557,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.websocket("/api/p/{project}/ws")
     async def live(websocket: WebSocket, project: str):
         tok = token_from(websocket, s.cookie_name)
-        sess, _ = st.auth.lookup(tok or "", client_ip(websocket))
+        worker = st.voice.is_worker_token(tok)  # the voice worker (voice.py) connects like a device
+        sess = None if worker else st.auth.lookup(tok or "", client_ip(websocket))[0]
         await websocket.accept()
         origin = websocket.headers.get("origin")
         if origin and origin.split("://", 1)[-1] != websocket.headers.get("host", ""):
             await websocket.close(code=4403, reason="cross-origin connection refused")
             return
-        if sess is None:
+        if sess is None and not worker:
             await websocket.close(code=4401, reason="login required")
             return
         try:
@@ -549,7 +572,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         except HTTPException:
             await websocket.close(code=4404, reason="no such project")
             return
-        conn = Conn(websocket, project, sess.id)
+        conn = Conn(websocket, project, WORKER_SESSION if worker else sess.id)
         st.hub.add(conn)
         await st.hub.run(conn)
 

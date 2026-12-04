@@ -34,6 +34,11 @@ final class WebPanelController: UIViewController, WKNavigationDelegate, WKUIDele
         self.path = path
         self.noteInk = noteInk
         super.init(nibName: nil, bundle: nil)
+        // S9 voice: the panel asks for the call audio session before getUserMedia and releases it after hang-up
+        bridge.on("voice_audio_session") { [weak bridge = self.bridge] p in
+            guard let bridge else { throw BridgeFailure(code: "no_web", message: "panel gone") }
+            return try await VoiceAudio.shared.handle(p, from: bridge)
+        }
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -56,6 +61,7 @@ final class WebPanelController: UIViewController, WKNavigationDelegate, WKUIDele
         // lh:// links the page doesn't handle itself go to the shell (`open`), which picks the pane
         ucc.addUserScript(WKUserScript(source: Self.linkScript, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         config.allowsInlineMediaPlayback = true
+        config.mediaTypesRequiringUserActionForPlayback = []   // the agent's remote audio track plays without a tap
         webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = self
         webView.uiDelegate = self
@@ -126,6 +132,7 @@ final class WebPanelController: UIViewController, WKNavigationDelegate, WKUIDele
 
     func reload() {
         inkLayer = nil   // a new page reports its note again (`note_view`)
+        VoiceAudio.shared.release(ownedBy: bridge)
         errorView.isHidden = true
         isLoaded = false
         let target = url(for: path)
@@ -229,5 +236,28 @@ final class WebPanelController: UIViewController, WKNavigationDelegate, WKUIDele
         a.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in completionHandler(false) })
         a.addAction(UIAlertAction(title: "OK", style: .default) { _ in completionHandler(true) })
         present(a, animated: true)
+    }
+
+    // MARK: WKUIDelegate: getUserMedia (S9 voice)
+
+    /// Microphone capture for pages of our server is granted (iOS still shows its own one-time permission
+    /// prompt); everything else, and the camera, is denied. The handler must always be called, or getUserMedia
+    /// hangs.
+    func webView(_ webView: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin, initiatedByFrame frame: WKFrameInfo,
+                 type: WKMediaCaptureType, decisionHandler: @escaping (WKPermissionDecision) -> Void) {
+        let allowed = type == .microphone && Self.isServerOrigin(scheme: origin.protocol, host: origin.host, port: origin.port, base: api.base)
+        decisionHandler(allowed ? .grant : .deny)
+    }
+
+    /// Whether a security origin (`port` 0 = the scheme's default) is the server the panels load from.
+    nonisolated static func isServerOrigin(scheme: String, host: String, port: Int, base: URL) -> Bool {
+        guard let baseHost = base.host, let baseScheme = base.scheme else { return false }
+        func normalized(_ scheme: String, _ port: Int?) -> Int {
+            if let port, port != 0 { return port }
+            return scheme.lowercased() == "https" ? 443 : 80
+        }
+        return scheme.lowercased() == baseScheme.lowercased()
+            && host.lowercased() == baseHost.lowercased()
+            && normalized(scheme, port) == normalized(baseScheme, base.port)
     }
 }
