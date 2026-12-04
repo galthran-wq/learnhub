@@ -1,0 +1,89 @@
+<!doctype html>
+<!-- Test double of the web app's iPad panels (11-mvp-contracts §iPad bridge), served by the CI test server in
+     place of the real web build. It forwards client tools from the WebSocket to the native reader and logs what
+     the shell sends, so the iPad UI tests can check the native side of the contract. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>stub</title>
+<style>
+  body { font: 15px -apple-system, sans-serif; margin: 12px; color: #222; }
+  button { font: inherit; margin: 3px 0; padding: 6px 10px; display: block; }
+  #log li { font-size: 13px; }
+  input { font: inherit; width: 90%; }
+</style>
+</head>
+<body>
+<p id="route"></p>
+<p id="ws">ws: connecting</p>
+<button id="walk">Start walkthrough</button>
+<button id="openbook">Open book page 7</button>
+<a href="lh://note/stub-note.md" id="notelink">Open stub note</a>
+<button id="nav">Bridge navigate page 5</button>
+<input id="chatInput" placeholder="message">
+<ul id="log"></ul>
+<script>
+(function () {
+  const host = window.lhHost || {};
+  const project = host.project || (location.pathname.split("/")[2] || "");
+  const route = location.pathname + location.search;
+  document.getElementById("route").textContent = "route " + location.pathname;
+  document.title = "stub " + location.pathname;
+  const log = (s) => { const li = document.createElement("li"); li.textContent = s; document.getElementById("log").prepend(li); };
+  log("host " + JSON.stringify(host));
+  let seq = 0;
+  async function native(type, payload) {
+    const env = { id: "w" + (++seq), type, payload: payload || {} };
+    const h = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.lh;
+    if (!h) return { id: env.id, ok: false, error: { code: "no_native", message: "not in the iPad shell" } };
+    return await h.postMessage(env);
+  }
+  let walk = null;
+  window.lhBridge = {
+    receive(env) {
+      const p = env.payload;
+      if (env.type === "ask_tutor") log("ask_tutor: " + (p.quotes || []).map(q => q.quote).join(" | "));
+      else if (env.type === "insert_quote") log("insert_quote: " + p.quote);
+      else if (env.type === "walkthrough_step") {
+        log("walkthrough_step: " + p.action);
+        if (walk) {
+          if (p.action === "exit") { walk = null; native("walkthrough", { active: false }); }
+          else { walk.step = Math.max(1, Math.min(walk.total, walk.step + (p.action === "next" ? 1 : -1))); native("walkthrough", walk); }
+        }
+      }
+      else if (env.type === "focus_input") { document.getElementById("chatInput").focus(); log("focus_input"); }
+      else if (env.type === "blur_input") { document.getElementById("chatInput").blur(); log("blur_input"); }
+      else if (env.type === "selection_changed") { if (p) log("selection: " + p.quote); }
+      else if (env.type === "view_changed") { document.getElementById("route").textContent = "route " + location.pathname + " view p" + p.page; }
+      return { ok: true };
+    },
+  };
+  document.getElementById("walk").onclick = () => { walk = { active: true, step: 1, total: 3, title: "Recall" }; native("walkthrough", walk); };
+  document.getElementById("openbook").onclick = async () => { const r = await native("open", { url: "lh://source/book?page=7&q=" + encodeURIComponent("Spaced repetition beats massed practice") }); log("open: " + JSON.stringify(r.ok)); };
+  document.getElementById("nav").onclick = async () => { const r = await native("navigate", { source: "book", page: 5 }); log("navigate: " + JSON.stringify(r)); };
+  const input = document.getElementById("chatInput");
+  input.addEventListener("focus", () => native("focus_changed", { focused: true }));
+  input.addEventListener("blur", () => native("focus_changed", { focused: false }));
+
+  const tools = ["get_view_state", "navigate", "highlight", "annotate", "clear_annotations"];
+  function connect() {
+    if (!project) return;
+    const ws = new WebSocket((location.protocol === "https:" ? "wss" : "ws") + "://" + location.host + "/api/p/" + project + "/ws");
+    ws.onopen = () => ws.send(JSON.stringify({ id: "hello", type: "hello", payload: { device: host.device || "stub", kind: "ipad-panel" } }));
+    ws.onmessage = async (ev) => {
+      const m = JSON.parse(ev.data);
+      if (m.id === "hello" && m.ok) { document.getElementById("ws").textContent = "ws: connected " + m.result.connection; return; }
+      if (m.id && m.type && tools.includes(m.type)) {
+        const r = await native(m.type, m.payload);
+        log("tool " + m.type + ": " + (r.ok ? "ok" : r.error.code));
+        ws.send(JSON.stringify(r.ok ? { id: m.id, ok: true, result: r.result } : { id: m.id, ok: false, error: r.error }));
+      }
+    };
+    ws.onclose = (e) => { document.getElementById("ws").textContent = "ws: closed " + e.code; setTimeout(connect, 2000); };
+  }
+  connect();
+})();
+</script>
+</body>
+</html>

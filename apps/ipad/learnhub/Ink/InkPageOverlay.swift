@@ -127,16 +127,3 @@ final class InkPageOverlay: UIView {
     }
 }
 
-/// Display size of a page in points: effective CropBox, rotation applied (spikes/s2-pdf-parity).
-func displaySize(of page: PDFPage) -> CGSize {
-    let crop = page.bounds(for: .cropBox)
-    return page.rotation % 180 == 0 ? crop.size : CGSize(width: crop.height, height: crop.width)
-}
-
-/// Display space (top-left origin) -> PDF page space, for PDFView APIs.
-func pdfPoint(fromDisplay p: CGPoint, on page: PDFPage) -> CGPoint {
-    let crop = page.bounds(for: .cropBox)
-    let h = page.rotation % 180 == 0 ? crop.height : crop.width
-    let t = page.transform(for: .cropBox).inverted()
-    return CGPoint(x: p.x, y: h - p.y).applying(t)
-}

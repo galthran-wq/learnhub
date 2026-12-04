@@ -2,19 +2,15 @@ name: ipad
 
 on:
   push:
-    branches: [main, "spike/**"]
+    branches: [main, "spike/**", "mvp/**"]
     paths:
       - "apps/ipad/**"
       - "!apps/ipad/**/*.md"
-      - "spikes/s6-canvas/**"
-      - "!spikes/s6-canvas/**/*.md"
       - ".github/workflows/ipad.yml"
   pull_request:
     paths:
       - "apps/ipad/**"
       - "!apps/ipad/**/*.md"
-      - "spikes/s6-canvas/**"
-      - "!spikes/s6-canvas/**/*.md"
       - ".github/workflows/ipad.yml"
   workflow_dispatch:
 
@@ -28,7 +24,6 @@ permissions:
 env:
   HOMEBREW_NO_AUTO_UPDATE: "1"
   HOMEBREW_NO_INSTALL_CLEANUP: "1"
-  PROJECT_DIR: apps/ipad
 
 defaults:
   run:
@@ -37,24 +32,30 @@ defaults:
 
 jobs:
   test:
-    name: UI tests (iPad simulator)
+    name: Unit + UI tests (iPad simulator, local test server)
     runs-on: macos-15   # standard runner only: free on public repos. Never use -large/-xlarge.
-    timeout-minutes: 60
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
 
       - name: Select newest stable Xcode
         run: ./scripts/select_xcode.sh
 
-      - name: Test PDFs (generated 320-page book; Think Python 2e, CC BY-NC 3.0, downloaded)
-        run: |
-          python3 -I scripts/make_long_book_pdf.py learnhub/Resources/longbook.pdf 320
-          curl -fsSL --retry 3 -o learnhub/Resources/thinkpython2.pdf https://greenteapress.com/thinkpython2/thinkpython2.pdf \
-            || { echo "::warning::thinkpython2 download failed"; rm -f learnhub/Resources/thinkpython2.pdf; }
-          ls -la learnhub/Resources
+      - uses: astral-sh/setup-uv@v5
 
-      - name: Canvas renderer vendor files (KaTeX, MIT; downloaded, not committed)
-        run: ../../spikes/s6-canvas/fetch_vendor.sh
+      - name: Start the test server (apps/server on localhost:8000, web panel test double) and seed it
+        run: |
+          mkdir -p /tmp/lh
+          python3 -I scripts/make_test_pdf.py /tmp/lh/sample.pdf 6
+          (cd ../server && uv sync --frozen 2>/dev/null || uv sync)
+          cd ../server
+          LEARNHUB_DATA_DIR=/tmp/lh/server LEARNHUB_REPOS_DIR=/tmp/lh/repos LEARNHUB_BLOB_BACKEND=fs LEARNHUB_BLOB_DIR=/tmp/lh/blobs \
+          LEARNHUB_COOKIE_SECURE=false LEARNHUB_BOOTSTRAP_PASSWORD=ci-password LEARNHUB_COMMIT_QUIET_SECONDS=1 \
+          LEARNHUB_LOGIN_MAX_FAILURES_PER_IP=1000 LEARNHUB_LOGIN_MAX_FAILURES_TOTAL=1000 \
+          LEARNHUB_WEB_DIST="$GITHUB_WORKSPACE/apps/ipad/testserver/webstub" \
+            nohup uv run uvicorn learnhub.main:create_app --factory --host 127.0.0.1 --port 8000 > /tmp/lh/server.log 2>&1 &
+          cd ../ipad
+          python3 -I testserver/seed.py http://localhost:8000 ci-password Fixtures/book.pdf /tmp/lh/sample.pdf
 
       - name: Generate Xcode project (XcodeGen)
         run: |
@@ -64,12 +65,11 @@ jobs:
       - name: Pick iPad simulator
         id: sim
         run: |
-          xcrun simctl list runtimes
           udid=$(xcrun simctl list devices available -j | python3 -I scripts/pick_simulator.py)
           echo "udid=$udid" >> "$GITHUB_OUTPUT"
+
       - name: Boot simulator
         run: |
-          # Separate step so boot time shows up on its own in the timings.
           xcrun simctl boot "${{ steps.sim.outputs.udid }}" || true
           xcrun simctl bootstatus "${{ steps.sim.outputs.udid }}" -b
 
@@ -83,26 +83,7 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             | xcbeautify --renderer github-actions
 
-      - name: Write-while-zoomed test under screen recording
-        continue-on-error: true
-        run: |
-          set -o pipefail
-          mkdir -p build/video
-          xcrun simctl io "${{ steps.sim.outputs.udid }}" recordVideo --codec h264 --force build/video/write-while-zoomed.mp4 &
-          rec=$!
-          sleep 2
-          xcodebuild test-without-building \
-            -project learnhub.xcodeproj -scheme learnhub \
-            -destination "id=${{ steps.sim.outputs.udid }}" \
-            -derivedDataPath build/DerivedData \
-            -resultBundlePath build/VideoTest.xcresult \
-            -only-testing:learnhubUITests/InkTests/test0_WriteWhileZoomedVideo \
-            | xcbeautify --renderer github-actions || status=$?
-          kill -INT $rec; wait $rec || true
-          ls -la build/video
-          exit ${status:-0}
-
-      - name: Run UI tests
+      - name: Run tests
         run: |
           set -o pipefail
           xcodebuild test-without-building \
@@ -110,26 +91,20 @@ jobs:
             -destination "id=${{ steps.sim.outputs.udid }}" \
             -derivedDataPath build/DerivedData \
             -resultBundlePath build/TestResults.xcresult \
-            -skip-testing:learnhubUITests/InkTests/test0_WriteWhileZoomedVideo \
             | xcbeautify --renderer github-actions
 
-      - name: Export screenshots from xcresult
+      - name: Export screenshots and the test server's files
         if: always()
         run: |
-          ./scripts/export_attachments.sh build/TestResults.xcresult build/screenshots
-          ./scripts/export_attachments.sh build/VideoTest.xcresult build/screenshots/video-test || true
-          cp build/video/*.mp4 build/screenshots/video-test/ 2>/dev/null || true
-
-      - name: Export metrics and app ink folder
-        if: always()
-        run: |
+          ./scripts/export_attachments.sh build/TestResults.xcresult build/screenshots || true
           mkdir -p build/screenshots
-          xcrun xcresulttool get test-results metrics --path build/TestResults.xcresult > build/screenshots/metrics.json || true
           xcrun xcresulttool get test-results tests --path build/TestResults.xcresult > build/screenshots/tests.json || true
-          data=$(xcrun simctl get_app_container "${{ steps.sim.outputs.udid }}" dev.learnhub.app data 2>/dev/null || true)
-          if [[ -n "$data" && -d "$data/Documents/ink" ]]; then cp -R "$data/Documents/ink" build/screenshots/app-ink; fi
-          if [[ -n "$data" && -d "$data/Documents/artifacts" ]]; then cp -R "$data/Documents/artifacts" build/screenshots/app-artifacts; fi
-          ls -R build/screenshots | head -100
+          cp /tmp/lh/server.log build/screenshots/ || true
+          if [ -d /tmp/lh/repos/ci ]; then
+            (cd /tmp/lh/repos/ci && git log --stat --format='%h %s' | head -200) > build/screenshots/ci-repo-log.txt || true
+            tar -C /tmp/lh/repos -czf build/screenshots/ci-repo.tgz ci || true
+          fi
+          ls -la build/screenshots | head -80
 
       - name: Upload screenshots
         if: always()
@@ -140,7 +115,7 @@ jobs:
           if-no-files-found: warn
 
       - name: Upload xcresult
-        if: always()
+        if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: ipad-xcresult
@@ -156,16 +131,6 @@ jobs:
 
       - name: Select newest stable Xcode
         run: ./scripts/select_xcode.sh
-
-      - name: Test PDFs (generated 320-page book; Think Python 2e, CC BY-NC 3.0, downloaded)
-        run: |
-          python3 -I scripts/make_long_book_pdf.py learnhub/Resources/longbook.pdf 320
-          curl -fsSL --retry 3 -o learnhub/Resources/thinkpython2.pdf https://greenteapress.com/thinkpython2/thinkpython2.pdf \
-            || { echo "::warning::thinkpython2 download failed"; rm -f learnhub/Resources/thinkpython2.pdf; }
-          ls -la learnhub/Resources
-
-      - name: Canvas renderer vendor files (KaTeX, MIT; downloaded, not committed)
-        run: ../../spikes/s6-canvas/fetch_vendor.sh
 
       - name: Generate Xcode project (XcodeGen)
         run: |
@@ -191,7 +156,6 @@ jobs:
           cp -R "$app" build/ipa/Payload/
           (cd build/ipa && zip -qry ../learnhub-unsigned.ipa Payload)
           ls -la build/learnhub-unsigned.ipa
-          unzip -l build/learnhub-unsigned.ipa | head -20
           /usr/libexec/PlistBuddy -c Print "$app/Info.plist"
 
       - name: Upload ipa
@@ -200,47 +164,3 @@ jobs:
           name: learnhub-unsigned-ipa
           path: apps/ipad/build/learnhub-unsigned.ipa
           if-no-files-found: error
-
-  canvas-pc:
-    name: Canvas page on the PC (headless Chromium vs iPad screenshot)
-    needs: test
-    if: always()
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    defaults:
-      run:
-        working-directory: spikes/s6-canvas
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/download-artifact@v4
-        with:
-          name: ipad-screenshots
-          path: spikes/s6-canvas/artifacts/ipad
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: Install renderer deps (KaTeX, pdf.js, Playwright Chromium)
-        run: |
-          ./fetch_vendor.sh
-          (cd pc && npm ci --no-audit --no-fund && npx playwright install --with-deps chromium)
-          python -m pip install --quiet pillow numpy
-
-      - name: Render the iPad's saved canvas page on the PC and compare
-        run: |
-          node pc/render.mjs --artifact spikes/s6-canvas/artifacts/ipad/app-artifacts/s6-demo --out spikes/s6-canvas/out/pc
-          python -I compare.py artifacts/ipad out/pc out/compare
-
-      - name: Upload comparison
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: canvas-pc
-          path: spikes/s6-canvas/out
-          if-no-files-found: warn

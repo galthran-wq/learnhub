@@ -8,7 +8,7 @@ settings:
   base:
     SWIFT_VERSION: "5.0"
     TARGETED_DEVICE_FAMILY: "2"          # iPad only
-    MARKETING_VERSION: "0.1.0"
+    MARKETING_VERSION: "1.0.0"
     CURRENT_PROJECT_VERSION: "1"
 targets:
   learnhub:
@@ -16,19 +16,6 @@ targets:
     platform: iOS
     sources:
       - path: learnhub
-        excludes:
-          - "web/**"
-      - path: learnhub/web
-        type: folder
-        buildPhase: resources
-      # S6: shared canvas renderer (also used by the PC viewer) and the demo artifact. Run
-      # spikes/s6-canvas/fetch_vendor.sh first (KaTeX is downloaded, not committed).
-      - path: ../../spikes/s6-canvas/canvasweb
-        type: folder
-        buildPhase: resources
-      - path: ../../spikes/s6-canvas/fixture
-        type: folder
-        buildPhase: resources
     info:
       path: learnhub/Info.plist
       properties:
@@ -36,9 +23,10 @@ targets:
         UILaunchScreen: {}
         UIApplicationSupportsIndirectInputEvents: true
         UIRequiresFullScreen: false
-        # S1: lets you open Documents/ink/** (pkdrawing, ink.png, ink.json) in the Files app on the iPad.
-        UIFileSharingEnabled: true
-        LSSupportsOpeningDocumentsInPlace: true
+        ITSAppUsesNonExemptEncryption: false
+        # The CI test server runs on http://localhost; the real server is HTTPS only.
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
         UISupportedInterfaceOrientations~ipad:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationPortraitUpsideDown
@@ -51,6 +39,22 @@ targets:
         GENERATE_INFOPLIST_FILE: NO
         CODE_SIGN_STYLE: Automatic
         ASSETCATALOG_COMPILER_APPICON_NAME: ""
+  learnhubTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: learnhubTests
+      - path: Fixtures
+        type: folder
+        buildPhase: resources
+    dependencies:
+      - target: learnhub
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.learnhub.app.tests
+        GENERATE_INFOPLIST_FILE: YES
+        BUNDLE_LOADER: $(TEST_HOST)
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/learnhub.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/learnhub
   learnhubUITests:
     type: bundle.ui-testing
     platform: iOS
@@ -68,9 +72,11 @@ schemes:
     build:
       targets:
         learnhub: all
+        learnhubTests: [test]
         learnhubUITests: [test]
     test:
       config: Debug
       targets:
+        - learnhubTests
         - learnhubUITests
       gatherCoverageData: false
