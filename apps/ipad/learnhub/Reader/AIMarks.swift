@@ -17,10 +17,17 @@ final class AIMarkAnnotation: PDFAnnotation {
     static let ink = UIColor(red: 0.486, green: 0.361, blue: 0.902, alpha: 1)   // #7c5ce6, the tutor's colour
     let shapes: [Shape]
     let pageBox: CGRect
+    /// Right edge of the page's text column (page space); arrows and notes go in the margin beyond it.
+    let columnRight: CGFloat
 
     init(page: PDFPage, shapes: [Shape]) {
         self.shapes = shapes
         pageBox = page.bounds(for: .cropBox)
+        var col: CGFloat = 0
+        if let n = page.string?.utf16.count, n > 0, let all = page.selection(for: NSRange(location: 0, length: n)) {
+            col = QuoteResolver.lineRects(all, page: page).map(\.maxX).max() ?? 0
+        }
+        columnRight = min(col, pageBox.maxX - 20)
         super.init(bounds: pageBox, forType: .ink, withProperties: nil)
         userName = "lh-ai-mark"
         shouldDisplay = true
@@ -75,7 +82,7 @@ final class AIMarkAnnotation: PDFAnnotation {
         case .arrow(let from, let to, let label):
             let a = union(from), b = union(to)
             let sx = a.maxX + 2, sy = a.midY, ex = b.maxX + 3, ey = b.midY
-            let x0 = max(a.maxX, b.maxX) + 6
+            let x0 = max(a.maxX, b.maxX, columnRight) + 6
             let k = min(56, 14 + abs(ey - sy) * 0.08) / 0.75
             c.move(to: CGPoint(x: sx, y: sy))
             c.addLine(to: CGPoint(x: x0, y: sy))
@@ -91,7 +98,7 @@ final class AIMarkAnnotation: PDFAnnotation {
         case .arrowEnd(let lines, let label):
             let b = union(lines)
             let ex = b.maxX + 3, ey = b.midY
-            let sx = min(pageBox.maxX - 6, b.maxX + 40)
+            let sx = min(pageBox.maxX - 6, max(b.maxX, columnRight) + 30)
             c.move(to: CGPoint(x: sx, y: ey + 14))
             c.addQuadCurve(to: CGPoint(x: ex, y: ey), control: CGPoint(x: sx, y: ey))
             c.strokePath()
@@ -103,7 +110,7 @@ final class AIMarkAnnotation: PDFAnnotation {
         case .marginNote(let lines, let note):
             let b = union(lines)
             let right = pageBox.maxX - 6
-            var x = b.maxX + 12
+            var x = max(b.maxX, columnRight) + 10
             var w = right - x
             if w < 70 { w = min(150, pageBox.width * 0.3); x = right - w }
             let font = UIFont.systemFont(ofSize: 8.5)
