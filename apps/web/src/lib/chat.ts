@@ -1,6 +1,6 @@
 // The client side of the chat contract (11 §Chat over the project WebSocket).
 //   chat_send {chat_id?, text, quotes, source?, device, walkthrough?: "prev"|"next"|"exit"} → {chat_id, turn_id}
-//   events chat_delta {text} · chat_tool {name, args, status, summary?} · chat_done {message} · chat_error {code, message}
+//   events chat_delta {text} · chat_tool {name, args, status, summary?, offset?} · chat_done {message} · chat_error {code, message}
 //   chat_stop {chat_id, turn_id}; chat_done follows every started turn (stopped: true after chat_stop).
 // REST: GET/POST /api/p/{p}/chats, GET /api/p/{p}/chats/{id}, GET /api/tutor.
 import { api, type ChatSummary } from "./api";
@@ -10,7 +10,8 @@ import { native } from "./nativeBridge";
 import { createStore } from "./store";
 
 export interface ChatQuote { source: string; page: number; quote: string; prefix?: string; suffix?: string; anchor?: unknown }
-export interface ToolLine { name: string; status: "started" | "done" | "error"; summary?: string; args?: unknown }
+/** A tool call; `offset` is where it happened in the (left-trimmed) assistant text (contract 11). */
+export interface ToolLine { name: string; status: "started" | "done" | "error"; summary?: string; args?: unknown; offset?: number }
 export interface Walkthrough { step: number; total: number; title?: string; active?: boolean }
 export interface ChatMsg {
   id: string; role: "user" | "assistant" | "tool" | "system"; text: string; quotes?: ChatQuote[]; tools?: ToolLine[];
@@ -56,7 +57,7 @@ export function normalizeMessage(m: any): ChatMsg {
   if (typeof m?.text === "string") text = m.text;
   else if (typeof m?.content === "string") text = m.content;
   else if (Array.isArray(m?.content)) text = m.content.map((b: any) => (typeof b === "string" ? b : b?.type === "text" ? b.text : "")).join("");
-  const tools: ToolLine[] | undefined = Array.isArray(m?.tools) ? m.tools.map((t: any) => ({ name: t.name ?? "tool", status: t.status ?? "done", summary: t.summary, args: t.args })) : undefined;
+  const tools: ToolLine[] | undefined = Array.isArray(m?.tools) ? m.tools.map((t: any) => ({ name: t.name ?? "tool", status: t.status ?? "done", summary: t.summary, args: t.args, ...(typeof t.offset === "number" ? { offset: t.offset } : {}) })) : undefined;
   const w = m?.walkthrough && typeof m.walkthrough === "object" ? m.walkthrough : undefined;
   return {
     id: m?.id ?? mid(), role, text, tools,
@@ -76,8 +77,9 @@ export function setChatProject(project: string) {
   l.on("chat_tool", (p) => onTurn(p, (t) => {
     const tools = [...t.tools];
     const i = tools.findIndex((x) => x.name === p.name && x.status === "started");
-    const line: ToolLine = { name: p.name, status: p.status, summary: p.summary, args: p.args };
-    if (i >= 0 && p.status !== "started") tools[i] = line; else tools.push(line);
+    const offset = typeof p.offset === "number" ? p.offset : t.text.replace(/^\s+/, "").length;
+    const line: ToolLine = { name: p.name, status: p.status, summary: p.summary, args: p.args, offset };
+    if (i >= 0 && p.status !== "started") tools[i] = { ...tools[i], ...line, offset: tools[i].offset ?? offset }; else tools.push(line);
     return { ...t, tools };
   }));
   // an error ends the turn at once (a turn that never started gets no chat_done); a later chat_done replaces it

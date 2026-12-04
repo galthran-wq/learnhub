@@ -539,3 +539,47 @@ def test_visible_lines_split_joined_lines():
     # "a" and "b" are on different visual lines although the text joins them
     assert visible_lines(raw, boxes, 0, 100) == ["a", "b", "cd"]
     assert visible_lines(raw, boxes, 25, 45) == ["b"]
+
+
+def test_link_pages():
+    from learnhub.tutor.links import link_pages
+
+    text = "The setup (pp. 25–28) and p.3, see page 4. Already [p. 5](lh://source/b?page=5). `p. 6` stays; p. 999 too."
+    out, offs = link_pages(text, "b", 100, [0, text.index("Already")])
+    assert "(pp. 25–28)" not in out and "[pp. 25–28](lh://source/b?page=25)" in out
+    assert "[p.3](lh://source/b?page=3)" in out and "[page 4](lh://source/b?page=4)" in out
+    assert out.count("lh://source/b?page=5") == 1 and "`p. 6`" in out and "p. 999 too" in out
+    assert offs[0] == 0 and out[offs[1] :].startswith("Already")
+    assert link_pages("app. 3, step 2-3, 4 pages", "b", 10)[0] == "app. 3, step 2-3, 4 pages"
+
+
+def test_tool_offsets_and_page_links_in_stored_message(client, project):
+    """Tool calls remember where in the text they happened; bare page numbers become links to the book in view."""
+    import secrets as _s
+
+    from pydantic_ai.models.function import DeltaToolCall, FunctionModel
+
+    upload_book(client, project)
+    calls = {"n": 0}
+
+    async def stream(messages, info):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            yield "Let me look. "
+            yield {0: DeltaToolCall(name="read_pages", json_args=json.dumps({"source": "book", "start": 2}),
+                                    tool_call_id="call_" + _s.token_hex(3))}  # fmt: skip
+        else:
+            yield "The base case is on p. 2 (pp. 2–3)."
+
+    client.app.state.lh.tutor.model_override = FunctionModel(stream_function=stream)
+    with Device(client, project) as dev:
+        _, events = dev.chat("where is the base case?")
+    started = [e["payload"] for e in events if e["type"] == "chat_tool" and e["payload"]["status"] == "started"]
+    assert started[0]["name"] == "read_pages" and started[0]["offset"] == len("Let me look. ")
+    msg = done(events)
+    assert msg["text"].startswith("Let me look.")
+    assert "[p. 2](lh://source/book?page=2)" in msg["text"] and "[pp. 2–3](lh://source/book?page=2)" in msg["text"]
+    t = msg["tools"][0]
+    assert t["name"] == "read_pages" and t["status"] == "done" and t["summary"] == "p.2"
+    assert msg["text"][: t["offset"]].strip() == "Let me look."
+    assert msg["text"][t["offset"] :].strip().startswith("The base case")

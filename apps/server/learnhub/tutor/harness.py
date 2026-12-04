@@ -36,6 +36,7 @@ from ..hub import Conn, ToolError
 from ..util import now_iso
 from . import chats as chatmod
 from .ledger import CostCapReached, Ledger, run_cost
+from .links import link_pages
 from .pdf import Pdfs
 from .prompts import CONSOLIDATE, SYSTEM
 from .quotes import display_text
@@ -240,6 +241,8 @@ class Tutor:
                 await turn.put(chatmod.chat_path(chat.id), chat.dumps())
                 try:
                     deps = Deps(tutor=self, ws=ws, turn=turn, chat=chat, turn_id=turn_id, device=device)
+                    # tool calls remember where in the (stripped) assistant text they happened
+                    deps.text_offset = lambda: len("".join(text_parts).lstrip())
                     skills = self.skills(ws)
                     deps.skill = slash_command(user["text"], skills) or chat.active_skill()
                     prev_wt = next((m.get("walkthrough") for m in reversed(chat.messages)
@@ -293,6 +296,8 @@ class Tutor:
                     if not assistant["text"] and result is not None and isinstance(result.output, str):
                         assistant["text"] = result.output
                     assistant["at"] = now_iso()
+                    with contextlib.suppress(Exception):
+                        self._link_pages(ws, assistant, deps, user, chat)
                     if deps is not None:
                         if deps.tools:
                             assistant["tools"] = deps.tools
@@ -331,6 +336,22 @@ class Tutor:
             await self.emit(project, "chat_error", {**base, "code": error[0], "message": error[1]})
         await self.emit(project, "chat_done", {**base, "message": public})
         self._schedule_consolidation(ws, chat.id)
+
+    def _link_pages(self, ws, assistant: dict, deps: Deps | None, user: dict, chat: chatmod.Chat) -> None:
+        """Bare "p. 12" / "pp. 25–28" left in the answer become lh:// links to the book in view (or the chat's)."""
+        from .tools import _source_meta
+
+        vs = deps.view_state if deps is not None else None
+        source = (vs or {}).get("source") or user.get("source") or chat.source
+        if not source or not assistant.get("text"):
+            return
+        pages = int(_source_meta(ws, source).get("pages") or 0)
+        calls = deps.tools if deps is not None else []
+        with_offset = [c for c in calls if isinstance(c.get("offset"), int)]
+        text, offs = link_pages(assistant["text"], source, pages, [c["offset"] for c in with_offset])
+        assistant["text"] = text
+        for c, o in zip(with_offset, offs, strict=True):
+            c["offset"] = o
 
     async def _view_state(self, project: str, device: str) -> dict | None:
         try:

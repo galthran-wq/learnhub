@@ -61,19 +61,56 @@ test("chat: send with quotes, streamed reply with page chips, walkthrough pill, 
   expect(t.sent[0].payload.device).toMatch(/^web-/);
   await expect(page.locator('[data-role="user"]')).toContainText("What does this mean?");
 
-  // streamed answer: deltas, a tool line, then the final message (Markdown with an lh:// page link)
+  // streamed answer: tool calls grouped where they happened, deltas, then the final message (Markdown, lh:// chip)
   const q2 = "The bottom of the stack, where n=0, is called the base case.";
-  t.emit("chat_tool", { chat_id: "c1", turn_id: "t1", name: "navigate", args: {}, status: "started" });
-  t.emit("chat_delta", { chat_id: "c1", turn_id: "t1", text: "A function may call **itself**. " });
-  await expect(page.locator("[data-streaming]")).toContainText("A function may call itself.");
-  t.emit("chat_tool", { chat_id: "c1", turn_id: "t1", name: "navigate", args: {}, status: "done", summary: "Showed page 2" });
-  const text = `A function may call **itself**. It stops at the base case, see [p. 2](lh://source/${source}?page=2&q=${encodeURIComponent(q2)}) and $T(n)=n$.`;
-  t.emit("chat_done", { chat_id: "c1", turn_id: "t1", message: { id: "m1", role: "assistant", turn_id: "t1", text, walkthrough: { active: true, step: 1, total: 3, title: "A function can call itself" }, suggestions: ["Why reverse order?", "Quiz me"] } });
+  const base = { chat_id: "c1", turn_id: "t1" };
+  const part1 = "A function may call **itself**.";
+  const tRead = { name: "read_pages", args: { source, start: 1, end: 2 }, offset: 0 };
+  const tSearch = { name: "search", args: { query: "base case" }, offset: 0 };
+  const tNav = { name: "navigate", args: { source, page: 2 }, offset: part1.length + 1 };
+  const tHl = { name: "highlight", args: { source, quote: "a sentence that is not there", page: 2 }, offset: part1.length + 1 };
+  t.emit("chat_tool", { ...base, ...tRead, status: "started" });
+  const live = page.locator("[data-streaming]");
+  await expect(live.locator("[data-tool-summary]")).toHaveText("Read pages 1–2");
+  await expect(live.locator("[data-tool-group] .animate-spin")).toHaveCount(1); // the live call spins
+  t.emit("chat_tool", { ...base, ...tRead, status: "done", summary: "p.1–2" });
+  t.emit("chat_tool", { ...base, ...tSearch, status: "started" });
+  t.emit("chat_tool", { ...base, ...tSearch, status: "done", summary: "4 matches" });
+  await expect(live.locator("[data-tool-summary]")).toHaveText("Read pages 1–2, searched");
+  t.emit("chat_delta", { ...base, text: part1 + " " });
+  await expect(live).toContainText("A function may call itself.");
+  t.emit("chat_tool", { ...base, ...tNav, status: "started" });
+  t.emit("chat_tool", { ...base, ...tNav, status: "done", summary: `${source} p.2` });
+  t.emit("chat_tool", { ...base, ...tHl, status: "started" });
+  t.emit("chat_tool", { ...base, ...tHl, status: "error", summary: "quote not found on p.2" });
+  await expect(live.locator("[data-tool-group]")).toHaveCount(2);
+  const text = `${part1} It stops at the base case, see [p. 2](lh://source/${source}?page=2&q=${encodeURIComponent(q2)}) and $T(n)=n$.`;
+  const tools = [{ ...tRead, status: "done", summary: "p.1–2" }, { ...tSearch, status: "done", summary: "4 matches" }, { ...tNav, status: "done", summary: `${source} p.2` }, { ...tHl, status: "error", summary: "quote not found on p.2" }];
+  t.emit("chat_done", { ...base, message: { id: "m1", role: "assistant", turn_id: "t1", text, tools, walkthrough: { active: true, step: 1, total: 3, title: "A function can call itself" }, suggestions: ["Why reverse order?", "Quiz me"] } });
   const msg = page.locator('[data-role="assistant"]').last();
   await expect(msg.locator("a.lh-chip")).toHaveText("p. 2");
   await expect(msg.locator(".katex")).toBeVisible();
-  await expect(page.locator('[data-tool="navigate"]')).toContainText("Showed page 2");
   await expect(page.locator("[data-suggestions] [data-say]")).toHaveCount(2);
+  // interleaved: tools, text, tools, text, in that order
+  const groups = msg.locator("[data-tool-group]");
+  await expect(groups).toHaveCount(2);
+  const order = await msg.evaluate((el) => [...el.querySelectorAll("[data-tool-group], p")].map((n) => (n.hasAttribute("data-tool-group") ? "tools" : n.textContent!.slice(0, 12))));
+  expect(order).toEqual(["tools", "A function m", "tools", "It stops at "]);
+  // collapsed by default; a click expands one specific line per call; errors in red with the reason
+  await expect(groups.nth(0).locator("[data-tool-summary]")).toHaveText("Read pages 1–2, searched");
+  await expect(groups.nth(1).locator("[data-tool-summary]")).toHaveText("Moved the book, highlighted (1 failed)");
+  await expect(msg.locator("[data-tool]")).toHaveCount(0);
+  await groups.nth(0).locator("[data-tool-summary]").click();
+  await expect(groups.nth(0).locator('[data-tool="read_pages"]')).toHaveText("Read pages 1–2 of Recursion for testers");
+  await expect(groups.nth(0).locator('[data-tool="search"]')).toHaveText("Searched for “base case” (4 hits)");
+  await groups.nth(1).locator("[data-tool-summary]").click();
+  await expect(groups.nth(1).locator('[data-tool="navigate"]')).toHaveText("Turned to p. 2 of Recursion for testers");
+  const failedCall = groups.nth(1).locator('[data-tool="highlight"]');
+  await expect(failedCall).toHaveAttribute("data-status", "error");
+  await expect(failedCall).toContainText("Highlighted “a sentence that is not there” on p. 2: quote not found on p.2");
+  await expect(failedCall).toHaveClass(/text-red-600/);
+  await groups.nth(0).locator("[data-tool-summary]").click();
+  await expect(groups.nth(0).locator("[data-tool]")).toHaveCount(0);
 
   // the page chip opens the passage and highlights it
   await msg.locator("a.lh-chip").click();
@@ -148,6 +185,30 @@ test("chat: send with quotes, streamed reply with page chips, walkthrough pill, 
   await page.click('[data-say="Quiz me"]');
   await expect.poll(() => t.sent.length).toBe(5);
   expect(t.sent[4].payload.text).toBe("Quiz me");
+});
+
+test("long reference chips wrap inside the panel and clamp their text", async ({ page }) => {
+  const t = await fakeTutor(page);
+  await page.goto(`/p/${project}/read/${source}`);
+  await expect(page.locator("#tutor")).toBeVisible();
+  await page.fill("#tutor-input", "Where?");
+  await page.keyboard.press("Enter");
+  await expect.poll(() => t.sent.length).toBe(1);
+  const long = "The setup — Thinking About Data Systems, Reliability, Scalability and Maintainability of applications in practice";
+  const text = `See [${long}](lh://source/${source}?page=2&q=${encodeURIComponent("The bottom of the stack")}) and [${"x".repeat(50)}](lh://source/${source}?page=3).`;
+  t.emit("chat_done", { chat_id: "c1", turn_id: "t1", message: { id: "m1", role: "assistant", turn_id: "t1", text } });
+  const chips = page.locator('[data-role="assistant"] a.lh-chip');
+  await expect(chips).toHaveCount(2);
+  await expect(chips.first()).toHaveText(/…$/);
+  await expect(chips.first()).toHaveAttribute("title", new RegExp(`^${long}`));
+  const panel = (await page.locator("#chat").boundingBox())!;
+  for (const c of await chips.all()) {
+    for (const r of await c.evaluate((el) => [...el.getClientRects()].map((x) => ({ left: x.left, right: x.right })))) {
+      expect(r.left).toBeGreaterThanOrEqual(panel.x - 1);
+      expect(r.right).toBeLessThanOrEqual(panel.x + panel.width + 1);
+    }
+  }
+  expect(await page.locator("#chat").evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
 });
 
 test("get_view_state: visible regions and the clicked highlight (active_annotation)", async ({ page }) => {

@@ -62,6 +62,7 @@ class Deps:
     skill: str | None = None
     walkthrough: dict | None = None
     suggestions: list[str] | None = None
+    text_offset: Any = None  # () -> int: length of the assistant text so far (where a tool call sits in it)
 
     @property
     def project(self) -> str:
@@ -97,6 +98,8 @@ def tool(fn):
         d = ctx.deps
         args_shown = _short(json.loads(json.dumps(kwargs, default=str)))
         rec = {"name": fn.__name__, "args": args_shown, "status": "started"}
+        if d.text_offset is not None:
+            rec["offset"] = d.text_offset()
         d.tools.append(rec)
         await d.emit("chat_tool", rec)
         try:

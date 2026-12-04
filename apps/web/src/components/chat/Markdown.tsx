@@ -10,6 +10,8 @@ import { mapTitleFromPath } from "@/lib/maps";
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 const tex = (s: string, display: boolean) => { try { return katex.renderToString(s, { displayMode: display, throwOnError: false }); } catch { return esc(s); } };
 
+const CHIP_MAX = 60;
+
 const md = new Marked({
   gfm: true,
   breaks: false,
@@ -33,8 +35,12 @@ const md = new Marked({
       const inner = this.parser.parseInline(t.tokens);
       const target = parseLh(t.href);
       if (target) {
-        const label = target.kind === "source" ? (/^p\.?\s*\d+$/i.test(t.text.trim()) || !t.text.trim() ? `p. ${target.page}` : inner) : inner || (target.kind === "map" ? mapTitleFromPath(target.path) : "note");
-        return `<a class="lh-chip" data-lh="${esc(t.href)}" href="${esc(t.href)}" title="${esc(target.kind === "source" ? target.quote ?? "" : "")}">${label}</a>`;
+        const plain = t.text.trim();
+        // long link texts are clamped (the full text is in the tooltip); chips wrap like words
+        const long = plain.length > CHIP_MAX ? esc(plain.slice(0, CHIP_MAX - 1).trimEnd() + "…") : null;
+        const label = target.kind === "source" ? (/^p\.?\s*\d+$/i.test(plain) || !plain ? `p. ${target.page}` : long ?? inner) : long ?? (inner || (target.kind === "map" ? mapTitleFromPath(target.path) : "note"));
+        const title = [long ? plain : "", target.kind === "source" ? target.quote ?? "" : ""].filter(Boolean).join(" — ");
+        return `<a class="lh-chip" data-lh="${esc(t.href)}" href="${esc(t.href)}" title="${esc(title)}">${label}</a>`;
       }
       if (/^https?:\/\//i.test(t.href)) return `<a href="${esc(t.href)}" target="_blank" rel="noopener noreferrer">${inner}</a>`;
       return inner;

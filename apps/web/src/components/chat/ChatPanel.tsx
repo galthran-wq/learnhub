@@ -2,7 +2,7 @@
 // tutor, quote cards with page chips, a quote tray, New chat and the chat list. PC: the side panel; iPad: a panel route.
 import { useEffect, useRef, useState } from "react";
 import { ArrowUp, ChevronLeft, ChevronRight, History, Square, SquarePen, X } from "lucide-react";
-import { chat, errorText, loadChats, newChat, openChat, removeQuote, send, setChatOpen, stop, walkStep, type ChatMsg, type ChatQuote } from "@/lib/chat";
+import { chat, errorText, loadChats, newChat, openChat, removeQuote, send, setChatOpen, stop, walkStep, type ChatMsg, type ChatQuote, type ToolLine } from "@/lib/chat";
 import { isIpad } from "@/lib/host";
 import { openTarget, openUrl } from "@/lib/open";
 import { useProject } from "@/lib/project";
@@ -10,6 +10,7 @@ import { useStore } from "@/lib/store";
 import { cn, shortDate, trunc } from "@/lib/utils";
 import { Button, Tip } from "../ui";
 import { Markdown } from "./Markdown";
+import { interleave, ToolGroup } from "./ToolCalls";
 
 // the side panel's width: dragged by its left edge, remembered, double-click resets
 const CHAT_W = 380, CHAT_W_MIN = 320, CHAT_W_KEY = "lh.chatWidth";
@@ -104,11 +105,11 @@ export function ChatPanel({ project, variant = "side" }: { project: string; vari
             </div>
           )}
           <div className="space-y-5">
-            {msgs.map((m) => <Item key={m.id} m={m} onLink={onLink} onQuote={openQuote} current={m === lastAssistant && s.walk?.chatId === id} last={m === msgs[msgs.length - 1]} busy={!!turn} />)}
+            {msgs.map((m) => <Item key={m.id} m={m} title={srcTitle} onLink={onLink} onQuote={openQuote} current={m === lastAssistant && s.walk?.chatId === id} last={m === msgs[msgs.length - 1]} busy={!!turn} />)}
             {turn && (
               <div data-role="assistant" data-streaming className="chat-prose">
-                {turn.tools.map((t, i) => <ToolRow key={i} t={t} />)}
-                {turn.text ? <Markdown text={turn.text} onLink={onLink} /> : <div className="text-[13px] text-stone-400">Thinking…</div>}
+                <Flow text={turn.text} tools={turn.tools} onLink={onLink} title={srcTitle} />
+                {!turn.text.trim() && !turn.tools.some((t) => t.status === "started") && <div className="text-[13px] text-stone-400">Thinking…</div>}
               </div>
             )}
           </div>
@@ -137,17 +138,14 @@ export function ChatPanel({ project, variant = "side" }: { project: string; vari
   );
 }
 
-function ToolRow({ t }: { t: { name: string; status: string; summary?: string } }) {
-  return (
-    <div data-role="action" data-tool={t.name} data-status={t.status} className={cn("mb-1.5 flex items-baseline gap-2 text-[12.5px] text-stone-500", t.status === "error" && "text-red-600")}>
-      <span className={cn("inline-block size-1.5 shrink-0 translate-y-[-1px] rounded-full", t.status === "started" ? "animate-pulse bg-stone-400" : t.status === "error" ? "bg-red-500" : "bg-stone-300")} />
-      <span>{t.summary || humanTool(t.name)}{t.status === "started" ? "…" : ""}</span>
-    </div>
-  );
+/** The assistant's text with its tool-call groups where they happened. */
+function Flow({ text, tools, onLink, title }: { text: string; tools?: ToolLine[]; onLink: (h: string) => void; title: (source: string) => string | undefined }) {
+  return <>{interleave(text, tools).map((seg, i) => seg.kind === "text"
+    ? <Markdown key={i} text={seg.text} onLink={onLink} />
+    : <ToolGroup key={i} calls={seg.calls} title={title} />)}</>;
 }
-const humanTool = (n: string) => ({ navigate: "Moved the book", highlight: "Highlighted a passage", annotate: "Marked up the page", clear_annotations: "Cleared the markup", get_view_state: "Looked at your page" } as Record<string, string>)[n] ?? n.replace(/_/g, " ");
 
-function Item({ m, onLink, onQuote, current, last, busy }: { m: ChatMsg; onLink: (h: string) => void; onQuote: (q: ChatQuote) => void; current: boolean; last: boolean; busy: boolean }) {
+function Item({ m, title, onLink, onQuote, current, last, busy }: { m: ChatMsg; title: (source: string) => string | undefined; onLink: (h: string) => void; onQuote: (q: ChatQuote) => void; current: boolean; last: boolean; busy: boolean }) {
   if (m.role === "system") return <div data-role="system" className={cn("text-[12.5px]", m.error ? "text-red-600" : "text-stone-500")}>{m.text}</div>;
   if (m.role === "tool") return <div data-role="action" className="text-[12.5px] text-stone-500">{m.text}</div>;
   if (m.role === "user") return (
@@ -159,7 +157,6 @@ function Item({ m, onLink, onQuote, current, last, busy }: { m: ChatMsg; onLink:
   const w = m.walkthrough;
   return (
     <div data-role="assistant" className="chat-prose">
-      {m.tools?.map((t, i) => <ToolRow key={i} t={t} />)}
       {w && (
         <div className="mb-1 flex items-center gap-2 text-[11.5px] text-stone-400" data-step={w.step}>
           <span className="font-medium uppercase tracking-wide">Step {w.step} of {w.total}</span>
@@ -167,7 +164,7 @@ function Item({ m, onLink, onQuote, current, last, busy }: { m: ChatMsg; onLink:
         </div>
       )}
       {w?.title && <div className="font-semibold text-stone-900">{w.title}</div>}
-      {m.text && <Markdown text={m.text} onLink={onLink} />}
+      {(m.text || m.tools?.length) ? <Flow text={m.text} tools={m.tools} onLink={onLink} title={title} /> : null}
       {m.stopped && <div className="mt-1 text-[12px] text-stone-400">Stopped.</div>}
       {m.error && <div className="mt-1 text-[12.5px] text-red-600" data-chat-error={m.error.code}>{errorText(m.error)}</div>}
       {m.quotes?.length ? <div className="mt-2 space-y-1.5">{m.quotes.map((q, i) => <QuoteCard key={i} q={q} onOpen={onQuote} />)}</div> : null}

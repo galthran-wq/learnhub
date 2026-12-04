@@ -24,7 +24,7 @@ Client → server request `chat_send`:
 ```
 Server → client events (`id: ""`), all with `{chat_id, turn_id}`:
 - `chat_delta {text}`: streamed assistant text
-- `chat_tool {name, args, status: started|done|error, summary?}`
+- `chat_tool {name, args, status: started|done|error, summary?, offset?}`: `offset` (added 2026-12-04) is where the call happened in the assistant text: the length of the text so far, counted after leading whitespace is trimmed
 - `chat_done {message}`: final assistant message (same shape as stored)
 - `chat_error {code, message}`
 Client → server `chat_stop {chat_id, turn_id}`.
@@ -35,7 +35,10 @@ Assistant message text is Markdown. Book references are links `lh://source/<id>?
 
 Message shapes (added 2026-12-04 by the server build; everything beyond the original fields is optional):
 - user: `{id, role: "user", turn_id, text, quotes?, source?, device, view_state?, walkthrough?, at}`
-- assistant: `{id, role: "assistant", turn_id, text, tools?: [{name, args, status, summary?}], skill?, walkthrough?: {active, step, total, title?}, suggestions?: [string], stopped?, error?: {code, message}, cost?, at}`
+- assistant: `{id, role: "assistant", turn_id, text, tools?: [{name, args, status, summary?, offset?}], skill?, walkthrough?: {active, step, total, title?}, suggestions?: [string], stopped?, error?: {code, message}, cost?, at}`
+- **Tool calls in the text:** `tools[].offset` is a character offset into `text` (as stored, after leading whitespace is trimmed). Clients split `text` at the offsets and show each run of consecutive calls as one collapsible line between the text segments (collapsed by default, a summary such as "Read pages 65–67, searched 2×"; expanded, one line per call built from `args` and `summary`; errors in red with `summary` as the reason). Calls without `offset` (older messages) go before the text.
+- **Page references:** every page or section the tutor mentions is an `lh://source` link (system prompt). Bare "p. 12", "pp. 25–28" or "page 12" left in an answer are linked by the server to the book in view (else the chat's book) before the message is stored; a range links to its first page.
+- **Chips:** `lh://` link chips are inline and wrap like words; link texts over 60 characters are clamped with "…" and the full text is in the tooltip.
 - **Walkthrough step controls:** when the latest assistant message has `walkthrough.active`, show "Step n of total" with Back / Next / ×. They send `chat_send` with `walkthrough: "prev" | "next" | "exit"` and a visible `text` ("Back", "Next", "Stop"). The iPad bridge's `walkthrough {active, step, total, title?}` is this object; `walkthrough_step {action}` maps to the same three values.
 - `suggestions`: quick replies; tapping one sends it as `text`.
 - `chat_error` codes: `not_configured` (message `Tutor not configured: add OPENROUTER_API_KEY`), `cost_cap`, `model_error`, `internal`. `chat_done` follows every turn that started, also after `chat_stop` (`stopped: true`) or an error. A `chat_send` while that chat is still answering gets the reply error `busy`.
