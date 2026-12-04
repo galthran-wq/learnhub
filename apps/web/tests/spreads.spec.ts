@@ -85,6 +85,10 @@ test("Auto: two-up in a wide pane, single in a narrow one and in split panes; bo
   expect(p2.x).toBeGreaterThan(p1.x + p1.width);
   expect(p1.width).toBeGreaterThan(612 * 0.9); // each page still at ≥ 0.9×
   await page.screenshot({ path: `${SCREENS}/spreads-auto-two-${info.project.name}.png` });
+  await page.click("[data-layout-btn]");
+  await expect(page.locator("[data-layout-menu]")).toBeVisible();
+  await page.screenshot({ path: `${SCREENS}/spreads-menu-${info.project.name}.png`, clip: { x: 1100, y: 0, width: 500, height: 420 } });
+  await page.keyboard.press("Escape");
 
   // book cover: page 1 alone (on the right), then 2–3
   await setLayout(page, { cover: true });
