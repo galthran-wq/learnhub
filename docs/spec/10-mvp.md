@@ -1,5 +1,7 @@
 # 10: Epic 1, the MVP
 
+Status: **draft, not yet discussed.** Interface and design decisions come first; nothing here is built yet.
+
 Decisions: [0018](../decisions/0018-hosting-on-existing-vps.md), [0019](../decisions/0019-single-user-login.md), [0020](../decisions/0020-server-api-and-sync.md)
 
 ## Goal

@@ -1,5 +1,5 @@
 # 0018: Host on the existing VPS with Docker Compose, behind its edge proxy
-Status: accepted · Date: 2026-12-04
+Status: proposed (not yet discussed) · Date: 2026-12-04
 
 ## Context
 - The user asked to run the server on their existing VPS with Docker Compose.

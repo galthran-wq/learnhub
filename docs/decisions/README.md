@@ -26,9 +26,9 @@ Each file is one decision: why we made it, what else we considered, and what wou
 | [0015](0015-licensing-and-borrowing.md) | Licence MIT; borrow ideas, not code | accepted |
 | [0016](0016-no-database-files-and-object-store.md) | No database in v1; threads and page text as files; PDFs in an S3 store (SeaweedFS) | accepted |
 | [0017](0017-artifacts-are-paged-documents.md) | Artifacts are paged documents with flow and canvas pages | accepted |
-| [0018](0018-hosting-on-existing-vps.md) | Host on the existing VPS with Docker Compose, behind its edge proxy | accepted |
-| [0019](0019-single-user-login.md) | Single-user login: password + TOTP, sessions, device tokens | accepted |
-| [0020](0020-server-api-and-sync.md) | Server API and sync: versioned writes, record ops, one WebSocket | accepted |
+| [0018](0018-hosting-on-existing-vps.md) | Host on the existing VPS with Docker Compose, behind its edge proxy | proposed |
+| [0019](0019-single-user-login.md) | Single-user login: password + TOTP, sessions, device tokens | proposed |
+| [0020](0020-server-api-and-sync.md) | Server API and sync: versioned writes, record ops, one WebSocket | proposed |
 
 ## Template
 ```markdown

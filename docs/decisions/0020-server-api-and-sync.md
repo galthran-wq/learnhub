@@ -1,5 +1,5 @@
 # 0020: Server API and sync: server is the truth, versioned writes, record ops, one WebSocket per project
-Status: accepted · Date: 2026-12-04
+Status: proposed (not yet discussed) · Date: 2026-12-04
 
 ## Context
 - Two devices (iPad, PC) and the AI all change the same workspace files.
