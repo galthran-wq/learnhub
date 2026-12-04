@@ -406,6 +406,59 @@ def test_cost_from_provider_details():
     assert (cost, how) == (3.0, "estimate")
 
 
+def test_cost_reported_zero_with_tokens_uses_the_catalog_price():
+    from pydantic_ai.messages import ModelResponse, TextPart
+    from pydantic_ai.usage import RequestUsage, RunUsage
+
+    from learnhub.tutor.ledger import run_cost
+
+    def resp(cost, i, o):
+        return ModelResponse(parts=[TextPart("x")], usage=RequestUsage(input_tokens=i, output_tokens=o),
+                             provider_details={} if cost is None else {"cost": cost})  # fmt: skip
+
+    # OpenRouter's 0 for Kimi (pydantic-ai drops a 0 from provider_details, so it arrives missing or 0)
+    assert run_cost([resp(0, 1_000_000, 0)], RunUsage(), 2, 10) == (2.0, "estimate")
+    assert run_cost([resp(None, 0, 100_000)], RunUsage(), 2, 10) == (1.0, "estimate")
+    # per response: reported where reported, estimated where not
+    assert run_cost([resp(0.5, 10, 10), resp(0, 1_000_000, 0)], RunUsage(), 2, 10) == (2.5, "mixed")
+    # a genuine 0 (no tokens) stays 0
+    assert run_cost([resp(0, 0, 0)], RunUsage(), 2, 10) == (0.0, "provider")
+
+
+def test_errored_turn_still_costs_a_ledger_line(client, project):
+    upload_book(client, project)
+
+    def boom(messages, info):
+        raise RuntimeError("the provider timed out")
+
+    use_model(client, Script([("read_pages", {"source": "book", "start": 1, "end": 1})], boom))
+    with Device(client, project) as dev:
+        _, events = dev.chat("Explain page 1")
+    assert next(e for e in events if e["type"] == "chat_error")["payload"]["code"] == "model_error"
+    msg = done(events)
+    assert msg["error"]["code"] == "model_error" and msg["cost"] > 0
+    lines = [json.loads(x) for x in (client.app.state.lh.s.data_dir / "costs.jsonl").read_text().splitlines()]
+    assert len(lines) == 1
+    line = lines[0]
+    # the one response before the error: its tokens, priced from the catalog (the configured prices here)
+    assert line["partial"] is True and line["kind"] == "turn" and line["requests"] == 1
+    assert line["input_tokens"] > 0 and line["output_tokens"] > 0
+    assert line["cost"] == msg["cost"] and line["cost_source"] == "estimate"
+    s = client.app.state.lh.s
+    assert line["cost"] == round(line["input_tokens"] * s.tutor_price_input / 1e6
+                                 + line["output_tokens"] * s.tutor_price_output / 1e6, 6)  # fmt: skip
+
+
+def test_turn_cost_counts_its_own_responses(client, project):
+    upload_book(client, project)
+    use_model(client, Script("A complete answer.", "unused"))
+    with Device(client, project) as dev:
+        dev.chat("hello")
+    lines = [json.loads(x) for x in (client.app.state.lh.s.data_dir / "costs.jsonl").read_text().splitlines()]
+    # a normal turn: not partial, counted from the turn's own responses (not the history's)
+    assert len(lines) == 1 and "partial" not in lines[0] and lines[0]["requests"] == 1 and lines[0]["cost"] > 0
+
+
 def test_view_page(client, project):
     upload_book(client, project, rotate={2: 90})
     # ink on page 1 is composited into the render

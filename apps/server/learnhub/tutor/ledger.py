@@ -1,7 +1,8 @@
 """Cost ledger with daily and monthly caps: `<data_dir>/costs.jsonl`, one line per model run (decision 0016).
 
 Line: {at, project, chat?, turn?, kind: turn|memory|compact, model, requests, input_tokens, output_tokens,
-       cache_read_tokens, cost, cost_source: provider|estimate}
+       cache_read_tokens, cost, cost_source: provider|estimate|mixed, partial?}; `partial`: the run ended without a
+       result (an error, a timeout, a stop), so only the responses it got are counted
 """
 
 from __future__ import annotations
@@ -73,20 +74,40 @@ class Ledger:
 
 
 def run_cost(messages, usage, price_in: float, price_out: float) -> tuple[float, str]:
-    """Cost of one run: what the provider reported (OpenRouter puts it in provider_details), else genai-prices,
-    else an estimate from the configured prices per million tokens."""
+    """Cost of one run, per model response: what the provider reported (OpenRouter puts it in provider_details),
+    else an estimate from the catalog prices per million tokens. A reported 0 for a response with tokens counts as
+    missing (OpenRouter sometimes reports 0 for Kimi; pydantic-ai drops a 0 from provider_details), so the caps
+    stay accurate. Without any responses (a run that failed before its first one), `usage` is estimated.
+    cost_source: provider | estimate | mixed."""
     from pydantic_ai.messages import ModelResponse
 
-    reported, any_reported = 0.0, False
+    def estimate(u) -> float:
+        i, o = getattr(u, "input_tokens", 0) or 0, getattr(u, "output_tokens", 0) or 0
+        return i * price_in / 1e6 + o * price_out / 1e6
+
+    total, how = 0.0, set()
     for m in messages:
-        if isinstance(m, ModelResponse):
-            c = (m.provider_details or {}).get("cost")
-            if c is not None:
-                reported += float(c)
-                any_reported = True
-    if any_reported:
-        return round(reported, 6), "provider"
-    if getattr(usage, "cost", None) is not None:
-        return round(float(usage.cost), 6), "genai-prices"
-    est = (usage.input_tokens or 0) * price_in / 1e6 + (usage.output_tokens or 0) * price_out / 1e6
-    return round(est, 6), "estimate"
+        if not isinstance(m, ModelResponse):
+            continue
+        c = (m.provider_details or {}).get("cost")
+        tokens = (m.usage.input_tokens or 0) + (m.usage.output_tokens or 0)
+        if c is not None and (float(c) > 0 or not tokens):
+            total += float(c)
+            how.add("provider")
+        elif tokens:
+            total += estimate(m.usage)
+            how.add("estimate")
+    if not how:
+        return round(estimate(usage), 6) if usage is not None else 0.0, "estimate"
+    return round(total, 6), how.pop() if len(how) == 1 else "mixed"
+
+
+def responses_usage(responses) -> dict:
+    """Token totals of some model responses (a run that ended without a result: errored, timed out, stopped)."""
+    out = {"requests": 0, "input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0}
+    for r in responses:
+        out["requests"] += 1
+        out["input_tokens"] += r.usage.input_tokens or 0
+        out["output_tokens"] += r.usage.output_tokens or 0
+        out["cache_read_tokens"] += r.usage.cache_read_tokens or 0
+    return out

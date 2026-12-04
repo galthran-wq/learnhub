@@ -24,7 +24,7 @@ from dataclasses import dataclass
 
 from pydantic import BaseModel
 from pydantic_ai import Agent, AgentRunResultEvent
-from pydantic_ai.capabilities import ProcessHistory
+from pydantic_ai.capabilities import AbstractCapability, ProcessHistory
 from pydantic_ai.messages import (
     ModelMessage,
     ModelRequest,
@@ -40,7 +40,7 @@ from pydantic_ai.usage import UsageLimits
 from ..hub import Conn, ToolError
 from ..util import now_iso
 from . import chats as chatmod
-from .ledger import CostCapReached, Ledger, run_cost
+from .ledger import CostCapReached, Ledger, responses_usage, run_cost
 from .links import link_pages
 from .models import Models
 from .pdf import Pdfs
@@ -70,6 +70,21 @@ class Consolidated(BaseModel):
 
 
 @dataclass
+class RecordResponses(AbstractCapability[Deps]):
+    """Keeps every model response of a turn in `deps.responses` as it arrives, so a turn that ends without a result
+    (an error, a timeout, a stop) still has its usage and cost for the ledger."""
+
+    async def after_model_request(self, ctx, *, request_context, response):
+        if ctx.deps is not None:
+            ctx.deps.responses.append(response)
+        return response
+
+    @classmethod
+    def get_serialization_name(cls) -> str | None:
+        return None
+
+
+@dataclass
 class Running:
     turn_id: str
     task: asyncio.Task
@@ -84,8 +99,9 @@ class Tutor:
         self.pdfs = Pdfs(state)
         self.sandbox = Sandbox(self.s)
         self.models = Models(self.s)
-        self.agent: Agent[Deps, str] = Agent(deps_type=Deps, tools=TOOLS, name="tutor",
-                                             capabilities=[ProcessHistory(steer_processor)])  # fmt: skip
+        self.agent: Agent[Deps, str] = Agent(
+            deps_type=Deps, tools=TOOLS, name="tutor", capabilities=[ProcessHistory(steer_processor), RecordResponses()]
+        )
         self.model_override = None  # tests: a pydantic-ai TestModel / FunctionModel
         self.model_overrides: dict[str, object] = {}  # tests: per model id
         self.memory_model_override = None
@@ -408,16 +424,25 @@ class Tutor:
                         assistant["stopped"] = True
                     if error:
                         assistant["error"] = {"code": error[0], "message": error[1]}
-                    if result is not None:
+                    # the ledger: the run's responses, also when it ended without a result (an error, a timeout,
+                    # a stop): those cost money too
+                    responses = deps.responses if deps is not None else []
+                    if result is not None or responses:
                         assistant["model"] = model_id
-                        cost, how = run_cost(result.all_messages(), result.usage, *self.models.prices(model_id))
+                        if result is not None:
+                            u = result.usage
+                            usage = {"requests": u.requests, "input_tokens": u.input_tokens,
+                                     "output_tokens": u.output_tokens,
+                                     "cache_read_tokens": u.cache_read_tokens}  # fmt: skip
+                        else:
+                            usage = responses_usage(responses)
+                        cost, how = run_cost(responses or result.new_messages(), result.usage if result else None,
+                                             *self.models.prices(model_id))  # fmt: skip
                         assistant["cost"] = cost
-                        u = result.usage
                         self.ledger.add({
-                            "project": project, "chat": chat.id, "turn": turn_id, "kind": "turn",
-                            "model": model_id, "requests": u.requests, "input_tokens": u.input_tokens,
-                            "output_tokens": u.output_tokens, "cache_read_tokens": u.cache_read_tokens,
-                            "cost": cost, "cost_source": how,
+                            "project": project, "chat": chat.id, "turn": turn_id, "kind": "turn", "model": model_id,
+                            **usage, "cost": cost, "cost_source": how,
+                            **({} if result is not None else {"partial": True}),
                         })  # fmt: skip
                     chat.entries.append(assistant)
                     latest = chatmod.load(ws, chat.id)  # the picker may have changed the model meanwhile
