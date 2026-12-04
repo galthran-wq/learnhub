@@ -49,8 +49,14 @@ function WorkspaceInner({ route, project }: { route: Route; project: string }) {
   const layout = useLayout();
   const chatOpen = useStore(chat, (c) => c.open);
 
-  // route -> layout (chat routes keep the layout and open the chat panel)
+  // route -> layout (chat routes keep the layout and open the chat panel). A URL this workspace wrote itself
+  // (layout -> URL below) is skipped: by the time its route arrives the layout may have moved on (a back jump,
+  // the reader's debounced page report), and replaying that older page would jump the reader away again.
+  const written = useRef("");
   useEffect(() => {
+    const self = route.name !== "chat" && !!written.current && href(route) === written.current;
+    written.current = "";
+    if (self) return;
     setChatProject(project);
     if (route.name === "chat") {
       if (ws.get().project !== project) enterProject(project, { kind: "home" });
@@ -72,7 +78,7 @@ function WorkspaceInner({ route, project }: { route: Route; project: string }) {
     const url = href(routeFromView(project, v));
     const k = v.kind === "source" ? `s:${v.source}` : JSON.stringify(v);
     const cur = location.pathname + location.search;
-    if (url !== cur.replace(/[?&]host=ipad/, "")) go(url, { replace: k === lastKey.current });
+    if (url !== cur.replace(/[?&]host=ipad/, "")) { written.current = url; go(url, { replace: k === lastKey.current }); }
     lastKey.current = k;
     addRecent(project, v);
     document.title = `${titleOf(v)} · learnhub`;

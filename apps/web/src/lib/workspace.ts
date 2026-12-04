@@ -60,7 +60,8 @@ export function enterProject(project: string, view: View, single = false) {
     if (restored && view.kind === "home") return; // the bare project URL reopens the remembered layout
   }
   const l = ws.get().layout;
-  const i = l.panes.findIndex((p) => sameView(p.view, view));
+  // the active pane first: with the same book in both panes the URL is the active one's, not the first one's
+  const i = sameView(l.panes[l.active].view, view) ? l.active : l.panes.findIndex((p) => sameView(p.view, view));
   if (i >= 0) {
     const p = l.panes[i];
     const jump = view.kind === "source" && !!view.page && view.page !== (p.view as { page?: number }).page;

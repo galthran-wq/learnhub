@@ -56,6 +56,7 @@ export function Reader({ pane, project, source, active = true }: Props) {
   const [noteRects, setNoteRects] = useState<Record<string, { page: number; rects: Rect[] }>>({});
   const [geo, setGeo] = useState<Geo>({ rects: new Map(), cols: new Map() });
   const [pageInput, setPageInput] = useState("");
+  const editingPage = useRef(false); // the page field has focus: scrolling must not overwrite what is being typed
   const [flash, setFlash] = useState<string | null>(null);
   const [prefs, setPrefsState] = useState<ViewPrefs>(() => loadPrefs(project, source.id, source.pages ?? 1));
   const [autoTwo, setAutoTwo] = useState(false); // Auto's decision for this pane's width
@@ -152,7 +153,9 @@ export function Reader({ pane, project, source, active = true }: Props) {
 
   const scrollTo = useCallback((page: number, y?: number, smooth = false) => {
     const el = scroller.current, dd = docRef.current, g = gRef.current;
-    if (!el || !dd || !g) { pending.current = { page, y }; return; }
+    // not laid out yet, or a re-layout (zoom, spread) is on its way with a position to restore: the newest target
+    // replaces that position, or the restore would undo this jump right after it
+    if (!el || !dd || !g || pending.current) { pending.current = { page, y }; return; }
     const p = Math.min(Math.max(1, page), dd.numPages);
     if (navRef.current === "pages") {
       const r = g.rowOf[p];
@@ -164,16 +167,19 @@ export function Reader({ pane, project, source, active = true }: Props) {
     }
     const top = y !== undefined ? g.tops[p - 1] + y * zoomRef.current - el.clientHeight / 3 : g.tops[p - 1] - 8;
     el.scrollTo({ top: Math.max(0, top), behavior: smooth ? "smooth" : "auto" });
-  }, []);
+    if (!smooth) onScroll(); // page field, URL and virtual window follow now, not on a scroll event (late in WebKit)
+  }, [onScroll]);
 
-  // keep the reading position across zoom and layout changes; apply jumps requested before layout
+  // keep the reading position across zoom and layout changes; apply jumps requested before layout. After every
+  // commit, not only when the geometry changes: a position left pending (a re-layout that changed nothing) would
+  // otherwise be applied at some later layout change, as a delayed jump to an old spot.
   useLayoutEffect(() => {
     const a = pending.current;
-    if (!a || !G || !scroller.current) return;
+    if (!a || !G || !scroller.current || scroller.current.clientWidth < 100) return; // hidden: keep it for later
     pending.current = null;
     scrollTo(a.page, a.y);
     onScroll();
-  }, [G, scrollTo, onScroll]);
+  });
 
   function setZoom(z: number, isFit = false) {
     const clamped = Math.round(Math.min(4, Math.max(0.3, z)) * 1000) / 1000;
@@ -250,11 +256,12 @@ export function Reader({ pane, project, source, active = true }: Props) {
     return G.rows.slice(first, last + 1).flat();
   }, [G, pagesMode, curRow, scroll]);
   const curPage = G?.rows[curRow]?.[0] ?? 1;
+  const curPageRef = useRef(curPage); curPageRef.current = curPage;
 
   // report the page (URL, last page on Home, the server's view_state)
   useEffect(() => {
     if (!doc || !active) return;
-    setPageInput(String(curPage));
+    if (!editingPage.current) setPageInput(String(curPage));
     const t = setTimeout(() => {
       updateView(pane.id, { page: curPage });
       localStorage.setItem(`lh.page.${project}.${id}`, String(curPage));
@@ -740,8 +747,9 @@ export function Reader({ pane, project, source, active = true }: Props) {
       <Tip label="Highlights"><Button size="icon-sm" variant={side === "highlights" ? "subtle" : "ghost"} aria-label="Highlights" data-highlights-btn onClick={() => setSide((s) => (s === "highlights" ? null : "highlights"))}><Highlighter /></Button></Tip>
       <div className="ml-2 flex shrink-0 items-center gap-0.5">
           {!compact && <Button size="icon-sm" onClick={() => step(-1)} aria-label={two ? "Previous spread" : "Previous page"} data-prev-page><ChevronLeft /></Button>}
-          <input aria-label="Page" data-page-input value={pageInput} inputMode="numeric" onChange={(e) => setPageInput(e.target.value)} onFocus={(e) => e.target.select()}
-            onKeyDown={(e) => { if (e.key === "Enter") { jump(Math.max(1, Math.min(pages, Number(pageInput) || 1))); (e.target as HTMLInputElement).blur(); } }}
+          <input aria-label="Page" data-page-input value={pageInput} inputMode="numeric" onChange={(e) => setPageInput(e.target.value)} onFocus={(e) => { editingPage.current = true; e.target.select(); }}
+            onBlur={() => { editingPage.current = false; setPageInput(String(curPageRef.current)); }}
+            onKeyDown={(e) => { if (e.key === "Enter") { jump(Math.max(1, Math.min(pages, Number(e.currentTarget.value) || 1))); e.currentTarget.blur(); } }}
             className="h-7 w-11 rounded-md border border-stone-200 bg-white text-center text-[13px] tabular-nums focus:border-indigo-400 focus:outline-none" />
           <span className="whitespace-nowrap px-1 text-[13px] tabular-nums text-stone-400">/ {pages}</span>
           {!compact && <Button size="icon-sm" onClick={() => step(1)} aria-label={two ? "Next spread" : "Next page"} data-next-page><ChevronRight /></Button>}

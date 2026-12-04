@@ -50,9 +50,9 @@ export async function newProject(title = `Test ${Date.now().toString(36)}`) {
 }
 
 /** Upload a generated PDF and wait until the server has extracted it. */
-export async function uploadBook(project: string, pages = BOOK_PAGES, name = "book.pdf") {
+export async function uploadBook(project: string, pages = BOOK_PAGES, name = "book.pdf", toc: [string, number][] = [["Chapter 1 Recursion", 1], ["Chapter 2 Stacks", 2]], sizes?: [number, number][]) {
   const a = await api();
-  const r = await a.post(`/api/p/${project}/sources`, { multipart: { file: { name, mimeType: "application/pdf", buffer: makePdf(pages, [["Chapter 1 Recursion", 1], ["Chapter 2 Stacks", 2]]) } } });
+  const r = await a.post(`/api/p/${project}/sources`, { multipart: { file: { name, mimeType: "application/pdf", buffer: makePdf(pages, toc, sizes) } } });
   if (!r.ok()) throw new Error(`upload: ${r.status()} ${await r.text()}`);
   const s = await r.json();
   for (let i = 0; i < 100; i++) {
@@ -107,7 +107,7 @@ export const BOOK_PAGES: string[][] = [
 
 function esc(s: string) { return s.replace(/\\/g, "\\\\").replace(/\(/g, "\\(").replace(/\)/g, "\\)"); }
 /** A small text PDF (Helvetica 12 pt, Letter), with an outline. Generated, never committed. */
-export function makePdf(pages: string[][], toc: [string, number][] = []): Buffer {
+export function makePdf(pages: string[][], toc: [string, number][] = [], sizes?: [number, number][]): Buffer {
   const n = pages.length;
   const objs = new Map<number, string>();
   const pageIds = pages.map((_, i) => 6 + 2 * i);
@@ -118,8 +118,8 @@ export function makePdf(pages: string[][], toc: [string, number][] = []): Buffer
   if (toc.length) objs.set(4, `<< /Type /Outlines /First ${itemIds[0]} 0 R /Last ${itemIds[itemIds.length - 1]} 0 R /Count ${toc.length} >>`);
   objs.set(5, "<< /Title (Recursion for testers) >>");
   pages.forEach((lines, i) => {
-    const ops = ["BT", "/F1 12 Tf", "16 TL", "72 720 Td", ...lines.map((l) => `(${esc(l)}) Tj T*`), "ET"].join("\n");
-    objs.set(pageIds[i], `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents ${pageIds[i] + 1} 0 R >>`);
+    const ops = ["BT", "/F1 12 Tf", "16 TL", `72 ${(sizes?.[i]?.[1] ?? 792) - 72} Td`, ...lines.map((l) => `(${esc(l)}) Tj T*`), "ET"].join("\n");
+    objs.set(pageIds[i], `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${sizes?.[i]?.[0] ?? 612} ${sizes?.[i]?.[1] ?? 792}] /Resources << /Font << /F1 3 0 R >> >> /Contents ${pageIds[i] + 1} 0 R >>`);
     objs.set(pageIds[i] + 1, `<< /Length ${Buffer.byteLength(ops, "latin1")} >>\nstream\n${ops}\nendstream`);
   });
   toc.forEach(([t, p], k) => {
