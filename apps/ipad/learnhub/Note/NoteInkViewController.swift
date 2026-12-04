@@ -228,9 +228,15 @@ final class NoteInkViewController: UIViewController, PKCanvasViewDelegate, WKNav
 
     func scribbleInteraction(_ interaction: UIScribbleInteraction, shouldBeginAt location: CGPoint) -> Bool { false }
 
+    /// Lasso: with `lassoInteractive`, the canvas takes its drawing recognizer back and receives touches
+    /// itself (PencilKit's selection handling lives inside the canvas), while fingers are blocked from the
+    /// web view under it; otherwise the recognizer stays on `host`.
     func toolChanged() {
-        let lasso = canvas.tool is PKLassoTool
-        canvas.isUserInteractionEnabled = lasso && lassoInteractive
+        let own = canvas.tool is PKLassoTool && lassoInteractive
+        let rec = canvas.drawingGestureRecognizer
+        if own, rec.view !== canvas { canvas.addGestureRecognizer(rec) }
+        if !own, rec.view !== host { host.addGestureRecognizer(rec) }
+        canvas.isUserInteractionEnabled = own
     }
 
     func toolPickerSelectedToolDidChange(_ toolPicker: PKToolPicker) {

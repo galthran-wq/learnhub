@@ -578,6 +578,20 @@ final class S8OverlayTests: S8NoteInkBase {
         let m = nmap(d)
         let loop = [CGPoint(x: 70, y: y - 30), CGPoint(x: 240, y: y - 30), CGPoint(x: 240, y: y + 60), CGPoint(x: 70, y: y + 60), CGPoint(x: 70, y: y - 28)]
         let delta = CGPoint(x: 60, y: 40)
+        // Does the synthesized multi-point path reach PencilKit? Draw a pen "V" with it first.
+        let vPts = [CGPoint(x: 300, y: y + 120), CGPoint(x: 330, y: y + 170), CGPoint(x: 360, y: y + 120)]
+        let vOk = EventPath.drag(vPts.map { m.win($0) }, duration: 0.8)
+        sleep(1)
+        let dv = cmd("dump")
+        let vPath = strokeRects(dv, "path").count > 2 ? strokeRects(dv, "path")[2] : .null
+        measurements["5-synth-pen-check"] = ["synthesized": vOk, "strokes": strokeRects(dv).count, "path": arr(vPath),
+                                             "want": [300, Double(y) + 120, 60, 50], "offset": dv["contentOffset"] ?? []] as [String: Any]
+        if strokeRects(dv).count > 2 {
+            cmd("clear")
+            drawNote(d, CGPoint(x: 100, y: y), CGPoint(x: 200, y: y + 30))
+            drawNote(d, CGPoint(x: 420, y: y), CGPoint(x: 520, y: y + 30))
+            sleep(1)
+        }
 
         func attempt(_ label: String) -> CGFloat {
             cmd("tool lasso")

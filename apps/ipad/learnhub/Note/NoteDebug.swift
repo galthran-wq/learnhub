@@ -313,8 +313,8 @@ final class NoteDebug: NSObject, UITextFieldDelegate {
         trackResult = [
             "frames": drifts.count, "seconds": total,
             "fps": total > 0 ? Double(frameDts.count) / total : 0,
-            "driftMax": sd.last ?? 0, "driftP95": pct(sd, 0.95),
-            "presentationDriftMax": sp.last ?? 0,
+            "driftMax": Double(sd.last ?? 0), "driftP95": pct(sd, 0.95),
+            "presentationDriftMax": Double(sp.last ?? 0),
             "framesWithDrift": drifts.filter { $0 > 0.01 }.count,
             "maxSpeedPtPerS": speeds.max() ?? 0,
             "framesMoving": speeds.filter { $0 > 1 }.count,
