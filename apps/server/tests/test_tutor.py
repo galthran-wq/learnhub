@@ -589,3 +589,12 @@ def test_drop_repeat():
 
     assert drop_repeat("Right.\n\n**2.** Why?\n\nRight.\n\n**2.**  Why?") == "Right.\n\n**2.** Why?"
     assert drop_repeat("One.\n\nTwo.") == "One.\n\nTwo."
+
+
+def test_reasoning_effort():
+    from learnhub.tutor.harness import reasoning_effort
+
+    assert reasoning_effort("", "a/b") is None
+    assert reasoning_effort("low", "a/b") == "low"
+    assert reasoning_effort("a/b=low, c/d=high", "c/d") == "high"
+    assert reasoning_effort("a/b=low", "c/d") is None

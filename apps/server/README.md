@@ -109,6 +109,7 @@ A pydantic-ai agent ([0007](../../docs/decisions/0007-harness-pydantic-ai.md)) s
   - Names, prices, vision and tool support come from OpenRouter's `/api/v1/models`, cached for 6 h in memory and in `<data_dir>/openrouter-models.json`.
   - New chats take the last model picked (`<data_dir>/tutor.json`), else `LEARNHUB_TUTOR_MODEL` (default `moonshotai/kimi-k3.1-pro`).
   - Prompt caching and OpenRouter's usage accounting are on. `LEARNHUB_TUTOR_BASE_URL` switches to any OpenAI-compatible endpoint.
+  - `LEARNHUB_TUTOR_MAX_TOKENS` (default 16000) caps each model request, reasoning included. `LEARNHUB_TUTOR_REASONING` sets OpenRouter's reasoning effort: one effort for every model (`low`), or per model (`<id>=low,<id>=medium`); the default is `moonshotai/kimi-k3.1-pro=low`, and an empty value keeps every provider's default. Evals: [2026-12-04-tutor-evals](../../docs/research/2026-12-04-tutor-evals.md).
   - `LEARNHUB_TUTOR_MEMORY_MODEL` (default `deepseek/deepseek-v4.1-flash`, the same for every chat) consolidates memory.
 - **Steering** (`tutor/steering.py`): a `chat_send` while the chat's turn is running steers it instead of stopping it.
   - The message waits for the turn's next model request. A pydantic-ai history processor appends it there, after the tool results, and the server broadcasts `chat_steer`.
@@ -142,7 +143,13 @@ A pydantic-ai agent ([0007](../../docs/decisions/0007-harness-pydantic-ai.md)) s
 | sandbox | `bash`: see below |
 | teaching | `use_skill`, `end_skill`, `walkthrough_step`, `walkthrough_end`, `suggest_replies` |
 
-**Skills** are teaching modes. They are Markdown files with `name` and `description` frontmatter in `tutor/skills/` (`walkthrough`, `low-energy`), and a project can override or add skills in `<project>/skills/*.md`. The learner invokes one in words or with `/name`. A walkthrough does one passage per turn: navigate, highlight or annotate, a short explanation, `walkthrough_step` (shown as step controls), and a closing prompt.
+**Skills** are teaching modes and task playbooks. They are Markdown files with `name` and `description` frontmatter in `tutor/skills/`, and a project can override or add skills in `<project>/skills/*.md`. The learner invokes one in words or with `/name`; the prompt also tells the model to load the skill for a task it covers.
+- Modes stay active until they end: `walkthrough`, `low-energy`, `quiz` (one question per message, feedback with a link, then the next question).
+- Playbooks have `scope: turn` and apply to the turn that loaded them only (the assistant message gets `skill_once: true`): `summarize-chapter` (outline plus the opening and summary pages, one linked bullet per section), `explain-section` (overview first, then drill down), `find-in-book` (search the stem, read the hit's page, navigate and highlight the definition), `diagram` (annotate the page, a Mermaid diagram on a map, Mermaid in a note, map boxes, or a plot; one artifact).
+- A walkthrough does one passage per turn: navigate, highlight or annotate, a short explanation, `walkthrough_step` (shown as step controls), and a closing prompt. `walkthrough_step` refuses a second step in the same turn.
+- An answer whose last paragraphs repeat the ones before them word for word keeps one copy.
+
+**Evals:** `apps/server/evals/` runs scripted scenarios against a local server and the real web app in headless Chromium, with traces, screenshots and checks (not shipped in the image). Method and results: [2026-12-04-tutor-evals](../../docs/research/2026-12-04-tutor-evals.md).
 
 **Sandbox:** `bash` posts `{project, cmd, timeout}` to the `sandbox` Compose service (`LEARNHUB_SANDBOX_URL`, default `http://sandbox:8080`; token `LEARNHUB_SANDBOX_TOKEN`).
 - The service runs under gVisor (`runtime: ${LEARNHUB_SANDBOX_RUNTIME:-runsc}`) on an internal network with no internet access.

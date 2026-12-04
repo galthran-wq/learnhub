@@ -21,5 +21,6 @@ Evidence labels used in the notes:
 | [2026-12-03-prior-art-tutors-and-fsrs](2026-12-03-prior-art-tutors-and-fsrs.md) | Socratic tutor skills, Curio, claude-tutor variants, FSRS libraries |
 | [2026-12-04-voice-mode](2026-12-04-voice-mode.md) | Voice mode: cascade vs speech-to-speech, LiveKit Agents, providers, costs, S9 plan |
 | [2026-12-04-two-page-spreads](2026-12-04-two-page-spreads.md) | Two-page spreads and paged navigation: pdf.js modes vs our custom reader, PDFKit two-up and overlays, recommended modes and effort |
+| [2026-12-04-tutor-evals](2026-12-04-tutor-evals.md) | Tutor evals: 21 scenarios on the real web app, Kimi K3.1 Pro vs DeepSeek V4.1 Flash, prompt and skill tuning, before/after, default model |
 
 Local clones (read-only, may disappear): `/tmp/research/prior-art/*`, `/tmp/research/distillcourse`.
