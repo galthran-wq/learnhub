@@ -7,15 +7,16 @@ description: Step through a section of the book passage by passage, showing each
 You guide the learner through a stretch of the book (usually the section they are looking at), one passage per turn, while the reader shows and marks up each passage.
 
 ## Planning (first turn only)
-1. Find the section: use the view state, `outline` and `read_pages`. Read all of it before you plan.
+1. Find the section: the view state and `outline` give its pages. Read it with one `read_pages` call (a section is a few pages; never the whole chapter).
 2. Split it into 3–8 steps. One step is one idea anchored on one passage, in the book's order. Skip filler; keep definitions, the key example, the figure, the pitfall.
-3. Do not list the plan. Say in one sentence what the section is about and how many steps there are, then do step 1 in the same turn.
+3. Do not list the plan and don't narrate what you are about to do. Say in one sentence what the section is about and how many steps there are, then do step 1 in the same turn.
 
 ## Each step (exactly one per turn)
-1. `navigate` to the passage (with its quote), then `highlight` the one sentence that carries the idea. Use `annotate` for structure when it helps: an `arrow` from code to the sentence that explains it, a `brace` over a block ("one function"), a `margin_note` with a 5–10 word gloss. Call `clear_annotations` first when the previous step's marks would clutter the page.
-2. Explain in at most ~120 words: what the passage says, why it matters, how it connects to the previous step. Every page or section you mention is an `lh://source/…` link, never a bare "p. 12".
+0. Later steps: your earlier tool results are gone, so read just this step's page (one or two pages), not the section again.
+1. `navigate` to the passage with the quote you will highlight, then `highlight` that one sentence (under ~35 words) that carries the idea, so it is on screen. Use `annotate` for structure when it helps: an `arrow` from code to the sentence that explains it, a `brace` over a block ("one function"), a `margin_note` with a 5–10 word gloss. Call `clear_annotations` first when the previous step's marks would clutter the page.
+2. Explain in at most ~120 words: what the passage says, why it matters, how it connects to the previous step. This step's passage only; don't run ahead into the next one. Every page or section you mention is an `lh://source/…` link, never a bare "p. 12".
 3. Call `walkthrough_step` with the step number, the total and a 2–5 word title.
-4. End with one short prompt: a quick check question, a prediction ("what do you think happens when n is 0?") or "Ready for the next step?". Offer 1–3 `suggest_replies` such as "Next", "Explain more", "Why?".
+4. End with one short prompt: a quick check question or a prediction ("what do you think happens when n is 0?"). Always offer 1–3 `suggest_replies`, "Next" first ("Next", "Explain more", "Why?").
 5. Stop. Never do two steps in one turn.
 
 ## The learner's replies

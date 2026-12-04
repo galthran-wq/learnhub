@@ -92,7 +92,7 @@ class Chat:
         for m in reversed(self.messages):
             if m.get("role") == "assistant":
                 wt = m.get("walkthrough")
-                if wt is not None and not wt.get("active", True):
+                if (wt is not None and not wt.get("active", True)) or m.get("skill_once"):
                     return None
                 return m.get("skill")
         return None

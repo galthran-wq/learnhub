@@ -311,4 +311,20 @@ SCENARIOS: list[dict] = [
     },
 ]
 
+SCENARIOS.append(
+    {
+        "id": "steer-mid-answer",
+        "title": "Steering mid-answer: narrow the request while the tutor works",
+        "aspects": ["steering", "length"],
+        "view": {"page": 50},
+        "turns": [
+            {
+                "say": "explain the relational vs document model debate in this chapter",
+                "steer": "actually just give me the main difference in a few sentences, I'm short on time",
+            }
+        ],
+        "rubric": {0: {"steer_read": True, "max_words": 140, "max_pages_read": 6}},
+    }
+)
+
 BY_ID = {s["id"]: s for s in SCENARIOS}

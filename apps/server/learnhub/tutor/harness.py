@@ -124,16 +124,20 @@ class Tutor:
 
         return OpenAIChatModel(name, provider=OpenAIProvider(base_url=self.s.tutor_base_url, api_key=key))
 
-    def model_settings(self) -> dict:
+    def model_settings(self, model_id: str | None = None) -> dict:
         if self.model_override is not None or "openrouter.ai" not in self.s.tutor_base_url:
-            return {"max_tokens": 8000}
-        return {
-            "max_tokens": 8000,
+            return {"max_tokens": self.s.tutor_max_tokens}
+        out = {
+            "max_tokens": self.s.tutor_max_tokens,
             "openrouter_usage": {"include": True},
             "openrouter_cache_instructions": True,
             "openrouter_cache_tool_definitions": True,
             "openrouter_cache_messages": True,
         }
+        effort = reasoning_effort(self.s.tutor_reasoning, model_id or self.s.tutor_model)
+        if effort:
+            out["openrouter_reasoning"] = {"effort": effort}
+        return out
 
     def skills(self, ws):
         return load_skills(ws.root)
@@ -333,7 +337,7 @@ class Tutor:
                         deps=deps,
                         message_history=history,
                         instructions=instructions,
-                        model_settings=self.model_settings(),
+                        model_settings=self.model_settings(model_id),
                         usage_limits=UsageLimits(request_limit=self.s.tutor_max_requests_per_turn),
                     ) as events:
                         part_open = False
@@ -392,6 +396,9 @@ class Tutor:
                     if deps is not None:
                         if deps.skill:
                             assistant["skill"] = deps.skill
+                            with contextlib.suppress(Exception):
+                                if self.skills(ws)[deps.skill].once:  # a one-turn playbook doesn't stay active
+                                    assistant["skill_once"] = True
                         if deps.walkthrough:
                             assistant["walkthrough"] = deps.walkthrough
                         if deps.suggestions:
@@ -722,6 +729,20 @@ def visible_lines(raw: str, boxes: list, y0: float, y1: float) -> list[str]:
         if y is not None and y0 <= y <= y1:
             out.append(t)
     return out
+
+
+def reasoning_effort(spec: str, model: str) -> str | None:
+    """`LEARNHUB_TUTOR_REASONING` for one model: "low" applies to every model; "<id>=low,<id>=high" per model."""
+    spec = (spec or "").strip()
+    if not spec:
+        return None
+    if "=" not in spec:
+        return spec
+    for item in spec.split(","):
+        k, _, v = item.partition("=")
+        if k.strip() == model and v.strip():
+            return v.strip()
+    return None
 
 
 def _valid_chat_id(s: str) -> bool:

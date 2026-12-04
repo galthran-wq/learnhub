@@ -259,6 +259,8 @@ def metrics(turn: dict, trace: dict | None, pages_dir: str, files: list[str]) ->
         "error": (msg.get("error") or turn.get("error") or {}).get("code")
         or ("timeout" if turn.get("timeout") else None),
         "text": text,
+        "steer_read": bool(turn.get("steer_read")),
+        "steered": bool(turn.get("t_steer")),
     }
 
 
@@ -321,6 +323,8 @@ def score(m: dict, rub: dict, prev: dict | None = None) -> dict[str, bool]:
             c[k] = m.get("note_has_links", False)
         elif k == "vocab_items":
             c[k] = v[0] <= m["vocab_items"] <= v[1]
+        elif k == "steer_read":
+            c[k] = bool(m.get("steer_read"))
         elif k == "max_questions":
             c[k] = 1 <= m["questions"] <= v
     return c

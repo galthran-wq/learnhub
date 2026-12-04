@@ -58,6 +58,10 @@ class Settings(BaseSettings):
     cost_cap_daily_usd: float = 5.0
     cost_cap_monthly_usd: float = 60.0
     tutor_max_requests_per_turn: int = 40
+    tutor_max_tokens: int = 16000  # per model request, reasoning included (8000 ran out mid-thinking)
+    # OpenRouter reasoning effort: "" (the provider's default), one effort for every model ("low"), or per model
+    # ("moonshotai/kimi-k3.1-pro=low,deepseek/deepseek-v4.1-flash=medium"); efforts: minimal, low, medium, high
+    tutor_reasoning: str = ""
     tutor_history_messages: int = 30  # recent messages sent verbatim; older ones are compacted into a summary
     tutor_tool_timeout: float = 20.0  # client tools (navigate, highlight, …)
     memory_idle_seconds: float = 900.0  # consolidate MEMORY.md after a chat is idle this long (0 = never on idle)

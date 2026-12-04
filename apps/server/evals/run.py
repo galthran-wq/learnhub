@@ -155,7 +155,7 @@ def free_port() -> int:
 class Services:
     """The sandbox container and the server process for one model run."""
 
-    def __init__(self, root: Path, model: str, budget_left: float):
+    def __init__(self, root: Path, model: str, budget_left: float, reasoning: str = ""):
         self.root, self.model = root, model
         self.data = root / "data"
         self.port = free_port()
@@ -163,6 +163,7 @@ class Services:
         self.sb_name = f"lh-evals-sandbox-{secrets.token_hex(3)}"
         self.token = secrets.token_hex(16)
         self.budget_left = budget_left
+        self.reasoning = reasoning
         self.proc: subprocess.Popen | None = None
 
     @property
@@ -227,6 +228,7 @@ class Services:
             "LEARNHUB_COST_CAP_MONTHLY_USD": f"{max(0.01, self.budget_left):.2f}",
             "LEARNHUB_SANDBOX_URL": f"http://127.0.0.1:{self.sb_port}",
             "LEARNHUB_SANDBOX_TOKEN": self.token,
+            "LEARNHUB_TUTOR_REASONING": self.reasoning,
             "OPENROUTER_API_KEY": read_key(),
         }
         self.logf = (self.root / "server.log").open("w")
@@ -525,7 +527,7 @@ class Scenario:
         return out
 
 
-async def run_model(model: str, label: str, scen_ids: list[str], parallel: int, budget: float) -> None:
+async def run_model(model: str, label: str, scen_ids: list[str], parallel: int, budget: float, reasoning="") -> None:
     from playwright.async_api import async_playwright
 
     root = HOME / "runs" / label / slug(model)
@@ -538,7 +540,7 @@ async def run_model(model: str, label: str, scen_ids: list[str], parallel: int, 
         (data / "blobs").symlink_to(FIXTURE / "blobs")
     for sid in scen_ids:
         prepare_project(data / "repos", BY_ID[sid])
-    svc = Services(root, model, budget - spent)
+    svc = Services(root, model, budget - spent, reasoning)
     log(f"{model}: server on {svc.base}, {len(scen_ids)} scenarios, spent so far ${spent:.2f}")
     try:
         svc.start()
@@ -576,6 +578,7 @@ def main() -> None:
     r.add_argument("--only", default="")
     r.add_argument("--parallel", type=int, default=4)
     r.add_argument("--budget", type=float, default=19.0)
+    r.add_argument("--reasoning", default="", help="LEARNHUB_TUTOR_REASONING for the server, e.g. low")
     sub.add_parser("spend")
     a = ap.parse_args()
     if a.cmd == "fixture":
@@ -593,7 +596,7 @@ def main() -> None:
     for m in [m for m in a.models.split(",") if m]:
         if m.split("/")[0] in ("anthropic", "openai", "google"):
             raise SystemExit(f"{m}: not available on this account")
-        asyncio.run(run_model(m, a.label, ids, a.parallel, a.budget))
+        asyncio.run(run_model(m, a.label, ids, a.parallel, a.budget, a.reasoning))
 
 
 if __name__ == "__main__":

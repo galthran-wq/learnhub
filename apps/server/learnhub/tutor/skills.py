@@ -2,7 +2,8 @@
 
 The app ships `learnhub/tutor/skills/*.md`; a project can add or override skills in `<project>/skills/<name>.md`.
 The model sees every skill's description and loads one with `use_skill` (or the learner types `/<name>`). The active
-skill's body is re-sent every turn until `end_skill` (or `walkthrough_end`).
+skill's body is re-sent every turn until `end_skill` (or `walkthrough_end`). A skill with `scope: turn` in its
+frontmatter is a playbook for one task (finding a passage, a diagram): it applies to the turn that loaded it only.
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ class Skill:
     description: str
     body: str
     origin: str  # "app" or "project"
+    once: bool = False  # `scope: turn`: active for the turn that loaded it only
 
 
 def parse(text: str, fallback_name: str, origin: str) -> Skill:
@@ -32,7 +34,8 @@ def parse(text: str, fallback_name: str, origin: str) -> Skill:
             k, sep, v = line.partition(":")
             if sep:
                 meta[k.strip()] = v.strip().strip('"')
-    return Skill(meta.get("name") or fallback_name, meta.get("description", ""), body.strip(), origin)
+    once = meta.get("scope", "").lower() == "turn"
+    return Skill(meta.get("name") or fallback_name, meta.get("description", ""), body.strip(), origin, once)
 
 
 def load_skills(project_root: Path | None = None) -> dict[str, Skill]:

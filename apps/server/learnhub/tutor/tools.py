@@ -730,7 +730,12 @@ class MapNode(BaseModel):
     id: str | None = Field(default=None, description="optional id to refer to this node in edges")
     near: str | None = Field(default=None, description="place below this existing element id")
     links: list[str] | None = Field(default=None, description="lh://source/…?page=N&q=…, lh://note/…, lh://map/…")
-    color: str | None = None
+    color: str | None = Field(
+        default=None,
+        description="a light fill as hex, e.g. #a5d8ff blue, #b2f2bb green, #ffec99 yellow, #ffc9c9 red, "
+        "#eebefa violet "
+        "(dark fills make the text unreadable)",
+    )
 
 
 class MapEdge(BaseModel):
