@@ -208,6 +208,24 @@ test("Pages mode: fit page, flips with keys and edge clicks, selection still wor
   await expect(page.locator('.page[data-page="7"] [data-spot]').first()).toBeVisible();
   const vs = await call("get_view_state", {});
   expect(vs.result.visible_pages).toEqual([7, 8]);
+  // the visible region: both pages of the spread, whole (fit page)
+  expect(vs.result.visible).toEqual([{ page: 7, top: 0, bottom: 1 }, { page: 8, top: 0, bottom: 1 }]);
+  // zoomed in, the region is the part of the spread on screen
+  await page.click('button[aria-label="Zoom in"]');
+  await page.click('button[aria-label="Zoom in"]');
+  const vz = (await call("get_view_state", {})).result;
+  expect(vz.visible_pages).toEqual([7, 8]);
+  expect(vz.visible).toHaveLength(2);
+  for (const r of vz.visible) { expect(r.top).toBeGreaterThanOrEqual(0); expect(r.bottom).toBeLessThan(1); expect(r.bottom).toBeGreaterThan(r.top); }
+  await page.click("[data-zoom-label]"); // back to fit page
+  // two-up scrolling: both pages of each row on screen are reported
+  await setLayout(page, { nav: "scroll" });
+  await expect(reader(page)).toHaveAttribute("data-nav", "scroll");
+  const vsc = (await call("get_view_state", {})).result;
+  expect(vsc.visible_pages).toEqual(expect.arrayContaining([7, 8]));
+  expect(vsc.visible.filter((r: any) => r.page === 7 || r.page === 8)).toHaveLength(2);
+  await setLayout(page, { nav: "pages" });
+  await expect.poll(() => shown(page)).toEqual([7, 8]);
   await expect(page.locator("[data-back-pill]")).toBeVisible();
   await page.click("#return-go");
   await expect.poll(() => shown(page)).toEqual([3, 4]);
