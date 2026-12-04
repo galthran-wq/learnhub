@@ -13,7 +13,7 @@ const GAP = 12; // px between pages
 const PAD = 16;
 export const ZOOMS = [1, 1.5, 2, 3, 4];
 
-interface SourceInfo { id: string; title: string; blob: string; pages?: number }
+interface SourceInfo { id: string; title: string; blob: string; pages?: number; sizes?: [number, number][] }
 interface Pos { source: string; page: number; frac: number; y: number } // y: reading point (1/3 down the viewport) in page pt
 
 export function Reader({ initialSource }: { initialSource?: string }) {
@@ -57,7 +57,7 @@ export function Reader({ initialSource }: { initialSource?: string }) {
     p = (async () => {
       const info = sources.find((s) => s.id === id) ?? { id, blob: (await readJSON<SourceInfo>(`sources/${id}/source.json`))?.blob };
       if (!info?.blob) throw Object.assign(new Error(`unknown source ${id}`), { code: "unknown_source" });
-      const d = await SourceDoc.open(id, fileURL(info.blob));
+      const d = await SourceDoc.open(id, fileURL(info.blob), (info as SourceInfo).sizes);
       if (opening.current?.p === p) opening.current = null;
       docRef.current = d;
       setDoc(d);

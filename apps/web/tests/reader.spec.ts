@@ -50,8 +50,16 @@ test("glyph-geometry rects match S2 (pdf.js Node and PDFKit)", async ({ page }, 
   const rows: any[] = [];
   for (const q of expected.quotes) {
     if (!available.has(q.book)) continue;
-    await ok(page, "navigate", { source: q.book, page: q.page });
-    const r = await page.evaluate(([p, e]) => (window as any).lh.reader.resolve(p, e), [q.page, q.exact] as const);
+    // a per-quote guard, so a hang shows up as one "timeout" row instead of a stuck test
+    const t0 = Date.now();
+    const work = (async () => {
+      await ok(page, "navigate", { source: q.book, page: q.page });
+      return page.evaluate(([p, e]) => (window as any).lh.reader.resolve(p, e), [q.page, q.exact] as const);
+    })();
+    const r: any = await Promise.race([work, new Promise((_, rej) => setTimeout(() => rej(new Error("timeout")), 60_000))])
+      .catch((e) => ({ status: String(e?.message).includes("timeout") ? "timeout" : "error", page: null, rects: [] }));
+    if (Date.now() - t0 > 5000) console.log(`slow: ${q.book} ${q.id} ${Date.now() - t0} ms (${r.status})`);
+    if (r.status === "timeout") await page.reload().then(() => page.waitForFunction(() => (window as any).lh?.reader?.ready?.()));
     rows.push({ id: q.id, book: q.book, cat: q.cat, status: r.status, page: r.page,
       dPdfjs: q.pdfjs ? xDelta(r.rects, q.pdfjs) : undefined, dPdfkit: q.pdfkit ? xDelta(r.rects, q.pdfkit) : undefined, rects: r.rects });
   }

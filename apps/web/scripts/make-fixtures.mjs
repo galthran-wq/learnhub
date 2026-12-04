@@ -36,7 +36,8 @@ async function addSource(id, title, pdfPath) {
     const vp = (await doc.getPage(i)).getViewport({ scale: 1 });
     sizes.push([vp.width, vp.height]);
   }
-  writeJSON(path.join(ws, "sources", id, "source.json"), { title, pages: doc.numPages, blob });
+  // sizes: display page size per page (pt, rounded to 0.001), so readers need not fetch every page to lay out
+  writeJSON(path.join(ws, "sources", id, "source.json"), { title, pages: doc.numPages, blob, sizes: sizes.map(([w, h]) => [Math.round(w * 1000) / 1000, Math.round(h * 1000) / 1000]) });
   console.log(`source ${id}: ${doc.numPages} pages`);
   return sizes;
 }

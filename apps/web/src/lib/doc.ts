@@ -22,7 +22,8 @@ export class SourceDoc {
   private glyphs = new Map<number, Promise<GlyphIndex>>();
   private constructor(public id: string, public pdf: pdfjs.PDFDocumentProxy, public sizes: PageSize[]) {}
 
-  static async open(id: string, url: string): Promise<SourceDoc> {
+  /** known: display sizes per page from source.json ([[w, h], …], written on upload); avoids a getPage per page. */
+  static async open(id: string, url: string, known?: [number, number][]): Promise<SourceDoc> {
     const pdf = await pdfjs.getDocument({
       url,
       fontExtraProperties: true, // font ascent/descent for glyph boxes (same as S2)
@@ -31,7 +32,8 @@ export class SourceDoc {
       cMapPacked: true,
       verbosity: 0,
     }).promise;
-    // page sizes up front (cheap: page dictionaries only), so the virtual scroller knows every offset
+    if (known?.length === pdf.numPages) return new SourceDoc(id, pdf, known.map(([w, h]) => ({ w, h })));
+    // otherwise page sizes up front (a getPage per page: fast in Chromium, slow in WebKit on 1,000 pages)
     const sizes: PageSize[] = new Array(pdf.numPages);
     const B = 64;
     for (let s = 0; s < pdf.numPages; s += B) {
