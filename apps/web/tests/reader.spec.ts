@@ -43,6 +43,7 @@ function xDelta(got: Rect[], exp: Rect[]): number | null {
 const pct = (xs: number[], p: number) => { const s = [...xs].sort((a, b) => a - b); return s.length ? s[Math.min(s.length - 1, Math.floor(p * s.length))] : NaN; };
 
 test("glyph-geometry rects match S2 (pdf.js Node and PDFKit)", async ({ page }, info) => {
+  test.setTimeout(600_000); // opens five books of up to 1,048 pages
   await openApp(page, "view=reader&source=synthetic");
   const available = new Set<string>();
   for (const b of new Set(expected.quotes.map((q) => q.book))) if (await readFile(page, `sources/${b}/source.json`)) available.add(b);

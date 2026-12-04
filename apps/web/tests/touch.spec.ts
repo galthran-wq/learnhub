@@ -95,17 +95,19 @@ test("touch: one-finger node drag, pinch zoom, two-finger pan", async ({ page },
 test("pen mode: the pen draws, a finger pans; text and math editing by touch", async ({ page }, info) => {
   await open(page, "overview", "map");
   const res: any = {};
+  const fdCount = () => page.evaluate(() => (window as any).lh.map.api().getSceneElements().filter((e: any) => e.type === "freedraw").length);
+  const fd0 = await fdCount();
   await page.evaluate(() => (window as any).lh.map.api().setActiveTool({ type: "freedraw" }));
   const box = await canvasBox(page);
   const start = { x: box.x + box.width * 0.55, y: box.y + box.height * 0.8 };
   await drag(page, start, 160, -40, "pen", 20, 31);
   const s1 = await appState(page);
-  const fd = await page.evaluate(() => (window as any).lh.map.api().getSceneElements().filter((e: any) => e.type === "freedraw").length);
+  const fd = (await fdCount()) - fd0; // new strokes (the map file persists across runs)
   res.pen = { freedraw: fd, penMode: s1.penMode };
   // finger in pen mode with the freedraw tool: pans, does not draw
   await drag(page, { x: box.x + box.width * 0.5, y: box.y + box.height * 0.5 }, -120, -50, "touch", 10, 32);
   const s2 = await appState(page);
-  const fd2 = await page.evaluate(() => (window as any).lh.map.api().getSceneElements().filter((e: any) => e.type === "freedraw").length);
+  const fd2 = (await fdCount()) - fd0;
   res.fingerInPenMode = { freedraw: fd2, panPx: [(s2.scrollX - s1.scrollX) * s2.zoom, (s2.scrollY - s1.scrollY) * s2.zoom] };
   // text: text tool, tap, type (hardware keyboard on iPad)
   await page.evaluate(() => (window as any).lh.map.api().setActiveTool({ type: "text" }));
