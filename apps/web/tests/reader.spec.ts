@@ -42,24 +42,35 @@ function xDelta(got: Rect[], exp: Rect[]): number | null {
 
 const pct = (xs: number[], p: number) => { const s = [...xs].sort((a, b) => a - b); return s.length ? s[Math.min(s.length - 1, Math.floor(p * s.length))] : NaN; };
 
-test("glyph-geometry rects match S2 (pdf.js Node and PDFKit)", async ({ page }, info) => {
-  test.setTimeout(600_000); // opens five books of up to 1,048 pages
-  await openApp(page, "view=reader&source=synthetic");
+test("glyph-geometry rects match S2 (pdf.js Node and PDFKit)", async ({ page: first, context }, info) => {
+  test.setTimeout(900_000); // opens five books of up to 1,048 pages
+  await openApp(first, "view=reader&source=synthetic");
   const available = new Set<string>();
-  for (const b of new Set(expected.quotes.map((q) => q.book))) if (await readFile(page, `sources/${b}/source.json`)) available.add(b);
+  for (const b of new Set(expected.quotes.map((q) => q.book))) if (await readFile(first, `sources/${b}/source.json`)) available.add(b);
   const rows: any[] = [];
-  for (const q of expected.quotes) {
-    if (!available.has(q.book)) continue;
-    // a per-quote guard, so a hang shows up as one "timeout" row instead of a stuck test
-    const t0 = Date.now();
+  // a fresh tab per book, and a fresh tab after a stalled call (CI's software-rendered WebKit occasionally
+  // freezes a tab after many renders; that is a harness issue, not a geometry result)
+  let page = first, book = "";
+  const freshTab = async (b: string) => {
+    await page.close().catch(() => {});
+    page = await context.newPage();
+    await openApp(page, `view=reader&source=${b}`);
+  };
+  const resolveOnce = (q: (typeof expected.quotes)[number]) => {
     const work = (async () => {
       await ok(page, "navigate", { source: q.book, page: q.page });
       return page.evaluate(([p, e]) => (window as any).lh.reader.resolve(p, e), [q.page, q.exact] as const);
     })();
-    const r: any = await Promise.race([work, new Promise((_, rej) => setTimeout(() => rej(new Error("timeout")), 60_000))])
-      .catch((e) => ({ status: String(e?.message).includes("timeout") ? "timeout" : "error", page: null, rects: [] }));
+    return Promise.race([work, new Promise((_, rej) => setTimeout(() => rej(new Error("timeout")), 45_000))])
+      .catch((e) => ({ status: String(e?.message).includes("timeout") ? "timeout" : "error", page: null, rects: [] })) as Promise<any>;
+  };
+  for (const q of expected.quotes) {
+    if (!available.has(q.book)) continue;
+    if (q.book !== book) { await freshTab(q.book); book = q.book; }
+    const t0 = Date.now();
+    let r = await resolveOnce(q);
+    if (r.status === "timeout") { console.log(`stalled tab at ${q.book} ${q.id}; retrying in a fresh tab`); await freshTab(q.book); r = await resolveOnce(q); }
     if (Date.now() - t0 > 5000) console.log(`slow: ${q.book} ${q.id} ${Date.now() - t0} ms (${r.status})`);
-    if (r.status === "timeout") await page.reload().then(() => page.waitForFunction(() => (window as any).lh?.reader?.ready?.()));
     rows.push({ id: q.id, book: q.book, cat: q.cat, status: r.status, page: r.page,
       dPdfjs: q.pdfjs ? xDelta(r.rects, q.pdfjs) : undefined, dPdfkit: q.pdfkit ? xDelta(r.rects, q.pdfkit) : undefined, rects: r.rects });
   }

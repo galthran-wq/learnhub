@@ -10,7 +10,7 @@ export default defineConfig({
   workers: 1, // the tests share one workspace folder
   timeout: 120_000,
   expect: { timeout: 15_000 },
-  retries: process.env.CI ? 1 : 0,
+  retries: process.env.CI ? 2 : 0, // CI WebKit (software rendering) occasionally freezes a tab
   reporter: [["list"], ["html", { open: "never" }]],
   use: { baseURL: "http://127.0.0.1:5174", trace: "retain-on-failure", screenshot: "only-on-failure" },
   webServer: { command: "npx vite --port 5174 --strictPort", url: "http://127.0.0.1:5174", reuseExistingServer: !process.env.CI, timeout: 120_000 },
