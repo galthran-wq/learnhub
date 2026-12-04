@@ -126,12 +126,18 @@ export function Reader({ initialSource }: { initialSource?: string }) {
   }, [onScroll]);
 
   const currentPos = useCallback((): Pos | null => {
+    // computed from the refs, not from render state: a jump can arrive before React re-rendered a just-opened source
     const d = docRef.current, el = scroller.current;
-    if (!d || !el || !layout.tops.length) return null;
-    const p = pageAt(el.scrollTop + el.clientHeight / 3);
-    const y = (el.scrollTop + el.clientHeight / 3 - layout.tops[p - 1]) / zoomRef.current;
-    return { source: d.id, page: p, frac: 0, y };
-  }, [layout, pageAt]);
+    if (!d || !el || !d.sizes.length) return null;
+    const z = zoomRef.current;
+    const tops: number[] = [];
+    let acc = PAD;
+    for (const s of d.sizes) { tops.push(Math.round(acc)); acc += s.h * z + GAP; }
+    const at = el.scrollTop + el.clientHeight / 3;
+    let lo = 0, hi = tops.length - 1;
+    while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (tops[mid] <= at) lo = mid; else hi = mid - 1; }
+    return { source: d.id, page: lo + 1, frac: 0, y: (at - tops[lo]) / z };
+  }, []);
 
   // keep the reading position when zoom or layout changes; apply pending jumps
   useLayoutEffect(() => {
