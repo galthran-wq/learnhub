@@ -19,6 +19,8 @@ from fastapi import WebSocket
 
 from .util import iso
 
+SEND_TIMEOUT = 5.0  # seconds
+
 
 class ToolError(Exception):
     def __init__(self, code: str, message: str):
@@ -49,10 +51,12 @@ class Conn:
 
     async def send(self, msg: dict) -> bool:
         try:
-            async with self.send_lock:
+            async with asyncio.timeout(SEND_TIMEOUT), self.send_lock:
                 await self.ws.send_json(msg)
             return True
         except Exception:
+            with contextlib.suppress(Exception):
+                await self.ws.close(code=1011)
             return False
 
 

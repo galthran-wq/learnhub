@@ -13,7 +13,7 @@ Each file is one decision: why we made it, what else we considered, and what wou
 | [0002](0002-native-ipad-reader.md) | Native iPad reader (PDFKit + live PencilKit); pdf.js reader on PC | accepted |
 | [0003](0003-swift-shell-not-capacitor.md) | iPad app = Swift shell hosting web views, not Capacitor | accepted |
 | [0004](0004-web-ui-vite-react.md) | Web UI with Vite + React, not Next.js | accepted |
-| [0005](0005-quote-anchors.md) | Anchors are quotes, verified by the server | accepted |
+| [0005](0005-quote-anchors.md) | Anchors are quotes, verified by the server | accepted (amended by 0021) |
 | [0006](0006-ink-storage.md) | Ink stored as .pkdrawing + PNG | accepted (amended) |
 | [0007](0007-harness-pydantic-ai.md) | Harness: pydantic-ai copied from distillcourse; pluggable models | accepted |
 | [0008](0008-no-mcp-in-core.md) | No MCP in the core; plain tool list | accepted |
@@ -29,6 +29,7 @@ Each file is one decision: why we made it, what else we considered, and what wou
 | [0018](0018-hosting-on-existing-vps.md) | Host on the existing VPS with Docker Compose and our own Caddy on 443 | accepted |
 | [0019](0019-single-user-login.md) | Single-user login: password + TOTP, sessions, device tokens | accepted |
 | [0020](0020-server-api-and-sync.md) | Server API and sync: versioned writes, record ops, one WebSocket | accepted |
+| [0021](0021-pdfium-not-pymupdf.md) | Server PDF work uses PDFium (pypdfium2), not PyMuPDF (AGPL) | accepted |
 
 ## Template
 ```markdown

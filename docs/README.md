@@ -13,7 +13,7 @@ Flow: research → decision → spec. To change something, add new research if n
 ## Spec
 0. [Overview](spec/00-overview.md): what it is, principles, use cases, non-goals
 1. [Concepts](spec/01-concepts.md): the building blocks
-2. [Workspace and formats](spec/02-workspace-and-formats.md): repo layout, anchors, artifacts, ink, collections
+2. [Workspace and formats](spec/02-workspace-and-formats.md): repo layout, sources, anchors, notes, ink, collections
 3. [Reader and ink](spec/03-reader-and-ink.md): the iPad native and PC web readers
 4. [Agent and tools](spec/04-agent-and-tools.md): harness, tool list, quote verification, execution
 5. [Tutor](spec/05-tutor.md): strategies, grounding, memory
@@ -24,7 +24,7 @@ Flow: research → decision → spec. To change something, add new research if n
 10. [MVP](spec/10-mvp.md): Epic 1, scope and milestones
 
 ## Decisions
-See [decisions/README.md](decisions/README.md) (15 records).
+See [decisions/README.md](decisions/README.md) (21 records).
 
 ## Research
 See [research/README.md](research/README.md) (8 dated notes, 2026-12-03).

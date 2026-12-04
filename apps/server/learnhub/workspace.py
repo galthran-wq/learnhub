@@ -237,7 +237,10 @@ class Workspace:
             p = self.abspath(path)
             if p.is_dir():
                 raise BadPath(path)
-            atomic_write(p, data)
+            try:
+                atomic_write(p, data)
+            except (FileExistsError, NotADirectoryError) as e:  # a parent is a file
+                raise BadPath(path) from e
             sha = git_blob_sha(data)
             st = p.stat()
             self._sha_cache[path] = (st.st_mtime_ns, st.st_size, sha)
@@ -271,7 +274,7 @@ class Workspace:
         await self._changed([(path, None)], turn, device)
 
     async def write_many(self, files: dict[str, bytes], desc: str, group: str | None = None) -> None:
-        """Server-side bulk write (source extraction): no version checks, one pending entry, no events."""
+        """Server-side bulk write (sources): no version checks, one pending entry, no events."""
         async with self.lock:
             for path, data in files.items():
                 atomic_write(self.abspath(path), data)
@@ -333,17 +336,23 @@ class Workspace:
             st = p.stat()
             self._sha_cache[path] = (st.st_mtime_ns, st.st_size, sha)
             for d in descs:
-                self._note(path, d, turn)
+                self._note(path, d, turn, count=True)
         await self._changed([(path, sha)], turn, device, ops=results)
         return sha, results
 
     # pending changes and commits -------------------------------------------
-    def _note(self, path: str, desc: str, turn: Turn | None) -> None:
+    def _note(self, path: str, desc: str, turn: Turn | None, count: bool = False) -> None:
+        """Remember a change for the next commit. Record ops are counted ("3× annotation added");
+        other labels (repeated saves of a note, the three files of one ink page) appear once."""
         if turn is not None:
             turn.paths.add(path)
-            turn.descs.append(desc)
+            if count or desc not in turn.descs:
+                turn.descs.append(desc)
         else:
-            self.pending.setdefault(path, []).append(desc)
+            seen = count or any(desc in ds for ds in self.pending.values())
+            self.pending.setdefault(path, [])
+            if count or not seen:
+                self.pending[path].append(desc)
 
     async def _changed(self, changes, turn: Turn | None, device: str | None, ops: list[dict] | None = None):
         by = "ai" if turn is not None else "you"

@@ -17,6 +17,8 @@ def test_api_requires_login(anon):
     assert anon.get("/api/auth/me").status_code == 401
     assert anon.get("/api/health").status_code == 200
     assert anon.get("/").status_code == 200  # the web build is public
+    assert anon.get("/projects/x").status_code == 200  # app routes get index.html
+    assert anon.get("/.env").status_code == 404  # missing files don't
 
 
 def test_login_sets_session_cookie(anon, codes):
@@ -131,3 +133,17 @@ def test_admin_cli(tmp_path, monkeypatch, capsys):
         assert (tmp_path / "account.json").stat().st_mode & 0o777 == 0o600
     finally:
         get_settings.cache_clear()
+
+
+def test_websocket_cross_origin_refused(client, project):
+    tok = client.cookies.get("lh_session")
+    hdr = {"cookie": f"lh_session={tok}", "origin": "https://evil.example"}
+    with pytest.raises(WebSocketDisconnect) as e, client.websocket_connect(f"/api/p/{project}/ws", headers=hdr) as ws:
+        ws.receive_json()
+    assert e.value.code == 4403
+
+
+def test_put_under_a_file_is_a_bad_path(client, project):
+    client.put(f"/api/p/{project}/file/notes/a.md", content=b"a", headers={"If-None-Match": "*"})
+    r = client.put(f"/api/p/{project}/file/notes/a.md/b.md", content=b"b", headers={"If-None-Match": "*"})
+    assert r.status_code == 400

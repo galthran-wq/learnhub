@@ -85,7 +85,7 @@ async def process(ws, source_id: str, pdf_path: Path, emit, cleanup: bool = True
         meta.update(status="ready", pages=info["pages"], sizes=info["sizes"], toc=info["toc"])
         meta.pop("error", None)
         files[sj_path] = source_json(meta)
-        await ws.write_many(files, f"add source {meta.get('title') or source_id}", group=f"sources/{source_id}")
+        await ws.write_many(files, f"add source {source_id}", group=f"sources/{source_id}")
         await emit("file_changed", {"path": sj_path, "sha": ws.sha(sj_path), "by": "you"})
         await emit("source_status", {"id": source_id, "status": "ready", "pages": info["pages"]})
     except Exception as e:
@@ -93,7 +93,7 @@ async def process(ws, source_id: str, pdf_path: Path, emit, cleanup: bool = True
         cur = ws.read(sj_path)
         meta = json.loads(cur[0]) if cur else {"v": 1, "id": source_id}
         meta.update(status="error", error=f"{type(e).__name__}: {e}")
-        await ws.write_many({sj_path: source_json(meta)}, f"add source {source_id} (failed)", group=sj_path)
+        await ws.write_many({sj_path: source_json(meta)}, f"add source {source_id}", group=f"sources/{source_id}")
         await emit("file_changed", {"path": sj_path, "sha": ws.sha(sj_path), "by": "you"})
         await emit("source_status", {"id": source_id, "status": "error", "error": meta["error"]})
     finally:

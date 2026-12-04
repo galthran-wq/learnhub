@@ -1,6 +1,6 @@
 # 04: Agent and tools
 
-Decisions: [0005](../decisions/0005-quote-anchors.md), [0007](../decisions/0007-harness-pydantic-ai.md), [0008](../decisions/0008-no-mcp-in-core.md), [0009](../decisions/0009-single-vm-gvisor-sandbox.md), [0010](../decisions/0010-no-approval-git-undo.md), [0012](../decisions/0012-no-vector-db.md), [0016](../decisions/0016-no-database-files-and-object-store.md)
+Decisions: [0005](../decisions/0005-quote-anchors.md), [0021](../decisions/0021-pdfium-not-pymupdf.md), [0007](../decisions/0007-harness-pydantic-ai.md), [0008](../decisions/0008-no-mcp-in-core.md), [0009](../decisions/0009-single-vm-gvisor-sandbox.md), [0010](../decisions/0010-no-approval-git-undo.md), [0012](../decisions/0012-no-vector-db.md), [0016](../decisions/0016-no-database-files-and-object-store.md)
 
 ## Harness
 - A pydantic-ai loop. It provides streaming, compaction, steering (messages mid-run), untrusted-content fencing, and a cost ledger with monthly and daily caps.
@@ -30,7 +30,7 @@ These are plain Python functions in one tool list (pydantic-ai tools) and are in
 | `canvas_add` / `canvas_get` | `artifact, page, {type, x, y, w, h, md\|src\|anchor}` returns `{id, element}` / the page JSON | server (writes the file; an open iPad canvas updates) |
 | `attach` | `artifact, anchor` | server |
 | `open_artifact` | `slug` | client |
-| `view_page` | `source, page, region?` returns an image (figures, handwriting) | server (PyMuPDF render) |
+| `view_page` | `source, page, region?` returns an image (figures, handwriting) | server (PDFium render) |
 | `collection_upsert` / `collection_find` | `name, item` / `name, query` | server |
 | `memory_update` | `section, content` (curated, not appended) | server |
 | `bash` | `cmd` (sandboxed; cwd = project repo) | server sandbox: grep, SVG generation, Python and plots |

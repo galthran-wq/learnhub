@@ -1,5 +1,5 @@
 # 0005: Anchors are quotes, verified by the server
-Status: accepted · Date: 2026-12-03
+Status: accepted, amended by [0021](0021-pdfium-not-pymupdf.md) (PDFium instead of PyMuPDF) · Date: 2026-12-03
 
 ## Context
 - The AI must highlight and point at passages.

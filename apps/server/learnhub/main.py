@@ -415,7 +415,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             }  # fmt: skip
             if not (title or "").strip():
                 meta["title_from"] = "filename"  # replaced by the PDF's Title metadata if it has one
-            await ws.put(f"sources/{sid}/source.json", src.source_json(meta), None, "*")
+            sj = f"sources/{sid}/source.json"
+            await ws.write_many({sj: src.source_json(meta)}, f"add source {sid}", group=f"sources/{sid}")
+            await st.hub.broadcast(project, "file_changed", {"path": sj, "sha": ws.sha(sj), "by": "you"})
         except BaseException:
             tmp.unlink(missing_ok=True)
             raise
@@ -482,6 +484,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         tok = token_from(websocket, s.cookie_name)
         sess, _ = st.auth.lookup(tok or "", client_ip(websocket))
         await websocket.accept()
+        origin = websocket.headers.get("origin")
+        if origin and origin.split("://", 1)[-1] != websocket.headers.get("host", ""):
+            await websocket.close(code=4403, reason="cross-origin connection refused")
+            return
         if sess is None:
             await websocket.close(code=4401, reason="login required")
             return
@@ -505,6 +511,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if path and p.is_file() and p.is_relative_to(web_root):
             cache = "public, max-age=31536000, immutable" if "/assets/" in f"/{path}" else "no-cache"
             return FileResponse(p, headers={"Cache-Control": cache})
+        if "." in path.rsplit("/", 1)[-1]:  # a missing file, not an app route
+            raise HTTPException(404, "not found")
         return FileResponse(web_root / "index.html", headers={"Cache-Control": "no-cache"})
 
     return app

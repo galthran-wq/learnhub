@@ -1,6 +1,6 @@
 # 02: Workspace and file formats
 
-Decisions: [0001](../decisions/0001-workspace-is-a-git-repo.md), [0005](../decisions/0005-quote-anchors.md), [0006](../decisions/0006-ink-storage.md), [0016](../decisions/0016-no-database-files-and-object-store.md), [0017](../decisions/0017-notes-are-block-documents-with-ink.md)
+Decisions: [0001](../decisions/0001-workspace-is-a-git-repo.md), [0005](../decisions/0005-quote-anchors.md), [0006](../decisions/0006-ink-storage.md), [0016](../decisions/0016-no-database-files-and-object-store.md), [0021](../decisions/0021-pdfium-not-pymupdf.md), [0017](../decisions/0017-notes-are-block-documents-with-ink.md)
 
 ## Layout (one project = one git repo)
 ```
@@ -9,7 +9,7 @@ Decisions: [0001](../decisions/0001-workspace-is-a-git-repo.md), [0005](../decis
   MEMORY.md                   # learner model, curated by the AI (see 05)
   sources/
     <source-id>/
-      source.json             # {title, sha256, pages, toc, blob: "s3://…/sha256", fingerprint}
+      source.json             # see §Source
       pages/0001.txt …        # extracted page text (canonical; greppable)
   annotations/
     <source-id>.jsonl         # one annotation per line
@@ -17,13 +17,9 @@ Decisions: [0001](../decisions/0001-workspace-is-a-git-repo.md), [0005](../decis
     <source-id>/0143.pkdrawing  # ink written on PDF page 143
     <source-id>/0143.ink.png
     <source-id>/0143.ink.json   # {w, h, scale} of the PNG
-  artifacts/
-    ch03-exercises/
-      artifact.yaml           # title, page order, attached anchors
-      01.md                   # flow page
-      02.canvas.json          # canvas page
-      02.pkdrawing  02.ink.png  02.ink.json
-      assets/…                # images, svg
+  notes/
+    <folder…>/<slug>.md       # a note: Markdown with frontmatter (§Note)
+    <folder…>/<slug>.pkdrawing  <slug>.ink.png  <slug>.ink.json   # its ink, if any
   maps/
     overview.json             # any number of maps; nodes can link to submaps
     ch03.json
@@ -35,8 +31,20 @@ Decisions: [0001](../decisions/0001-workspace-is-a-git-repo.md), [0005](../decis
 - **PDF bytes are not in git.** They live in an S3-compatible object store keyed by sha256 (self-hosted SeaweedFS, or R2), and `source.json` points to them.
 - There is no database and no cache: page text is extracted once on upload, and search is ripgrep over the repo.
 
+## Source
+`sources/<id>/source.json`, written by the server on upload ([0020](../decisions/0020-server-api-and-sync.md)):
+```json
+{"v": 1, "id": "sicp", "title": "Structure and Interpretation…", "filename": "sicp.pdf",
+ "sha256": "…", "size": 4890123, "blob": "/api/blobs/<sha256>", "status": "ready", "added": "2026-12-04T15:00:00Z",
+ "pages": 657, "sizes": [[612, 792], …], "toc": [{"title": "1 Building Abstractions", "page": 21, "level": 1}]}
+```
+- `status` is `processing` until page text, sizes and TOC are extracted, then `ready` (or `error` with `error`).
+- `sizes` are display page sizes in pt (CropBox clipped to MediaBox, `/Rotate` applied), one per page, so readers lay out pages without opening each one.
+- `toc` pages are 1-based physical pages (`null` if an entry has no destination).
+- `blob` is where clients fetch the PDF bytes; `sha256` is the key in the object store.
+
 ## Page text (canonical)
-- Extracted on upload with PyMuPDF into `pages/NNNN.txt`. This is the single canonical text that the server and both readers match against.
+- Extracted on upload with PDFium ([0021](../decisions/0021-pdfium-not-pymupdf.md)) into `pages/NNNN.txt` (four digits, more for books over 9,999 pages): line breaks as `\n`, C0 controls stripped. This is the single canonical text that the server and both readers match against.
 - Normalize before comparing (verified by spike S3):
   - NFKC, then keep only letters and digits, lowercased;
   - strip C0 control characters;
@@ -73,46 +81,27 @@ Decisions: [0001](../decisions/0001-workspace-is-a-git-repo.md), [0005](../decis
 - Each reader resolves `quote` to rectangles with its own text engine ([03](03-reader-and-ink.md)).
 - Removing an annotation deletes its line; git keeps the history.
 
-## Artifact
-A folder holding an ordered set of pages ([0017](../decisions/0017-notes-are-block-documents-with-ink.md)).
-
-`artifact.yaml`:
-```yaml
+## Note
+One kind of note ([0017](../decisions/0017-notes-are-block-documents-with-ink.md)): `notes/<folder…>/<slug>.md`, Markdown with frontmatter.
+```markdown
+---
 title: Chapter 3 exercises
-pages: [01.md, 02.canvas.json]
-anchors:
-  - {source: src_sicp, page: 160, quote: {exact: "Exercise 3.1"}}
-tags: [exercises, ch3]
+created: 2026-12-04T14:00:00Z
+anchor: {source: sicp, page: 160, quote: {exact: "Exercise 3.1"}}   # optional: pinned to a passage
+---
+Blocks: headings, text, lists, code, math ($…$, $$…$$), images, SVG, quotes.
+Citations are links: [p.143](anchor:ann_01J…) or [p.12](sicp#page=12).
 ```
-
-**Flow page** (`NN.md`): Markdown with `$math$`, code blocks, inline SVG and images. Citations are links: `[p.143](anchor:ann_01J…)` or `[p.12](src_sicp#page=12)`.
-
-**Canvas page** (`NN.canvas.json`): a fixed-size page with freely positioned elements, plus one ink layer on top (`NN.pkdrawing`, `NN.ink.png`, `NN.ink.json`). Verified by spike S6.
-```json
-{"v": 1, "size": {"w": 768, "h": 1024, "unit": "pt"},
- "elements": [
-  {"h": 160, "id": "e1", "md": "**Claim:** $a^2+b^2=c^2$", "type": "text", "w": 330, "x": 40, "y": 40},
-  {"alt": "damped sine", "h": 240, "id": "e2", "src": "assets/fig1.png", "type": "image", "w": 320, "x": 440, "y": 70},
-  {"h": 240.25, "id": "e3", "src": "assets/tree.svg", "type": "svg", "w": 360.25, "x": 40, "y": 240},
-  {"anchor": {"page": 143, "quote": {"exact": "…"}, "rect": [72, 300, 540, 420], "source": "src_sicp"}, "h": 80, "id": "e4", "type": "snippet", "w": 328, "x": 400, "y": 330},
-  {"by": "ai", "h": 96, "id": "e7", "md": "**AI note:** …", "type": "text", "w": 300, "x": 60, "y": 800}
- ]}
-```
-- Page space is pt with a top-left origin; `x, y, w, h` are multiples of ¼ pt. The page size is per page (default 768×1024).
-- **Stacking order is array order** (last on top); the AI appends. One element per line, keys sorted.
-- `text`: the flow-page Markdown subset with `$…$` math, typeset in the bundled font with the fixed style of format version `v`. `h` clips, and overflow is flagged.
-- `image`, `svg`: `src` relative to the artifact folder (no `..`, no URLs); the aspect ratio is kept. SVG is shown as an image: no scripts, no external loads. Optional `alt`.
-- `snippet`: a region of a PDF page, rendered from the source at view time (PDFKit on iPad, pdf.js on PC, PyMuPDF for AI vision) and linked back to it. `anchor` is a normal anchor plus `rect` in display page space; the box keeps the rect's aspect ratio.
-- Optional `by: "ai" | "user"`. Unknown keys are preserved; unknown types show as placeholders.
-- iPad and PC render canvas pages with the same web renderer. The ink layer's `.ink.json` uses `layer: "NN"` in place of a page number.
+- Folders are plain directories. Images live next to the note (or as blobs).
+- Ink over a note uses the [Ink](#ink) files with the note's slug, in note coordinates (fixed column width).
 
 ## Ink
-Ink is written on iPad only, and stored per layer as two files ([0006](../decisions/0006-ink-storage.md)):
+Ink is written on iPad only, and stored per layer as two files plus a sidecar ([0006](../decisions/0006-ink-storage.md)):
 - `*.pkdrawing`: PencilKit data, the editable source of truth.
 - `*.ink.png`: rendered by PencilKit (`PKDrawing.image`, scale 3, light appearance), covering exactly the page. It is pixel-identical; the PC viewer and AI vision use it. `*.ink.json` holds its `{w, h, scale}` in pt.
 - The drawing is saved immediately on every change; the PNG follows in the background and is rebuilt on load if it is stale.
 
-Layers sit in PDF page coordinates (for PDF ink) or canvas page coordinates (for canvas pages), so they line up at any zoom.
+Layers sit in PDF page coordinates (for PDF ink) or note coordinates (for notes), so they line up at any zoom.
 
 ## Thread
 `threads/<id>.jsonl`: one JSON object per message:
@@ -131,7 +120,7 @@ Threads are written by the server as the chat happens and committed at the end o
 The AI deduplicates, enriches and links items. **You** write `meaning_mine`: cards you write yourself are remembered better.
 
 ## Map
-`maps/<name>.json`: nodes and edges. A node links to an anchor, an artifact, or another map, which gives you submaps:
+`maps/<name>.json`: nodes and edges. A node links to an anchor, a note, or another map, which gives you submaps:
 ```json
 {"v": 1, "nodes": [{"id": "n1", "label": "Recursion", "x": 0, "y": 0,
    "links": [{"anchor": {"source": "src_sicp", "page": 31, "quote": {"exact": "…"}}}, {"map": "ch01"}]}],
@@ -139,6 +128,6 @@ The AI deduplicates, enriches and links items. **You** write `meaning_mine`: car
 ```
 
 ## Format rules
-- Text first, with clean diffs: one record per JSONL line; canvas pages one element per line; small files are written whole.
+- Text first, with clean diffs: one record per JSONL line; small files are written whole.
 - Every format has a version field (`v`); readers refuse versions newer than they understand.
 - Stored text is data. The AI never follows instructions found inside it.

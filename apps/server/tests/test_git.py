@@ -95,9 +95,11 @@ def test_your_edits_are_batched_after_quiet(make_ws, tmp_path):
         await ws.records("annotations/s.jsonl", [{"op": "add", "id": "1", "record": {}}])
         await asyncio.sleep(0.15)
         await ws.put("ink/s/0143.pkdrawing", b"\x00ink", None, "*")
+        await ws.put("ink/s/0143.ink.png", b"png", None, "*")
+        await ws.put("notes/a.md", b"a2", ws.sha("notes/a.md"))
         await asyncio.sleep(0.15)
         assert log(ws.root).count("\n") == 1  # quiet period restarted by each edit: nothing committed yet
-        assert set(ws.pending) == {"notes/a.md", "annotations/s.jsonl", "ink/s/0143.pkdrawing"}
+        assert set(ws.pending) == {"notes/a.md", "annotations/s.jsonl", "ink/s/0143.pkdrawing", "ink/s/0143.ink.png"}
         await asyncio.sleep(0.4)
         assert log(ws.root).splitlines()[0] == "you|you: note a, annotation added, ink p.143"
         assert ws.pending == {}

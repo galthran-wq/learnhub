@@ -1,6 +1,6 @@
 # 06: Architecture
 
-Decisions: [0018](../decisions/0018-hosting-on-existing-vps.md), [0019](../decisions/0019-single-user-login.md), [0020](../decisions/0020-server-api-and-sync.md), [0002](../decisions/0002-native-ipad-reader.md), [0003](../decisions/0003-swift-shell-not-capacitor.md), [0004](../decisions/0004-web-ui-vite-react.md), [0007](../decisions/0007-harness-pydantic-ai.md), [0008](../decisions/0008-no-mcp-in-core.md), [0009](../decisions/0009-single-vm-gvisor-sandbox.md), [0014](../decisions/0014-ios-builds-in-cloud.md), [0016](../decisions/0016-no-database-files-and-object-store.md)
+Decisions: [0018](../decisions/0018-hosting-on-existing-vps.md), [0019](../decisions/0019-single-user-login.md), [0020](../decisions/0020-server-api-and-sync.md), [0002](../decisions/0002-native-ipad-reader.md), [0003](../decisions/0003-swift-shell-not-capacitor.md), [0004](../decisions/0004-web-ui-vite-react.md), [0007](../decisions/0007-harness-pydantic-ai.md), [0008](../decisions/0008-no-mcp-in-core.md), [0009](../decisions/0009-single-vm-gvisor-sandbox.md), [0014](../decisions/0014-ios-builds-in-cloud.md), [0016](../decisions/0016-no-database-files-and-object-store.md), [0021](../decisions/0021-pdfium-not-pymupdf.md)
 
 ```
 iPad app (native Swift shell, iPadOS 17+)
@@ -18,11 +18,11 @@ PC browser (WEB): the same web UI + a pdf.js reader; ink shown read-only from *.
   ├─ Chat panel (streams; forwards client tools to whichever reader is active)
   ├─ Artifact editor: CodeMirror 6 (markdown) + KaTeX + sanitized SVG (DOMPurify)
   └─ Map: Excalidraw (pending spike S7)
-        │ HTTPS + WebSocket (per project: file-changed events, client-tool calls)
+        │ HTTPS + WebSocket (per project: file-changed events, client-tool calls); API: apps/server/README.md
 Server (Docker Compose on the existing VPS, its own Caddy on 443 for TLS: 0018; login: 0019; API and sync: 0020)
   FastAPI (Python)
-  ├─ Workspace service: git repos on a volume, auto-commit per turn, undo = revert AI commit
-  ├─ Ingest: PDF → object store; PyMuPDF page text → sources/<id>/pages/*.txt; TOC
+  ├─ Workspace service: git repos on a volume; one commit per AI turn, your edits batched; undo = revert a commit
+  ├─ Ingest: PDF → object store; PDFium page text → sources/<id>/pages/*.txt; page sizes, TOC
   ├─ Harness: pydantic-ai
   │     streaming, compaction, steering, untrusted fencing, cost ledger + caps, strategies ([05](05-tutor.md))
   │     models are pluggable; OpenRouter by default; prompt caching where the provider supports it

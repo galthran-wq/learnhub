@@ -50,6 +50,8 @@ def test_upload_extracts_pages_sizes_toc(client, project, settings):
     out = subprocess.run(["git", "-C", str(root), "grep", "-l", "quokka"], capture_output=True, text=True).stdout
     assert out.strip() == "sources/sicp-book/pages/0003.txt"
     assert not list(root.rglob("*.pdf"))  # PDF bytes are not in git
+    msg = client.get(f"/api/p/{project}/history").json()["commits"][0]["message"]
+    assert msg == "you: add source sicp-book"
 
     listed = client.get(f"/api/p/{project}/sources").json()
     assert [s["id"] for s in listed] == ["sicp-book"] and "sizes" not in listed[0]
