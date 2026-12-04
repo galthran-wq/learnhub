@@ -1,5 +1,7 @@
-import { useEffect, useRef } from "react";
-import { ChevronDown, FileText, Map as MapIcon, ListChecks, Brain, Upload, Plus } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { ChevronDown, ChevronRight, FileText, Map as MapIcon, ListChecks, Brain, Upload, Plus, Layers } from "lucide-react";
+import { MAP_TREE, countSubmaps, type MapNode } from "@/lib/maps";
+import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { renderThumb, type Book } from "@/lib/pdf";
 import type { Note } from "@/types";
@@ -43,10 +45,7 @@ export function Home({ book, lastPage, notes, onOpenBook, onOpenNote, onOpenMap,
         </Section>
 
         <Section title="Maps" action={<Button size="sm" variant="ghost" onClick={onMock}><Plus />New map</Button>}>
-          <Rows>
-            <Row icon={<MapIcon />} title="Book overview" meta="6 boxes · links into the book" onClick={() => onOpenMap("overview")} data-map="overview" />
-            <Row icon={<MapIcon />} title="Chapter 5: Conditionals and recursion" meta="submap" onClick={() => onOpenMap("ch5")} />
-          </Rows>
+          <Rows><MapTree nodes={MAP_TREE} depth={0} onOpen={onOpenMap} /></Rows>
         </Section>
 
         <Section title="Lists">
@@ -78,5 +77,27 @@ function Row({ icon, title, meta, onClick, ...rest }: { icon: React.ReactNode; t
     <button onClick={onClick} className="flex w-full items-center gap-3 px-4 py-3 text-left hover:bg-stone-50 [&_svg]:size-4 [&_svg]:text-stone-400" {...rest}>
       {icon}<span className="font-medium">{title}</span><span className="ml-auto truncate pl-4 text-[12.5px] text-stone-500">{meta}</span>
     </button>
+  );
+}
+
+function MapTree({ nodes, depth, onOpen }: { nodes: MapNode[]; depth: number; onOpen: (name: string) => void }) {
+  return <>{nodes.map(n => <MapRow key={n.name} n={n} depth={depth} onOpen={onOpen} />)}</>;
+}
+function MapRow({ n, depth, onOpen }: { n: MapNode; depth: number; onOpen: (name: string) => void }) {
+  const [open, setOpen] = useState(depth === 0);
+  const subs = countSubmaps(n);
+  return (
+    <>
+      <div className="flex w-full items-center gap-1 pr-4 hover:bg-stone-50" style={{ paddingLeft: 8 + depth * 22 }} data-map-row={n.name}>
+        {n.children.length > 0
+          ? <button aria-label={open ? "Collapse" : "Expand"} data-expand={n.name} onClick={() => setOpen(o => !o)} className="flex size-7 items-center justify-center rounded-md text-stone-400 hover:bg-stone-100 hover:text-stone-700"><ChevronRight className={cn("size-4 transition-transform", open && "rotate-90")} /></button>
+          : <span className="size-7" />}
+        <button onClick={() => onOpen(n.name)} data-map={n.name} className="flex min-w-0 flex-1 items-center gap-3 py-3 text-left [&_svg]:size-4 [&_svg]:text-stone-400">
+          {n.children.length ? <Layers /> : <MapIcon />}<span className="truncate font-medium">{n.title}</span>
+          <span className="ml-auto shrink-0 pl-4 text-[12.5px] text-stone-500">{n.boxes} boxes{subs ? ` · ${subs} submap${subs > 1 ? "s" : ""}` : ""}</span>
+        </button>
+      </div>
+      {open && <MapTree nodes={n.children} depth={depth + 1} onOpen={onOpen} />}
+    </>
   );
 }
