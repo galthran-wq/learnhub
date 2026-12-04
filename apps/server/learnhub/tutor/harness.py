@@ -33,6 +33,8 @@ from pydantic_ai.messages import (
     PartStartEvent,
     TextPart,
     TextPartDelta,
+    ToolCallPart,
+    ToolReturnPart,
     UserPromptPart,
 )
 from pydantic_ai.usage import UsageLimits
@@ -58,6 +60,8 @@ ON_SCREEN_CAP = 3000
 ANN_LIST_MAX = 12
 ANN_QUOTE_CHARS = 120
 ANN_COMMENT_CHARS = 300
+HISTORY_TOOLS_MAX = 12  # tool calls replayed per earlier assistant message (the latest ones)
+HISTORY_ARG_CHARS = 120  # each string argument of a replayed call, clipped
 
 
 class NotConfigured(Exception):
@@ -629,7 +633,10 @@ class Tutor:
         return "\n".join(out)
 
     def _history(self, chat: chatmod.Chat, exclude: str | None = None) -> list[ModelMessage]:
-        msgs = [m for m in chat.messages if m.get("id") != exclude and m.get("text")]
+        """The chat so far for the model: the recent messages, and before them the summary of older ones. An
+        assistant message's tool calls are replayed compactly (clipped arguments; the result as its one-line summary
+        and the id or path it made), so a follow-up like "move that highlight" knows what "that" is."""
+        msgs = [m for m in chat.messages if m.get("id") != exclude and (m.get("text") or m.get("tools"))]
         n = self.s.tutor_history_messages
         out: list[ModelMessage] = []
         if len(msgs) > n:
@@ -648,7 +655,8 @@ class Tutor:
                     t += "\n" + fence(q.get("quote", ""), kind="quote", source=q.get("source"), page=q.get("page"))
                 out.append(ModelRequest(parts=[UserPromptPart(content=t)]))
             else:
-                out.append(ModelResponse(parts=[TextPart(content=m["text"])]))
+                out.extend(_replayed_tools(m))
+                out.append(ModelResponse(parts=[TextPart(content=m.get("text") or "(no text)")]))
         return out
 
     # ---------------------------------------------------------------------------------------------- memory
@@ -719,6 +727,37 @@ class Tutor:
 
 
 # ---------------------------------------------------------------------------------------------------------- helpers
+def _replayed_tools(m: dict) -> list[ModelMessage]:
+    """An earlier assistant message's tool calls as a call/return pair for the history: the latest
+    HISTORY_TOOLS_MAX calls, string arguments clipped, each result one line ("done: p.66, annotation_id ann_…")."""
+    tools = [t for t in m.get("tools") or [] if isinstance(t, dict) and t.get("name")]
+    if not tools:
+        return []
+    skipped, tools = max(0, len(tools) - HISTORY_TOOLS_MAX), tools[-HISTORY_TOOLS_MAX:]
+
+    def clip(v):
+        if isinstance(v, str):
+            return _clip(v, HISTORY_ARG_CHARS)
+        if isinstance(v, list):
+            return [clip(x) for x in v[:8]]
+        if isinstance(v, dict):
+            return {k: clip(x) for k, x in v.items()}
+        return v
+
+    calls, returns = [], []
+    for i, t in enumerate(tools):
+        cid = f"h_{m.get('id', 'm')}_{i}"
+        calls.append(ToolCallPart(tool_name=t["name"], args=clip(t.get("args") or {}), tool_call_id=cid))
+        status = {"done": "done", "error": "error"}.get(t.get("status"), "not finished")
+        result = status + (f": {t['summary']}" if t.get("summary") else "")
+        for k, v in (t.get("ref") or {}).items():
+            result += f", {k} {v}"
+        if i == 0 and skipped:
+            result += f" ({skipped} earlier calls in this turn not shown)"
+        returns.append(ToolReturnPart(tool_name=t["name"], content=_clip(result, 300), tool_call_id=cid))
+    return [ModelResponse(parts=calls), ModelRequest(parts=returns)]
+
+
 def _clip(s: str, n: int) -> str:
     return s if len(s) <= n else s[: n - 1] + "…"
 

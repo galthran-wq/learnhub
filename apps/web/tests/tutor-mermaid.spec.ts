@@ -41,7 +41,9 @@ function fakeLlm() {
       const r = JSON.parse(body || "{}");
       calls.push(r);
       const msgs: any[] = r.messages ?? [];
-      const toolDone = msgs.some((m) => m.role === "tool");
+      // this turn only: earlier turns' tool calls are replayed in the history
+      const lastUser = msgs.map((m) => m.role).lastIndexOf("user");
+      const toolDone = msgs.slice(lastUser + 1).some((m) => m.role === "tool");
       const wantsTool = (r.tools ?? []).some((t: any) => t.function?.name === "map_add_mermaid") && !toolDone;
       const fanout = JSON.stringify(msgs.filter((m) => m.role === "user").at(-1) ?? "").includes("fan-out");
       const args = fanout ? { path: "fanout", mermaid: FANOUT } : { path: "chapter", mermaid: FLOW, near: "old1", links: { C: "lh://note/frames.md" } };

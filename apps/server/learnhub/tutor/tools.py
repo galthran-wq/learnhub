@@ -94,6 +94,9 @@ def _short(v, n: int = 300):
     return v
 
 
+REF_KEYS = ("annotation_id", "path")
+
+
 def tool(fn):
     """chat_tool events around a tool, and errors returned to the model rather than raised."""
 
@@ -137,6 +140,10 @@ def tool(fn):
         rec.update(status="done")
         if out.summary:
             rec["summary"] = out.summary
+        if isinstance(out.result, dict):  # what later turns may refer to ("move that highlight", "that note")
+            ref = {k: out.result[k] for k in REF_KEYS if isinstance(out.result.get(k), str) and out.result[k]}
+            if ref:
+                rec["ref"] = ref
         if out.action:
             d.actions.append(out.action)
         await d.emit("chat_tool", rec)

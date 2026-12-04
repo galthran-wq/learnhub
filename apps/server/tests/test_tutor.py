@@ -459,6 +459,60 @@ def test_turn_cost_counts_its_own_responses(client, project):
     assert len(lines) == 1 and "partial" not in lines[0] and lines[0]["requests"] == 1 and lines[0]["cost"] > 0
 
 
+def test_history_replays_earlier_tool_calls_compactly(client, project):
+    from pydantic_ai.messages import ModelResponse, ToolCallPart, ToolReturnPart
+
+    from learnhub.tutor import harness
+
+    upload_book(client, project)
+    long_body = "A note body. " * 100
+    script = Script(
+        [("highlight", {"source": "book", "page": 1, "quote": "That is called recursion"}),
+         ("create_note", {"title": "Recursion", "body": long_body})],
+        "Highlighted it and saved a note.",
+        "Moved.",
+    )  # fmt: skip
+    use_model(client, script)
+    with Device(client, project) as dev:
+        dev.on["highlight"] = lambda p: {"ok": True, "annotation_id": "ann_first"}
+        reply, events = dev.chat("highlight the definition and note it")
+        chat_id = reply["result"]["chat_id"]
+        dev.chat("move that highlight to the next sentence", chat_id=chat_id)
+    seen = script.seen[-1][0]  # the second turn's first request
+    calls = [p for m in seen if isinstance(m, ModelResponse) for p in m.parts if isinstance(p, ToolCallPart)]
+    returns = {p.tool_call_id: p for m in seen for p in getattr(m, "parts", []) if isinstance(p, ToolReturnPart)}
+    assert [c.tool_name for c in calls] == ["highlight", "create_note"]
+    hl, note = calls
+    assert hl.args_as_dict()["quote"] == "That is called recursion" and hl.args_as_dict()["page"] == 1
+    assert len(note.args_as_dict()["body"]) <= harness.HISTORY_ARG_CHARS  # clipped
+    assert returns[hl.tool_call_id].content == "done: p.1, annotation_id ann_first"
+    assert (
+        returns[note.tool_call_id].content.startswith("done: notes/")
+        and ", path notes/" in returns[note.tool_call_id].content
+    )
+    # in order: the user's message, the calls, their results, the answer's text, then this turn's message
+    kinds = [type(m).__name__ + ":" + type(m.parts[0]).__name__ for m in seen]
+    assert kinds[:5] == ["ModelRequest:UserPromptPart", "ModelResponse:ToolCallPart", "ModelRequest:ToolReturnPart",
+                         "ModelResponse:TextPart", "ModelRequest:UserPromptPart"]  # fmt: skip
+    assert seen[3].parts[0].content == "Highlighted it and saved a note."
+
+
+def test_history_tool_replay_is_capped():
+    from learnhub.tutor.harness import HISTORY_TOOLS_MAX, _replayed_tools
+
+    tools = [{"name": "read_pages", "args": {"source": "b", "start": i}, "status": "done", "summary": f"p.{i}"}
+             for i in range(HISTORY_TOOLS_MAX + 5)]  # fmt: skip
+    call, ret = _replayed_tools({"id": "a1", "tools": tools})
+    assert len(call.parts) == HISTORY_TOOLS_MAX and call.parts[-1].args["start"] == HISTORY_TOOLS_MAX + 4
+    assert "5 earlier calls" in ret.parts[0].content
+    assert (
+        _replayed_tools({"id": "a2", "tools": [{"name": "navigate", "args": {}, "status": "started"}]})[1]
+        .parts[0]
+        .content
+        == "not finished"
+    )
+
+
 def test_view_page(client, project):
     upload_book(client, project, rotate={2: 90})
     # ink on page 1 is composited into the render
