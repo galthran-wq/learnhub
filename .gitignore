@@ -10,3 +10,7 @@ DerivedData/
 prototypes/books/
 prototypes/*/node_modules/
 prototypes/*/dist/
+.env
+CREDENTIALS.txt
+apps/server/.pytest_cache/
+.ruff_cache/

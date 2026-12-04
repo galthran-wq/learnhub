@@ -1,0 +1,84 @@
+name: server
+
+# apps/server: lint, tests (with a real SeaweedFS for the S3 store) and the Docker image.
+
+on:
+  push:
+    branches: [main, "mvp/**"]
+    paths:
+      - "apps/server/**"
+      - "deploy/**"
+      - "compose.yaml"
+      - ".dockerignore"
+      - ".github/workflows/server.yml"
+  pull_request:
+    paths:
+      - "apps/server/**"
+      - "deploy/**"
+      - "compose.yaml"
+      - ".dockerignore"
+      - ".github/workflows/server.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: server-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: apps/server
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - run: uv sync --frozen
+      - name: lint
+        run: |
+          uv run ruff check .
+          uv run ruff format --check .
+      - name: start SeaweedFS (S3)
+        run: |
+          docker run -d --name seaweedfs -p 127.0.0.1:8333:8333 -e S3_ACCESS_KEY=ci -e S3_SECRET_KEY=ci-secret \
+            --entrypoint /bin/sh chrislusf/seaweedfs:4.56 -c 'umask 022;
+              printf "{\"identities\":[{\"name\":\"ci\",\"credentials\":[{\"accessKey\":\"%s\",\"secretKey\":\"%s\"}],\"actions\":[\"Admin\",\"Read\",\"Write\",\"List\"]}]}" "$S3_ACCESS_KEY" "$S3_SECRET_KEY" > /tmp/s3.json;
+              exec /entrypoint.sh server -dir=/data -s3 -s3.config=/tmp/s3.json -master.volumeSizeLimitMB=64 -volume.max=0 -ip.bind=0.0.0.0'
+          for i in $(seq 1 60); do
+            curl -s -o /dev/null http://127.0.0.1:8333/ && break
+            sleep 1
+          done
+      - name: pytest
+        env:
+          LEARNHUB_TEST_S3_ENDPOINT: http://127.0.0.1:8333
+          LEARNHUB_TEST_S3_ACCESS_KEY: ci
+          LEARNHUB_TEST_S3_SECRET_KEY: ci-secret
+        run: uv run pytest -v -rs
+      - if: failure()
+        run: docker logs seaweedfs | tail -50
+
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - name: compose config
+        run: docker compose config --quiet
+      - name: caddyfile
+        run: docker run --rm -v "$PWD/deploy/Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2.10 caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+      - name: build
+        run: docker build -f apps/server/Dockerfile -t learnhub-api:ci .
+      - name: smoke
+        run: |
+          docker run -d --name api -p 127.0.0.1:8000:8000 -e LEARNHUB_BLOB_BACKEND=fs -e LEARNHUB_BLOB_DIR=/tmp/blobs learnhub-api:ci
+          for i in $(seq 1 30); do curl -sf http://127.0.0.1:8000/api/health && break; sleep 1; done
+          curl -sf http://127.0.0.1:8000/ | grep -q learnhub
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8000/api/projects)" = 401
+          docker exec api python -m learnhub.admin totp-setup | grep -q '^otpauth://totp/'

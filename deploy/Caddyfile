@@ -1,0 +1,27 @@
+# Only 443 is ours on this host (port 80 belongs to another project): the certificate comes from
+# Let's Encrypt via the TLS-ALPN challenge, with no HTTP challenge and no http->https redirect.
+{
+	auto_https disable_redirects
+	servers {
+		protocols h1 h2
+	}
+}
+
+learnhub.5.9.39.154.sslip.io {
+	tls {
+		issuer acme {
+			disable_http_challenge
+		}
+	}
+	encode zstd gzip
+	request_body {
+		max_size 1100MB
+	}
+	reverse_proxy api:8000
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		Referrer-Policy same-origin
+		-Server
+	}
+}

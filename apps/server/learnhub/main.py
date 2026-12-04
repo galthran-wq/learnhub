@@ -1,0 +1,548 @@
+"""FastAPI app: login, projects, files and records, sources and blobs, history/undo, the live channel."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import hashlib
+import json
+import logging
+import mimetypes
+import re
+import secrets
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Response, UploadFile, WebSocket
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from pydantic import BaseModel, Field
+
+from . import sources as src
+from .auth import AuthStore, Session, client_ip, token_from
+from .blobs import BlobStore, make_store
+from .config import Settings, get_settings
+from .hub import Conn, Hub
+from .util import now_iso, slugify
+from .workspace import (
+    PROJECT_ID,
+    BadPath,
+    Conflict,
+    PreconditionRequired,
+    RecordError,
+    Workspace,
+)
+
+log = logging.getLogger("learnhub")
+SHA256 = re.compile(r"^[0-9a-f]{64}$")
+STATIC = Path(__file__).parent / "static"
+mimetypes.add_type("application/x-ndjson", ".jsonl")
+mimetypes.add_type("text/markdown", ".md")
+
+
+class LoginIn(BaseModel):
+    password: str = Field(max_length=1024)
+    totp: str | None = Field(default=None, max_length=16)
+    name: str | None = Field(default=None, max_length=100)
+
+
+class ProjectIn(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    id: str | None = Field(default=None, max_length=63)
+
+
+class UndoIn(BaseModel):
+    commit: str
+
+
+class State:
+    def __init__(self, s: Settings):
+        self.s = s
+        self.auth = AuthStore(s)
+        self.hub = Hub()
+        self.blobs: BlobStore = make_store(s)
+        self.blobs_ready = False
+        self.workspaces: dict[str, Workspace] = {}
+        self.tasks: set[asyncio.Task] = set()
+        self.create_lock = asyncio.Lock()
+
+    def spawn(self, coro) -> asyncio.Task:
+        t = asyncio.create_task(coro)
+        self.tasks.add(t)
+        t.add_done_callback(self.tasks.discard)
+        return t
+
+    def emitter(self, project: str):
+        async def emit(type_: str, payload: dict) -> None:
+            await self.hub.broadcast(project, type_, payload)
+
+        return emit
+
+    def workspace(self, project: str) -> Workspace:
+        if not PROJECT_ID.match(project):
+            raise HTTPException(404, "no such project")
+        ws = self.workspaces.get(project)
+        if ws is None:
+            root = self.s.repos_dir / project
+            if not (root / ".git").is_dir():
+                raise HTTPException(404, "no such project")
+            ws = Workspace(root, project, self.s.commit_quiet_seconds, self.emitter(project))
+            self.workspaces[project] = ws
+        return ws
+
+    async def ensure_blobs(self) -> None:
+        if not self.blobs_ready:
+            await asyncio.to_thread(self.blobs.ensure_ready)
+            self.blobs_ready = True
+
+
+# ---------------------------------------------------------------------------------------------------------------
+def create_app(settings: Settings | None = None) -> FastAPI:
+    s = settings or get_settings()
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        for d in (s.data_dir, s.repos_dir, s.data_dir / "tmp"):
+            d.mkdir(parents=True, exist_ok=True)
+        st.auth.bootstrap()
+        st.spawn(_startup_blobs(st))
+        st.spawn(_resume_sources(st))
+        yield
+        for t in list(st.tasks):
+            t.cancel()
+        for ws in st.workspaces.values():
+            with contextlib.suppress(Exception):
+                await ws.flush()
+
+    st = State(s)
+    app = FastAPI(title="learnhub", lifespan=lifespan, docs_url="/api/docs", openapi_url="/api/openapi.json")
+    app.state.lh = st
+
+    # --- auth plumbing ----------------------------------------------------------------------------------------
+    def set_cookie(resp: Response, token: str) -> None:
+        resp.set_cookie(
+            s.cookie_name, token, max_age=s.session_days * 86400, httponly=True, secure=s.cookie_secure,
+            samesite="lax", path="/",
+        )  # fmt: skip
+
+    @app.middleware("http")
+    async def auth_middleware(request: Request, call_next):
+        # cookie-authenticated writes must come from our own origin (on top of SameSite=Lax)
+        if request.method not in ("GET", "HEAD", "OPTIONS") and request.url.path.startswith("/api/"):
+            origin = request.headers.get("origin")
+            if origin and origin.split("://", 1)[-1] != request.headers.get("host", ""):
+                return JSONResponse({"detail": "cross-origin request refused"}, status_code=403)
+        response = await call_next(request)
+        refresh = getattr(request.state, "refresh_cookie", None)
+        if refresh:
+            set_cookie(response, refresh)
+        return response
+
+    def require_session(request: Request) -> Session:
+        tok = token_from(request, s.cookie_name)
+        sess, refreshed = st.auth.lookup(tok or "", client_ip(request))
+        if sess is None:
+            raise HTTPException(401, "login required")
+        if refreshed and sess.kind == "browser" and request.cookies.get(s.cookie_name) == tok:
+            request.state.refresh_cookie = tok  # sliding cookie
+        request.state.session = sess
+        return sess
+
+    auth = Depends(require_session)
+
+    def check_login(request: Request, body: LoginIn) -> str:
+        ip = client_ip(request)
+        st.auth.limiter.check(ip)
+        if not st.auth.verify_credentials(body.password, body.totp):
+            st.auth.limiter.failed(ip)
+            raise HTTPException(401, "wrong password or code")
+        st.auth.limiter.succeeded(ip)
+        return ip
+
+    @app.post("/api/auth/login")
+    def login(request: Request, body: LoginIn):
+        ip = check_login(request, body)
+        ua = request.headers.get("user-agent", "")
+        token, sess = st.auth.create_session("browser", body.name or _ua_name(ua), ip, ua)
+        resp = JSONResponse({"session": sess.public(sess.id)})
+        set_cookie(resp, token)
+        return resp
+
+    @app.post("/api/auth/device")
+    def device_login(request: Request, body: LoginIn):
+        ip = check_login(request, body)
+        ua = request.headers.get("user-agent", "")
+        token, sess = st.auth.create_session("device", body.name or "device", ip, ua)
+        return {"token": token, "session": sess.public(sess.id)}
+
+    @app.post("/api/auth/logout")
+    def logout(request: Request, sess: Session = auth):
+        st.auth.revoke(sess.id)
+        resp = JSONResponse({"ok": True})
+        resp.delete_cookie(s.cookie_name, path="/", secure=s.cookie_secure, httponly=True, samesite="lax")
+        return resp
+
+    @app.get("/api/auth/me")
+    def me(sess: Session = auth):
+        return {"session": sess.public(sess.id)}
+
+    @app.get("/api/auth/sessions")
+    def sessions(sess: Session = auth):
+        return [x.public(sess.id) for x in st.auth.list_sessions()]
+
+    @app.delete("/api/auth/sessions/{session_id}")
+    def revoke(session_id: str, sess: Session = auth):
+        if not st.auth.revoke(session_id):
+            raise HTTPException(404, "no such session")
+        return {"ok": True}
+
+    @app.get("/api/health")
+    def health():
+        return {"ok": True}
+
+    # --- projects ---------------------------------------------------------------------------------------------
+
+    def project_info(pid: str) -> dict:
+        root = s.repos_dir / pid
+        title = pid
+        with contextlib.suppress(OSError):
+            first = (root / "PROJECT.md").read_text().split("\n", 1)[0]
+            if first.startswith("# "):
+                title = first[2:].strip()
+        return {"id": pid, "title": title}
+
+    @app.get("/api/projects")
+    def list_projects(_: Session = auth):
+        if not s.repos_dir.is_dir():
+            return []
+        return [
+            project_info(p.name)
+            for p in sorted(s.repos_dir.iterdir())
+            if PROJECT_ID.match(p.name) and (p / ".git").is_dir()
+        ]
+
+    @app.post("/api/projects", status_code=201)
+    async def create_project(body: ProjectIn, _: Session = auth):
+        async with st.create_lock:
+            if body.id is not None:
+                if not PROJECT_ID.match(body.id):
+                    raise HTTPException(400, "id: lowercase letters, digits and dashes")
+                if (s.repos_dir / body.id).exists():
+                    raise HTTPException(409, "project exists")
+                pid = body.id
+            else:
+                base = slugify(body.title, "project")
+                pid, n = base, 2
+                while (s.repos_dir / pid).exists():
+                    pid, n = f"{base}-{n}", n + 1
+            ws = await Workspace.create(
+                s.repos_dir / pid, pid, body.title.strip(), s.commit_quiet_seconds, st.emitter(pid)
+            )
+            st.workspaces[pid] = ws
+            return {**project_info(pid), "head": await ws.head()}
+
+    # --- files ------------------------------------------------------------------------------------------------
+    def ws_of(project: str) -> Workspace:
+        return st.workspace(project)
+
+    def conflict_response(c: Conflict) -> Response:
+        headers = {"X-Exists": "1" if c.current is not None else "0"}
+        if c.sha:
+            headers["ETag"] = f'"{c.sha}"'
+        return Response(c.current or b"", status_code=412, headers=headers, media_type="application/octet-stream")
+
+    @app.get("/api/p/{project}/tree")
+    def tree(project: str, prefix: str = "", _: Session = auth):
+        try:
+            return ws_of(project).tree(prefix)
+        except BadPath as e:
+            raise HTTPException(400, "bad path") from e
+
+    @app.get("/api/p/{project}/file/{path:path}")
+    def get_file(project: str, path: str, request: Request, _: Session = auth):
+        try:
+            got = ws_of(project).read(path)
+        except BadPath as e:
+            raise HTTPException(400, "bad path") from e
+        if got is None:
+            raise HTTPException(404, "no such file")
+        data, sha = got
+        etag = f'"{sha}"'
+        headers = {"ETag": etag, "Cache-Control": "no-cache"}
+        inm = request.headers.get("if-none-match")
+        if inm and sha in [t.strip().removeprefix("W/").strip('"') for t in inm.split(",")]:
+            return Response(status_code=304, headers=headers)
+        mt = mimetypes.guess_type(path)[0] or "application/octet-stream"
+        if mt.startswith("text/") or mt in ("application/json", "application/x-ndjson"):
+            mt += "; charset=utf-8"
+        return Response(data, headers=headers, media_type=mt)
+
+    @app.put("/api/p/{project}/file/{path:path}")
+    async def put_file(project: str, path: str, request: Request, _: Session = auth):
+        ws = ws_of(project)
+        data = await request.body()
+        try:
+            sha, created = await ws.put(
+                path, data, request.headers.get("if-match"), request.headers.get("if-none-match"),
+                device=request.headers.get("x-device"),
+            )  # fmt: skip
+        except BadPath as e:
+            raise HTTPException(400, "bad path") from e
+        except PreconditionRequired as e:
+            raise HTTPException(428, "send If-Match: <sha> or If-None-Match: *") from e
+        except Conflict as c:
+            return conflict_response(c)
+        return JSONResponse(
+            {"path": path, "sha": sha}, status_code=201 if created else 200, headers={"ETag": f'"{sha}"'}
+        )
+
+    @app.delete("/api/p/{project}/file/{path:path}")
+    async def delete_file(project: str, path: str, request: Request, _: Session = auth):
+        ws = ws_of(project)
+        try:
+            await ws.delete(path, request.headers.get("if-match"), device=request.headers.get("x-device"))
+        except BadPath as e:
+            raise HTTPException(400, "bad path") from e
+        except PreconditionRequired as e:
+            raise HTTPException(428, "send If-Match: <sha>") from e
+        except Conflict as c:
+            if c.current is None:
+                raise HTTPException(404, "no such file") from None
+            return conflict_response(c)
+        return Response(status_code=204)
+
+    @app.post("/api/p/{project}/records/{path:path}")
+    async def records(project: str, path: str, request: Request, _: Session = auth):
+        ws = ws_of(project)
+        try:
+            body = await request.json()
+        except ValueError as e:
+            raise HTTPException(400, "body must be JSON") from e
+        ops = body.get("ops") if isinstance(body, dict) and "ops" in body else [body]
+        if not isinstance(ops, list) or not all(isinstance(o, dict) for o in ops):
+            raise HTTPException(400, "body: {op, id, record?} or {ops: [...]}")
+        try:
+            sha, results = await ws.records(path, ops, device=request.headers.get("x-device"))
+        except BadPath as e:
+            raise HTTPException(400, "bad path") from e
+        except RecordError as e:
+            raise HTTPException(e.status, e.message) from e
+        return JSONResponse({"path": path, "sha": sha, "results": results}, headers={"ETag": f'"{sha}"'})
+
+    # --- git ----------------------------------------------------------------------------------------------------
+
+    @app.get("/api/p/{project}/history")
+    async def history(project: str, limit: int = 50, path: str | None = None, _: Session = auth):
+        ws = ws_of(project)
+        try:
+            items = await ws.history(limit, path)
+        except BadPath as e:
+            raise HTTPException(400, "bad path") from e
+        return {"pending": sorted(ws.pending), "commits": items}
+
+    @app.post("/api/p/{project}/undo")
+    async def undo(project: str, body: UndoIn, _: Session = auth):
+        try:
+            return await ws_of(project).undo(body.commit)
+        except RecordError as e:
+            raise HTTPException(e.status, e.message) from e
+
+    @app.post("/api/p/{project}/commit")
+    async def commit_now(project: str, _: Session = auth):
+        """Commit your pending edits now instead of waiting for the quiet period."""
+        return {"commit": await ws_of(project).flush()}
+
+    # --- sources and blobs ----------------------------------------------------------------------------------------
+    @app.get("/api/p/{project}/sources")
+    def list_sources(project: str, _: Session = auth):
+        ws = ws_of(project)
+        out = []
+        base = ws.root / "sources"
+        if base.is_dir():
+            for d in sorted(base.iterdir()):
+                with contextlib.suppress(OSError, ValueError):
+                    meta = json.loads((d / "source.json").read_text())
+                    meta.pop("sizes", None)
+                    out.append(meta)
+        return out
+
+    @app.post("/api/p/{project}/sources")
+    async def upload_source(
+        project: str,
+        file: UploadFile = File(...),
+        title: str | None = Form(None),
+        id: str | None = Form(None),
+        _: Session = auth,
+    ):
+        ws = ws_of(project)
+        tmp = s.data_dir / "tmp" / f"upload-{secrets.token_hex(8)}.pdf"
+        h, size, limit = hashlib.sha256(), 0, s.max_upload_mb * 1024 * 1024
+        try:
+            with tmp.open("wb") as f:
+                while chunk := await file.read(1024 * 1024):
+                    if size == 0 and not chunk.startswith(b"%PDF-"):
+                        raise HTTPException(415, "not a PDF")
+                    size += len(chunk)
+                    if size > limit:
+                        raise HTTPException(413, f"larger than {s.max_upload_mb} MB")
+                    h.update(chunk)
+                    f.write(chunk)
+            if size == 0:
+                raise HTTPException(400, "empty file")
+            sha = h.hexdigest()
+            # the same PDF twice in one project -> the existing source
+            for d in sorted((ws.root / "sources").glob("*/source.json")):
+                with contextlib.suppress(OSError, ValueError):
+                    meta = json.loads(d.read_text())
+                    if meta.get("sha256") == sha:
+                        tmp.unlink(missing_ok=True)
+                        return JSONResponse({**meta, "existing": True}, status_code=200)
+            await st.ensure_blobs()
+            if not await asyncio.to_thread(st.blobs.exists, sha):
+                await asyncio.to_thread(st.blobs.put_file, sha, tmp, "application/pdf")
+            filename = Path(file.filename or "book.pdf").name
+            name = (title or "").strip() or Path(filename).stem
+            if id is not None and not PROJECT_ID.match(id):
+                raise HTTPException(400, "id: lowercase letters, digits and dashes")
+            base = id or slugify(name, "source")
+            sid, n = base, 2
+            while (ws.root / "sources" / sid).exists():
+                if id is not None:
+                    raise HTTPException(409, "source id exists")
+                sid, n = f"{base}-{n}", n + 1
+            meta = {
+                "v": 1, "id": sid, "title": name, "filename": filename, "sha256": sha, "size": size,
+                "blob": src.blob_url(sha), "status": "processing", "added": now_iso(),
+            }  # fmt: skip
+            if not (title or "").strip():
+                meta["title_from"] = "filename"  # replaced by the PDF's Title metadata if it has one
+            await ws.put(f"sources/{sid}/source.json", src.source_json(meta), None, "*")
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
+        st.spawn(src.process(ws, sid, tmp, st.emitter(project)))
+        return JSONResponse(meta, status_code=202)
+
+    @app.get("/api/p/{project}/sources/{source_id}")
+    def get_source(project: str, source_id: str, _: Session = auth):
+        got = ws_of(project).read(f"sources/{source_id}/source.json") if PROJECT_ID.match(source_id) else None
+        if got is None:
+            raise HTTPException(404, "no such source")
+        return Response(got[0], media_type="application/json", headers={"ETag": f'"{got[1]}"'})
+
+    @app.get("/api/blobs/{sha}")
+    async def get_blob(sha: str, request: Request, _: Session = auth):
+        if not SHA256.match(sha):
+            raise HTTPException(404, "no such blob")
+        await st.ensure_blobs()
+        size = await asyncio.to_thread(st.blobs.size, sha)
+        if size is None:
+            raise HTTPException(404, "no such blob")
+        headers = {
+            "ETag": f'"{sha}"',
+            "Cache-Control": "private, max-age=31536000, immutable",
+            "Accept-Ranges": "bytes",
+        }
+        if request.headers.get("if-none-match", "").strip('"') == sha:
+            return Response(status_code=304, headers=headers)
+        start = end = None
+        m = re.fullmatch(r"bytes=(\d*)-(\d*)", request.headers.get("range", "").strip())
+        if m and (m.group(1) or m.group(2)):
+            if m.group(1):
+                start = int(m.group(1))
+                end = min(int(m.group(2)), size - 1) if m.group(2) else size - 1
+            else:  # suffix range: the last N bytes
+                start, end = max(0, size - int(m.group(2))), size - 1
+            if start >= size or start > end:
+                return Response(status_code=416, headers={"Content-Range": f"bytes */{size}"})
+            headers["Content-Range"] = f"bytes {start}-{end}/{size}"
+            headers["Content-Length"] = str(end - start + 1)
+            status = 206
+        else:
+            headers["Content-Length"] = str(size)
+            status = 200
+        it = st.blobs.open(sha, start, end)
+
+        async def body():
+            while True:
+                chunk = await asyncio.to_thread(next, it, None)
+                if chunk is None:
+                    break
+                yield chunk
+
+        return StreamingResponse(body(), status_code=status, headers=headers, media_type="application/pdf")
+
+    # --- live channel -------------------------------------------------------------------------------------------
+    @app.get("/api/p/{project}/devices")
+    def devices(project: str, _: Session = auth):
+        ws_of(project)
+        return st.hub.devices(project)
+
+    @app.websocket("/api/p/{project}/ws")
+    async def live(websocket: WebSocket, project: str):
+        tok = token_from(websocket, s.cookie_name)
+        sess, _ = st.auth.lookup(tok or "", client_ip(websocket))
+        await websocket.accept()
+        if sess is None:
+            await websocket.close(code=4401, reason="login required")
+            return
+        try:
+            st.workspace(project)
+        except HTTPException:
+            await websocket.close(code=4404, reason="no such project")
+            return
+        conn = Conn(websocket, project, sess.id)
+        st.hub.add(conn)
+        await st.hub.run(conn)
+
+    # --- web build ----------------------------------------------------------------------------------------------
+    web_root = (s.web_dist if s.web_dist and (s.web_dist / "index.html").is_file() else STATIC).resolve()
+
+    @app.get("/{path:path}", include_in_schema=False)
+    def web(path: str):
+        if path.startswith("api/"):
+            raise HTTPException(404, "not found")
+        p = (web_root / path).resolve()
+        if path and p.is_file() and p.is_relative_to(web_root):
+            cache = "public, max-age=31536000, immutable" if "/assets/" in f"/{path}" else "no-cache"
+            return FileResponse(p, headers={"Cache-Control": cache})
+        return FileResponse(web_root / "index.html", headers={"Cache-Control": "no-cache"})
+
+    return app
+
+
+def _ua_name(ua: str) -> str:
+    for key, name in (("iPad", "iPad"), ("iPhone", "iPhone"), ("Firefox", "Firefox"), ("Edg/", "Edge"),
+                      ("Chrome", "Chrome"), ("Safari", "Safari"), ("curl", "curl")):  # fmt: skip
+        if key in ua:
+            return name
+    return "browser"
+
+
+async def _startup_blobs(st: State) -> None:
+    for attempt in range(30):
+        try:
+            await st.ensure_blobs()
+            return
+        except Exception as e:  # the object store may still be starting
+            if attempt == 29:
+                log.error("object store not reachable: %s", e)
+            await asyncio.sleep(2)
+
+
+async def _resume_sources(st: State) -> None:
+    """Sources left in `processing` by a restart: fetch the PDF back from the store and extract again."""
+    if not st.s.repos_dir.is_dir():
+        return
+    for sj in st.s.repos_dir.glob("*/sources/*/source.json"):
+        try:
+            meta = json.loads(sj.read_text())
+            if meta.get("status") != "processing":
+                continue
+            project = sj.parents[2].name
+            ws = st.workspace(project)
+            await st.ensure_blobs()
+            tmp = st.s.data_dir / "tmp" / f"resume-{secrets.token_hex(8)}.pdf"
+            await asyncio.to_thread(st.blobs.get_to_file, meta["sha256"], tmp)
+            await src.process(ws, meta["id"], tmp, st.emitter(project))
+        except Exception:
+            log.exception("could not resume %s", sj)

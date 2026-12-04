@@ -1,0 +1,17 @@
+**/node_modules
+**/.venv
+**/__pycache__
+**/.pytest_cache
+**/.ruff_cache
+.git
+.env
+CREDENTIALS.txt
+.data
+prototypes
+spikes
+docs
+apps/ipad
+apps/web/.workspace
+apps/web/out
+apps/web/test-results
+**/*.pdf

@@ -1,0 +1,59 @@
+# learnhub on one VPS (decision 0018): Caddy on 443 only (TLS-ALPN certificate), the api, SeaweedFS.
+# Secrets come from .env next to this file (see deploy/env.example). Deploy with deploy/deploy.sh.
+name: learnhub
+
+services:
+  caddy:
+    image: caddy:2.10
+    restart: unless-stopped
+    ports:
+      - "443:443"  # port 80 belongs to another project on this host: no HTTP challenge, no redirects
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+    depends_on:
+      - api
+
+  api:
+    build:
+      context: .
+      dockerfile: apps/server/Dockerfile
+    image: learnhub-api:latest
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      LEARNHUB_S3_ENDPOINT: http://seaweedfs:8333
+      LEARNHUB_S3_ACCESS_KEY: ${S3_ACCESS_KEY:-}
+      LEARNHUB_S3_SECRET_KEY: ${S3_SECRET_KEY:-}
+      NO_PROXY: seaweedfs,localhost,127.0.0.1
+    volumes:
+      - repos:/data/repos
+      - server-data:/data/server
+    depends_on:
+      - seaweedfs
+
+  seaweedfs:
+    image: chrislusf/seaweedfs:4.56
+    restart: unless-stopped
+    environment:
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:-}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:-}
+    # single node: master + volume + filer + S3 API; the S3 identity is written from the environment
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >-
+        umask 022;
+        printf '{"identities":[{"name":"learnhub","credentials":[{"accessKey":"%s","secretKey":"%s"}],"actions":["Admin","Read","Write","List","Tagging"]}]}'
+        "$$S3_ACCESS_KEY" "$$S3_SECRET_KEY" > /tmp/s3.json;
+        exec /entrypoint.sh server -dir=/data -s3 -s3.config=/tmp/s3.json
+        -master.volumeSizeLimitMB=1024 -volume.max=0 -ip.bind=0.0.0.0
+    volumes:
+      - blobs:/data
+
+volumes:
+  repos:
+  blobs:
+  server-data:
+  caddy-data:

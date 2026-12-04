@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>learnhub</title>
+<style>
+  body { font: 15px/1.5 system-ui, sans-serif; max-width: 640px; margin: 3rem auto; padding: 0 1rem; color: #222; }
+  h1 { font-size: 1.4rem; } input, button { font: inherit; padding: .35rem .6rem; }
+  form { display: flex; gap: .5rem; flex-wrap: wrap; margin: 1rem 0; } li { margin: .3rem 0; }
+  .muted { color: #777; } .err { color: #b00; } [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<h1>learnhub</h1>
+<p class="muted">Server is running. The app UI comes later; this page lets you log in and check the basics.</p>
+
+<form id="login" hidden>
+  <input id="pw" type="password" placeholder="Password" autocomplete="current-password" required>
+  <input id="totp" inputmode="numeric" placeholder="Code" autocomplete="one-time-code" size="7">
+  <button>Log in</button>
+</form>
+
+<div id="app" hidden>
+  <p>Logged in <span id="who" class="muted"></span> · <a href="#" id="logout">log out</a></p>
+  <h2>Projects</h2>
+  <ul id="projects"></ul>
+  <form id="newp"><input id="ptitle" placeholder="New project title" required><button>Create</button></form>
+  <form id="upload" hidden>
+    <select id="uproj"></select><input id="ufile" type="file" accept="application/pdf" required><button>Upload PDF</button>
+  </form>
+</div>
+<p id="msg" class="err"></p>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const api = async (path, opts = {}) => {
+  const r = await fetch(path, { credentials: "same-origin", ...opts });
+  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.status);
+  return r.status === 204 ? null : r.json();
+};
+const json = (body) => ({ method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+
+async function refresh() {
+  try {
+    const me = await api("/api/auth/me");
+    $("who").textContent = `(${me.session.name})`;
+    $("login").hidden = true; $("app").hidden = false;
+    const ps = await api("/api/projects");
+    $("projects").innerHTML = ""; $("uproj").innerHTML = "";
+    for (const p of ps) {
+      const li = document.createElement("li");
+      li.textContent = `${p.title} `;
+      const srcs = await api(`/api/p/${p.id}/sources`);
+      const span = document.createElement("span"); span.className = "muted";
+      span.textContent = srcs.map((s) => `${s.title} (${s.status}${s.pages ? ", " + s.pages + " p." : ""})`).join(", ");
+      li.append(span); $("projects").append(li);
+      $("uproj").append(new Option(p.title, p.id));
+    }
+    $("upload").hidden = !ps.length;
+  } catch { $("login").hidden = false; $("app").hidden = true; }
+}
+$("login").onsubmit = async (e) => {
+  e.preventDefault(); $("msg").textContent = "";
+  try { await api("/api/auth/login", json({ password: $("pw").value, totp: $("totp").value })); $("pw").value = ""; refresh(); }
+  catch (err) { $("msg").textContent = err.message; }
+};
+$("logout").onclick = async (e) => { e.preventDefault(); await api("/api/auth/logout", { method: "POST" }); refresh(); };
+$("newp").onsubmit = async (e) => {
+  e.preventDefault();
+  try { await api("/api/projects", json({ title: $("ptitle").value })); $("ptitle").value = ""; refresh(); }
+  catch (err) { $("msg").textContent = err.message; }
+};
+$("upload").onsubmit = async (e) => {
+  e.preventDefault();
+  const fd = new FormData(); fd.append("file", $("ufile").files[0]);
+  try { await api(`/api/p/${$("uproj").value}/sources`, { method: "POST", body: fd }); setTimeout(refresh, 1500); }
+  catch (err) { $("msg").textContent = err.message; }
+};
+refresh();
+</script>
+</body>
+</html>
