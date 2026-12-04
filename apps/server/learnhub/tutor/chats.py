@@ -1,7 +1,10 @@
 """Chats: `chats/<id>.jsonl` in the workspace, one JSON object per line (spec 02 §Thread, contract 11).
 
-Line 1 is the header `{type: "chat", v: 1, id, title, source?, created}`. Then, in order:
-- `{type: "message", id, role: "user", turn_id, text, quotes?, source?, device?, view_state?, at}`
+Line 1 is the header `{type: "chat", v: 1, id, title, source?, model?, created}` (`model`: the OpenRouter id the
+chat runs on, see models.py). Then, in order:
+- `{type: "message", id, role: "user", turn_id, text, quotes?, source?, device?, view_state?, steer?, at}`
+  (`steer: true`: sent while the turn `turn_id` was running and read by it mid-run, see steering.py; that turn's
+  assistant text is then split into one assistant message before and one after each steer, all with its turn_id)
 - `{type: "message", id, role: "assistant", turn_id, text, tools?: [{name, args, status, summary?}],
    skill?, walkthrough?: {active, step, total, title?}, suggestions?, stopped?, error?, model?, cost?, at}`
 - `{type: "summary", upto, text, at}`: older messages compacted for the model (the messages stay in the file)
@@ -39,6 +42,7 @@ class Chat:
     id: str
     title: str
     source: str | None = None
+    model: str | None = None
     created: str = field(default_factory=now_iso)
     entries: list[dict] = field(default_factory=list)
 
@@ -55,6 +59,8 @@ class Chat:
         h = {"type": "chat", "v": 1, "id": self.id, "title": self.title, "created": self.created}
         if self.source:
             h["source"] = self.source
+        if self.model:
+            h["model"] = self.model
         return h
 
     def dumps(self) -> bytes:
@@ -65,6 +71,8 @@ class Chat:
         out = {"id": self.id, "title": self.title, "updated": self.updated}
         if self.source:
             out["source"] = self.source
+        if self.model:
+            out["model"] = self.model
         return out
 
     def public(self) -> dict:
@@ -72,6 +80,8 @@ class Chat:
         out = {"id": self.id, "title": self.title, "created": self.created, "messages": msgs}
         if self.source:
             out["source"] = self.source
+        if self.model:
+            out["model"] = self.model
         return out
 
     def latest(self, kind: str) -> dict | None:
@@ -96,6 +106,7 @@ def parse(chat_id: str, data: bytes) -> Chat:
         id=chat_id,
         title=head.get("title") or "Chat",
         source=head.get("source"),
+        model=head.get("model") if isinstance(head.get("model"), str) else None,
         created=head.get("created") or now_iso(),
         entries=[x for x in body if isinstance(x, dict)],
     )

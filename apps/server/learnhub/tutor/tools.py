@@ -63,6 +63,7 @@ class Deps:
     walkthrough: dict | None = None
     suggestions: list[str] | None = None
     text_offset: Any = None  # () -> int: length of the assistant text so far (where a tool call sits in it)
+    steering: Any = None  # steering.Steering: messages the learner sends while this turn runs
 
     @property
     def project(self) -> str:

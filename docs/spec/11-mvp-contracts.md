@@ -19,30 +19,51 @@ Routes:
 ## Chat over the project WebSocket
 Client → server request `chat_send`:
 ```
-{chat_id?: string, text: string, quotes: [{source, page, quote, anchor?}], source?: string, device: string}
-→ reply {chat_id, turn_id}
+{chat_id?: string, text: string, quotes: [{source, page, quote, anchor?}], source?: string, device: string,
+ model?: string, msg_id?: string}
+→ reply {chat_id, turn_id, steer?: string}
 ```
+`model` sets the model of a chat the server doesn't have yet (see §Models); it is ignored for an existing chat. `msg_id` (`[A-Za-z0-9][A-Za-z0-9_-]{0,63}`) is the id the server stores the user message under; the web app sends one with steers.
 Server → client events (`id: ""`), all with `{chat_id, turn_id}`:
 - `chat_delta {text}`: streamed assistant text
-- `chat_tool {name, args, status: started|done|error, summary?, offset?}`: `offset` (added 2026-12-04) is where the call happened in the assistant text: the length of the text so far, counted after leading whitespace is trimmed
-- `chat_done {message}`: final assistant message (same shape as stored)
+- `chat_tool {name, args, status: started|done|error, summary?, offset?}`: `offset` (added 2026-12-04) is where the call happened in the assistant text: the length of the text so far, counted after leading whitespace is trimmed. After a steer (§Steering) it counts from the steer, because the text from there is a new assistant message.
+- `chat_steer {message}`: the running turn read a steer (below); `message` is the stored user message, `steer: true`
+- `chat_done {message, steers_unused?: [{id, text}]}`: final assistant message (same shape as stored)
 - `chat_error {code, message}`
 Client → server `chat_stop {chat_id, turn_id}`.
 
-REST: `GET /api/p/{p}/chats` → `[{id, title, source?, updated}]`; `GET /api/p/{p}/chats/{id}` → `{id, title, messages: [...]}`; `POST /api/p/{p}/chats {source?}` → new chat. Storage: `chats/<id>.jsonl` in the workspace.
+REST: `GET /api/p/{p}/chats` → `[{id, title, source?, model?, updated}]`; `GET /api/p/{p}/chats/{id}` → `{id, title, model?, messages: [...]}`; `POST /api/p/{p}/chats {source?, model?}` → new chat; `PATCH /api/p/{p}/chats/{id} {model}` → `{id, title, source?, model, updated}` (400 for a model not in the list). Storage: `chats/<id>.jsonl` in the workspace; the header line carries `model`.
+
+### Steering
+A `chat_send` for a chat whose turn is still running doesn't start a turn and doesn't stop the running one. Its message steers that turn:
+- The reply is `{chat_id, turn_id: <the running turn>, steer: <message id>}`.
+- The message waits until the turn's next model request (after the tool calls in flight). There the model reads it as a user message, right after the tool results. The server broadcasts `chat_steer {message}`.
+- The chat file stores the turn in the order things happened: the user message, the assistant text and tools up to the steer, the steer (`{role: "user", steer: true, turn_id}`), then the rest of the answer. All of them carry the turn's `turn_id`. Only the last assistant message has the turn-level fields (`model`, `cost`, `stopped`, `suggestions`, …) and is the one `chat_done` sends.
+- A steer that arrives after the turn's last model request is never read. `chat_done` lists it in `steers_unused`, and the client that sent it decides what happens: after a normal end it sends the text as a new turn; after `chat_stop` or an error it puts the text back in the composer. If the turn has already closed for steering but isn't saved yet, the server waits for it to finish and starts a normal turn (the reply has no `steer`).
+- `chat_stop` works as before. Steers the turn already read stay stored; unread ones come back in `steers_unused`.
+- Web UI: while the tutor answers, the composer stays open, showing Stop and, when there is text, Send. A steer shows as "Queued" under the streaming answer. On `chat_steer`, the answer so far is frozen above the steer and the rest streams below it.
+
+### Models
+The tutor model is chosen per chat:
+- `LEARNHUB_TUTOR_MODELS` lists the models the picker offers: comma-separated OpenRouter ids. The default is `moonshotai/kimi-k3.1-pro,deepseek/deepseek-v4.1-flash,x-ai/grok-4.7,qwen/qwen3.8-max-0902`. `LEARNHUB_TUTOR_MODEL` (default `moonshotai/kimi-k3.1-pro`) is the default until one is picked, and it is added to the list if it is missing.
+- `anthropic/`, `openai/` and `google/` models are never offered, even if listed: they return 403 for this account.
+- Names, prices and capabilities come from OpenRouter's `GET /api/v1/models`. They are cached in memory and in `<data_dir>/openrouter-models.json` for 6 h. Without a key or a network connection, the list shows bare ids with unknown prices.
+- A new chat takes the last model picked, kept in `<data_dir>/tutor.json` (else `LEARNHUB_TUTOR_MODEL`). The chat panel header has a small picker. It `PATCH`es the chat, and that pick also becomes the default for new chats. A chat whose model is no longer in the list runs on the default.
+- The cost ledger records each turn's model. The cost is what OpenRouter reports, else that model's catalog price, else `LEARNHUB_TUTOR_PRICE_INPUT/OUTPUT`.
+- The memory model (`LEARNHUB_TUTOR_MEMORY_MODEL`, default `deepseek/deepseek-v4.1-flash`) is global.
 
 Assistant message text is Markdown. Book references are links `lh://source/<id>?page=N&q=<quote>`; the UI renders them as page chips that navigate and highlight. Quotes the user attached are stored on the user message.
 
 Message shapes (added 2026-12-04 by the server build; everything beyond the original fields is optional):
-- user: `{id, role: "user", turn_id, text, quotes?, source?, device, view_state?, walkthrough?, at}`
-- assistant: `{id, role: "assistant", turn_id, text, tools?: [{name, args, status, summary?, offset?}], skill?, walkthrough?: {active, step, total, title?}, suggestions?: [string], stopped?, error?: {code, message}, cost?, at}`
+- user: `{id, role: "user", turn_id, text, quotes?, source?, device, view_state?, walkthrough?, steer?: true, at}`
+- assistant: `{id, role: "assistant", turn_id, text, tools?: [{name, args, status, summary?, offset?}], skill?, walkthrough?: {active, step, total, title?}, suggestions?: [string], stopped?, error?: {code, message}, model?, cost?, at}`
 - **Tool calls in the text:** `tools[].offset` is a character offset into `text` (as stored, after leading whitespace is trimmed). Clients split `text` at the offsets and show each run of consecutive calls as one collapsible line between the text segments (collapsed by default, a summary such as "Read pages 65–67, searched 2×"; expanded, one line per call built from `args` and `summary`; errors in red with `summary` as the reason). Calls without `offset` (older messages) go before the text.
 - **Page references:** every page or section the tutor mentions is an `lh://source` link (system prompt). Bare "p. 12", "pp. 25–28" or "page 12" left in an answer are linked by the server to the book in view (else the chat's book) before the message is stored; a range links to its first page.
 - **Chips:** `lh://` link chips are inline and wrap like words; link texts over 60 characters are clamped with "…" and the full text is in the tooltip.
 - **Walkthrough step controls:** when the latest assistant message has `walkthrough.active`, show "Step n of total" with Back / Next / ×. They send `chat_send` with `walkthrough: "prev" | "next" | "exit"` and a visible `text` ("Back", "Next", "Stop"). The iPad bridge's `walkthrough {active, step, total, title?}` is this object; `walkthrough_step {action}` maps to the same three values.
 - `suggestions`: quick replies; tapping one sends it as `text`.
-- `chat_error` codes: `not_configured` (message `Tutor not configured: add OPENROUTER_API_KEY`), `cost_cap`, `model_error`, `internal`. `chat_done` follows every turn that started, also after `chat_stop` (`stopped: true`) or an error. A `chat_send` while that chat is still answering gets the reply error `busy`.
-- `GET /api/tutor` → `{configured, model, memory_model, costs: {today, month, daily_cap, monthly_cap}, message}`.
+- `chat_error` codes: `not_configured` (message `Tutor not configured: add OPENROUTER_API_KEY`), `cost_cap`, `model_error`, `internal`. `chat_done` follows every turn that started, also after `chat_stop` (`stopped: true`) or an error. A `chat_send` while that chat is still answering steers the turn (§Steering). It no longer gets `busy`.
+- `GET /api/tutor` → `{configured, model, models: [{id, name, price_in, price_out, vision, tools}], memory_model, costs: {today, month, daily_cap, monthly_cap}, message}`. `model` is the default for new chats (the last pick). Prices are USD per million tokens, and any field the catalog doesn't know is `null`.
 
 ## Client tools (server → the device that sent the chat message)
 Sent as server→client WebSocket requests (`hub.request`). The web app answers them on PC; on iPad the web panel forwards them over the bridge to the native reader and returns the result.

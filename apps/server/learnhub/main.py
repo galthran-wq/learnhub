@@ -58,6 +58,11 @@ class UndoIn(BaseModel):
 
 class ChatIn(BaseModel):
     source: str | None = Field(default=None, max_length=63)
+    model: str | None = Field(default=None, max_length=120)
+
+
+class ChatPatch(BaseModel):
+    model: str = Field(max_length=120)
 
 
 class State:
@@ -484,8 +489,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     # --- tutor: chats (the turns themselves run over the live channel) ------------------------------------------
     @app.get("/api/tutor")
-    def tutor_status(_: Session = auth):
-        return st.tutor.status()
+    async def tutor_status(_: Session = auth):
+        return await st.tutor.status()
 
     @app.get("/api/p/{project}/chats")
     def list_chats(project: str, _: Session = auth):
@@ -503,8 +508,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def new_chat(project: str, body: ChatIn | None = None, _: Session = auth):
         ws = ws_of(project)
         try:
-            chat = await st.tutor.create_chat(ws, (body.source if body else None) or None)
+            chat = await st.tutor.create_chat(ws, (body.source if body else None) or None, body.model if body else None)
         except LookupError as e:
+            raise HTTPException(400, str(e)) from e
+        return chat.summary()
+
+    @app.patch("/api/p/{project}/chats/{chat_id}")
+    async def patch_chat(project: str, chat_id: str, body: ChatPatch, _: Session = auth):
+        ws = ws_of(project)
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", chat_id):
+            raise HTTPException(404, "no such chat")
+        try:
+            chat = await st.tutor.set_chat_model(ws, chat_id, body.model)
+        except LookupError as e:
+            raise HTTPException(404, str(e)) from e
+        except ValueError as e:
             raise HTTPException(400, str(e)) from e
         return chat.summary()
 

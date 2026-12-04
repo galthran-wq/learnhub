@@ -42,7 +42,7 @@ export interface SourceInfo {
 }
 export interface TreeEntry { path: string; sha: string; size: number }
 export interface RecordOp { op: "add" | "update" | "delete"; id: string; record?: Record<string, unknown> }
-export interface ChatSummary { id: string; title: string; source?: string; updated?: string }
+export interface ChatSummary { id: string; title: string; source?: string; model?: string; updated?: string }
 
 export const api = {
   async me() { const r = await req("GET", "/api/auth/me", { allow: [401] }); return r.ok ? json<{ session: unknown }>(r) : null; },
@@ -107,6 +107,8 @@ export const api = {
   },
 
   async chats(p: string) { return json<ChatSummary[]>(await req("GET", `/api/p/${encodeURIComponent(p)}/chats`)); },
-  async chat(p: string, id: string) { return json<{ id: string; title: string; messages: unknown[] }>(await req("GET", `/api/p/${encodeURIComponent(p)}/chats/${encodeURIComponent(id)}`)); },
-  async newChat(p: string, source?: string) { return json<ChatSummary>(await req("POST", `/api/p/${encodeURIComponent(p)}/chats`, { json: source ? { source } : {} })); },
+  async chat(p: string, id: string) { return json<{ id: string; title: string; model?: string; messages: unknown[] }>(await req("GET", `/api/p/${encodeURIComponent(p)}/chats/${encodeURIComponent(id)}`)); },
+  async newChat(p: string, source?: string, model?: string) { return json<ChatSummary>(await req("POST", `/api/p/${encodeURIComponent(p)}/chats`, { json: { ...(source ? { source } : {}), ...(model ? { model } : {}) } })); },
+  /** The chat's tutor model (the picker in the chat header); new chats default to the last one picked. */
+  async setChatModel(p: string, id: string, model: string) { return json<ChatSummary>(await req("PATCH", `/api/p/${encodeURIComponent(p)}/chats/${encodeURIComponent(id)}`, { json: { model } })); },
 };

@@ -341,37 +341,6 @@ def test_chat_stop(client, project):
     assert stored[-1]["stopped"] is True
 
 
-def test_busy_chat(client, project):
-    async def slow(messages, info):
-        await asyncio.sleep(1)
-        yield "ok"
-
-    from pydantic_ai.models.function import FunctionModel
-
-    client.app.state.lh.tutor.model_override = FunctionModel(stream_function=slow)
-    with Device(client, project) as dev:
-        dev.ws.send_json(
-            {"id": "a", "type": "chat_send", "payload": {"text": "one", "chat_id": "c-fixed", "device": "pc"}}
-        )
-        dev.ws.send_json(
-            {"id": "b", "type": "chat_send", "payload": {"text": "two", "chat_id": "c-fixed", "device": "pc"}}
-        )
-        replies = {}
-        while len(replies) < 2:
-            m = dev.ws.receive_json()
-            if m.get("id") in ("a", "b"):
-                replies[m["id"]] = m
-            elif str(m.get("id", "")).startswith("srv_"):
-                dev.answer(m)
-        assert replies["a"]["ok"] and replies["b"]["error"]["code"] == "busy"
-        while True:
-            m = dev.ws.receive_json()
-            if str(m.get("id", "")).startswith("srv_"):
-                dev.answer(m)
-            if m.get("type") == "chat_done":
-                break
-
-
 def test_cost_caps(client, project):
     st = client.app.state.lh
     use_model(client, Script("fine"))

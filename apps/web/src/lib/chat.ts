@@ -1,8 +1,11 @@
 // The client side of the chat contract (11 §Chat over the project WebSocket).
-//   chat_send {chat_id?, text, quotes, source?, device, walkthrough?: "prev"|"next"|"exit"} → {chat_id, turn_id}
-//   events chat_delta {text} · chat_tool {name, args, status, summary?, offset?} · chat_done {message} · chat_error {code, message}
+//   chat_send {chat_id?, text, quotes, source?, device, walkthrough?: "prev"|"next"|"exit", model?, msg_id?} → {chat_id, turn_id, steer?}
+//   events chat_delta {text} · chat_tool {name, args, status, summary?, offset?} · chat_steer {message} · chat_done {message, steers_unused?} · chat_error {code, message}
 //   chat_stop {chat_id, turn_id}; chat_done follows every started turn (stopped: true after chat_stop).
-// REST: GET/POST /api/p/{p}/chats, GET /api/p/{p}/chats/{id}, GET /api/tutor.
+// Steering: a message sent while the tutor answers goes to the running turn. It shows as "queued" under the answer
+// until the turn reads it (chat_steer); then the answer so far is frozen above it and the rest streams below. One the
+// turn never read (steers_unused) is sent as a turn of its own, or put back in the composer after a stop or an error.
+// REST: GET/POST /api/p/{p}/chats, GET/PATCH /api/p/{p}/chats/{id} ({model}), GET /api/tutor.
 import { api, type ChatSummary } from "./api";
 import { device, isIpad } from "./host";
 import { live } from "./live";
@@ -16,9 +19,12 @@ export interface Walkthrough { step: number; total: number; title?: string; acti
 export interface ChatMsg {
   id: string; role: "user" | "assistant" | "tool" | "system"; text: string; quotes?: ChatQuote[]; tools?: ToolLine[];
   walkthrough?: Walkthrough; suggestions?: string[]; stopped?: boolean; error?: { code: string; message: string }; at?: string; turnId?: string;
+  /** Sent while the tutor answered: "queued" until the running turn reads it, then "taken". */
+  steer?: "queued" | "taken";
 }
 interface Turn { turnId: string; text: string; tools: ToolLine[]; error?: { code: string; message: string } }
-export interface TutorStatus { configured: boolean; model?: string; message?: string; costs?: { today?: number; month?: number; daily_cap?: number; monthly_cap?: number } }
+export interface TutorModel { id: string; name: string; price_in: number | null; price_out: number | null; vision: boolean | null; tools: boolean | null }
+export interface TutorStatus { configured: boolean; model?: string; models?: TutorModel[]; message?: string; costs?: { today?: number; month?: number; daily_cap?: number; monthly_cap?: number } }
 
 interface ChatState {
   project: string | null;
@@ -31,10 +37,14 @@ interface ChatState {
   tray: ChatQuote[];
   walk: (Walkthrough & { chatId: string }) | null;
   tutor: TutorStatus | null; // null = unknown (or a server without the tutor)
+  models: Record<string, string>; // chat id → its tutor model (from the chat header)
+  newModel: string | null; // the model picked for the new chat that has no id yet
+  restore: string | null; // text of unread steers to put back in the composer (after a stop or an error)
 }
 
 export const chat = createStore<ChatState>({
   project: null, open: !isIpad && innerWidth >= 1280, chats: null, activeId: null, messages: {}, turns: {}, pendingNew: [], tray: [], walk: null, tutor: null,
+  models: {}, newModel: null, restore: null,
 });
 const set = (f: (s: ChatState) => Partial<ChatState>) => chat.set((s) => ({ ...s, ...f(s) }));
 
@@ -64,12 +74,13 @@ export function normalizeMessage(m: any): ChatMsg {
     quotes: Array.isArray(m?.quotes) ? m.quotes : undefined,
     walkthrough: w, suggestions: Array.isArray(m?.suggestions) ? m.suggestions.filter((x: unknown) => typeof x === "string") : undefined,
     stopped: !!m?.stopped, error: m?.error && typeof m.error === "object" ? m.error : undefined, at: m?.at, turnId: m?.turn_id,
+    steer: m?.steer ? "taken" : undefined,
   };
 }
 
 export function setChatProject(project: string) {
   if (chat.get().project === project) return;
-  set(() => ({ project, chats: null, activeId: null, messages: {}, turns: {}, pendingNew: [], walk: null }));
+  set(() => ({ project, chats: null, activeId: null, messages: {}, turns: {}, pendingNew: [], walk: null, models: {}, newModel: null }));
   void loadChats();
   void loadTutor();
   const l = live(project);
@@ -101,14 +112,44 @@ export function setChatProject(project: string) {
     if (!msg.tools?.length && turn?.tools.length) msg.tools = turn.tools;
     if (!msg.error && turn?.error) msg.error = turn.error;
     msg.turnId = msg.turnId ?? p.turn_id;
+    // steers this device sent that the turn never read
+    const unusedIds = new Set<string>(Array.isArray(p.steers_unused) ? p.steers_unused.map((u: { id: string }) => u.id) : []);
+    const unread = (chat.get().messages[id] ?? []).filter((m) => m.steer === "queued" && unusedIds.has(m.id));
     set((s) => {
-      const list = s.messages[id] ?? [];
+      const all = (s.messages[id] ?? []).filter((m) => !unread.includes(m));
+      // still-queued messages (their chat_send is still on its way) stay under the answer
+      const list = all.filter((m) => m.steer !== "queued");
+      const queued = all.filter((m) => m.steer === "queued");
       const i = p.turn_id ? list.findIndex((m) => m.role === "assistant" && m.turnId === p.turn_id) : -1;
-      if (i >= 0) { const prev = list[i]; const merged = { ...msg, text: msg.text || prev.text, error: msg.error ?? prev.error }; return { messages: { ...s.messages, [id]: list.map((m, k) => (k === i ? merged : m)) }, turns: { ...s.turns, [id]: undefined } }; }
-      return { messages: { ...s.messages, [id]: [...list, msg] }, turns: { ...s.turns, [id]: undefined } };
+      if (i >= 0) { const prev = list[i]; const merged = { ...msg, text: msg.text || prev.text, error: msg.error ?? prev.error }; return { messages: { ...s.messages, [id]: [...list.map((m, k) => (k === i ? merged : m)), ...queued] }, turns: { ...s.turns, [id]: undefined } }; }
+      return { messages: { ...s.messages, [id]: [...list, msg, ...queued] }, turns: { ...s.turns, [id]: undefined } };
     });
     updateWalk(id, msg);
     void loadChats();
+    if (unread.length) {
+      const text = unread.map((m) => m.text).join("\n\n");
+      const quotes = unread.flatMap((m) => m.quotes ?? []);
+      // after a stop or an error nothing is sent on its own: it goes back to the composer
+      if (msg.stopped || msg.error) set((s) => ({ restore: [s.restore, text].filter(Boolean).join("\n\n"), tray: [...quotes, ...s.tray] }));
+      else void send(text, { chatId: id, quotes });
+    }
+  });
+  // the running turn read a steer: freeze the answer so far above it; the rest of the answer streams below it
+  l.on("chat_steer", (p) => {
+    const id = p.chat_id as string;
+    if (!id || !p.message || doneTurns.has(p.turn_id)) return;
+    const steer: ChatMsg = { ...normalizeMessage(p.message), steer: "taken" };
+    set((s) => {
+      const turn = s.turns[id];
+      const all = (s.messages[id] ?? []).filter((m) => m.id !== steer.id);
+      const frozen: ChatMsg[] = turn && (turn.text.trim() || turn.tools.length) ? [{ id: mid(), role: "assistant", text: turn.text.trim(), tools: turn.tools.length ? turn.tools : undefined }] : [];
+      const list = all.filter((m) => m.steer !== "queued");
+      const queued = all.filter((m) => m.steer === "queued");
+      return {
+        messages: { ...s.messages, [id]: [...list, ...frozen, steer, ...queued] },
+        turns: turn ? { ...s.turns, [id]: { ...turn, text: "", tools: [] } } : s.turns,
+      };
+    });
   });
 }
 
@@ -142,8 +183,10 @@ export async function loadTutor() {
 export async function loadChats() {
   const p = chat.get().project;
   if (!p) return;
-  try { const list = await api.chats(p); set(() => ({ chats: list })); }
-  catch { set(() => ({ chats: [] })); }
+  try {
+    const list = await api.chats(p);
+    set((s) => ({ chats: list, models: { ...Object.fromEntries(list.filter((c) => c.model).map((c) => [c.id, c.model!])), ...s.models } }));
+  } catch { set(() => ({ chats: [] })); }
 }
 
 export async function openChat(id: string | null) {
@@ -153,7 +196,7 @@ export async function openChat(id: string | null) {
   try {
     const c = await api.chat(p, id);
     const msgs = (c.messages ?? []).map(normalizeMessage);
-    set((s) => ({ messages: { ...s.messages, [id]: msgs } }));
+    set((s) => ({ messages: { ...s.messages, [id]: msgs }, models: c.model ? { ...s.models, [id]: c.model } : s.models }));
     const lastAssistant = [...msgs].reverse().find((m) => m.role === "assistant");
     if (lastAssistant) updateWalk(id, lastAssistant);
     else if (chat.get().walk?.chatId === id) set(() => ({ walk: null }));
@@ -162,12 +205,32 @@ export async function openChat(id: string | null) {
 
 export async function newChat(source?: string) {
   const p = chat.get().project;
-  set(() => ({ activeId: null, pendingNew: [] }));
+  set(() => ({ activeId: null, pendingNew: [], newModel: null }));
   if (!p) return;
   try {
-    const c = await api.newChat(p, source ?? currentSource());
-    set((s) => ({ activeId: c.id, chats: [c, ...(s.chats ?? []).filter((x) => x.id !== c.id)], messages: { ...s.messages, [c.id]: [] } }));
+    const c = await api.newChat(p, source ?? currentSource()); // on the default model: the last one picked
+    const picked = chat.get().newModel; // picked while the chat was being created
+    set((s) => ({
+      activeId: c.id, chats: [c, ...(s.chats ?? []).filter((x) => x.id !== c.id)], messages: { ...s.messages, [c.id]: [] },
+      models: picked || c.model ? { ...s.models, [c.id]: (picked ?? c.model)! } : s.models, newModel: null,
+    }));
+    if (picked && picked !== c.model) void setModel(picked);
   } catch { /* the first chat_send creates it */ }
+}
+
+/** The tutor model of a chat (null = the new chat without an id): its own, else the default for new chats. */
+export function chatModel(s: ChatState, id: string | null): string | undefined {
+  return (id ? s.models[id] : s.newModel) ?? s.tutor?.model;
+}
+
+/** The model picker: the active chat runs on `model` from its next turn, and new chats default to it. */
+export async function setModel(model: string) {
+  const s = chat.get();
+  const id = s.activeId;
+  set((st) => ({ tutor: st.tutor ? { ...st.tutor, model } : st.tutor, ...(id ? { models: { ...st.models, [id]: model } } : { newModel: model }) }));
+  if (!s.project || !id) return;
+  try { await api.setChatModel(s.project, id, model); }
+  catch { /* a chat the server doesn't have yet: its first chat_send carries the model */ }
 }
 
 export function addQuote(q: ChatQuote) {
@@ -177,24 +240,34 @@ export function addQuote(q: ChatQuote) {
 export const removeQuote = (i: number) => set((s) => ({ tray: s.tray.filter((_, k) => k !== i) }));
 export const toggleChat = () => set((s) => ({ open: !s.open }));
 export const setChatOpen = (open: boolean) => set(() => ({ open }));
+export const takeRestore = () => { const r = chat.get().restore; if (r !== null) set(() => ({ restore: null })); return r; };
 
 /** Source the user is reading now (sent with chat_send). Set by the workspace (PC) or the shell's view_changed (iPad). */
 let currentSource: () => string | undefined = () => undefined;
 export function setCurrentSourceGetter(f: () => string | undefined) { currentSource = f; }
 
-export async function send(text: string, extra: { walkthrough?: "prev" | "next" | "exit" } = {}) {
+const newMsgId = () => "u_" + Array.from(crypto.getRandomValues(new Uint8Array(6)), (b) => b.toString(16).padStart(2, "0")).join("");
+
+/** Send a message. While the chat's turn is running it steers that turn instead of starting one. */
+export async function send(text: string, extra: { walkthrough?: "prev" | "next" | "exit"; chatId?: string; quotes?: ChatQuote[] } = {}) {
   const s = chat.get();
   const p = s.project;
   if (!p || !text.trim()) return;
-  const quotes = s.tray;
+  const { chatId, quotes: given, ...wire } = extra;
+  const quotes = given ?? s.tray;
+  const clearTray = given ? {} : { tray: [] };
+  const id = chatId ?? s.activeId;
+  if (id && s.turns[id]) return steer(p, id, text, quotes, clearTray);
   const user: ChatMsg = { id: mid(), role: "user", text, quotes: quotes.length ? quotes : undefined, at: new Date().toISOString() };
-  const id = s.activeId;
-  if (id) set((st) => ({ tray: [], messages: { ...st.messages, [id]: [...(st.messages[id] ?? []), user] }, turns: { ...st.turns, [id]: { turnId: "", text: "", tools: [] } } }));
-  else set((st) => ({ tray: [], pendingNew: [...st.pendingNew, user] }));
+  // a chat the server may not have yet takes the picked model
+  const model = !id || !(s.messages[id] ?? []).some((m) => m.role === "user") ? chatModel(s, id) : undefined;
+  if (id) set((st) => ({ ...clearTray, messages: { ...st.messages, [id]: [...(st.messages[id] ?? []), user] }, turns: { ...st.turns, [id]: { turnId: "", text: "", tools: [] } } }));
+  else set((st) => ({ ...clearTray, pendingNew: [...st.pendingNew, user] }));
   try {
-    const r = await live(p).request("chat_send", { ...(id ? { chat_id: id } : {}), text, quotes, source: currentSource(), device, ...extra });
+    const r = await live(p).request("chat_send", { ...(id ? { chat_id: id } : {}), text, quotes, source: currentSource(), device, ...(model ? { model } : {}), ...wire });
     const cid = r.chat_id as string;
-    if (!id) set((st) => ({ activeId: cid, pendingNew: [], messages: { ...st.messages, [cid]: [...st.pendingNew, ...(st.messages[cid] ?? [])] } }));
+    if (!id) set((st) => ({ activeId: cid, pendingNew: [], newModel: null, messages: { ...st.messages, [cid]: [...st.pendingNew, ...(st.messages[cid] ?? [])] } }));
+    if (model) set((st) => ({ models: { [cid]: model, ...st.models } }));
     set((st) => {
       if (doneTurns.has(r.turn_id)) return { turns: { ...st.turns, [cid]: undefined } };
       const t = st.turns[cid];
@@ -204,6 +277,27 @@ export async function send(text: string, extra: { walkthrough?: "prev" | "next" 
     const err: ChatMsg = { id: mid(), role: "system", text: e?.code === "unknown_type" ? "The tutor isn't available on this server yet." : errorText(e ?? {}), error: { code: e?.code ?? "error", message: String(e?.message ?? e) } };
     if (id) set((st) => ({ messages: { ...st.messages, [id]: [...(st.messages[id] ?? []), err] }, turns: { ...st.turns, [id]: undefined } }));
     else set((st) => ({ pendingNew: [...st.pendingNew, err] }));
+  }
+}
+
+/** A message for the running turn: on screen at once as "queued" under the answer, read at the turn's next step. */
+async function steer(p: string, id: string, text: string, quotes: ChatQuote[], clearTray: Partial<ChatState>) {
+  const user: ChatMsg = { id: newMsgId(), role: "user", text, quotes: quotes.length ? quotes : undefined, at: new Date().toISOString(), steer: "queued" };
+  set((st) => ({ ...clearTray, messages: { ...st.messages, [id]: [...(st.messages[id] ?? []), user] } }));
+  try {
+    const r = await live(p).request("chat_send", { chat_id: id, text, quotes, source: currentSource(), device, msg_id: user.id });
+    if (r.steer) return;
+    // the turn had already made its last request: the server waited for it, and this is a turn of its own
+    set((st) => {
+      const list = (st.messages[id] ?? []).filter((m) => m.id !== user.id);
+      return {
+        messages: { ...st.messages, [id]: [...list, { ...user, steer: undefined }] },
+        turns: { ...st.turns, [id]: doneTurns.has(r.turn_id) ? undefined : { turnId: r.turn_id, text: "", tools: [] } },
+      };
+    });
+  } catch (e: any) {
+    const err: ChatMsg = { id: mid(), role: "system", text: errorText(e ?? {}), error: { code: e?.code ?? "error", message: String(e?.message ?? e) } };
+    set((st) => ({ messages: { ...st.messages, [id]: [...(st.messages[id] ?? []).map((m) => (m.id === user.id ? { ...m, steer: undefined } : m)), err] } }));
   }
 }
 

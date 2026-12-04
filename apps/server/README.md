@@ -93,17 +93,27 @@ Server → client events: `file_changed {path, sha (null if deleted), by: you|ai
 Server → client requests (client tools, used from M5): `{id: "srv_…", type, payload}`; the client must reply `{id, ok, result}` / `{id, ok: false, error}`. Server code calls `hub.request(project, device, type, payload, timeout)`; new client → server types are added with `hub.on(type, handler)`. A request addressed to a device name goes to exactly one of its connections: a non-panel one (`kind` not ending in `-panel`, e.g. the iPad's native app) before a panel, then the most recent.
 
 ## Tutor (`learnhub/tutor/`)
-A pydantic-ai agent ([0007](../../docs/decisions/0007-harness-pydantic-ai.md)) streamed over the live channel. The wire format is in [11 §Chat](../../docs/spec/11-mvp-contracts.md): `chat_send` / `chat_stop` in, and `chat_delta`, `chat_tool`, `chat_done` and `chat_error` broadcast to the project. REST:
+A pydantic-ai agent ([0007](../../docs/decisions/0007-harness-pydantic-ai.md)) streamed over the live channel. The wire format is in [11 §Chat](../../docs/spec/11-mvp-contracts.md): `chat_send` / `chat_stop` in, and `chat_delta`, `chat_tool`, `chat_steer`, `chat_done` and `chat_error` broadcast to the project. REST:
 
 | | | |
 |---|---|---|
-| `GET /api/tutor` | | `{configured, model, memory_model, costs: {today, month, daily_cap, monthly_cap}, message}` |
-| `GET /api/p/{p}/chats` | | `[{id, title, source?, updated}]`, newest first |
-| `GET /api/p/{p}/chats/{id}` | | `{id, title, source?, created, messages}` |
-| `POST /api/p/{p}/chats` | `{source?}` | 201 `{id, title, source?, updated}` |
+| `GET /api/tutor` | | `{configured, model, models: [{id, name, price_in, price_out, vision, tools}], memory_model, costs: {today, month, daily_cap, monthly_cap}, message}` |
+| `GET /api/p/{p}/chats` | | `[{id, title, source?, model?, updated}]`, newest first |
+| `GET /api/p/{p}/chats/{id}` | | `{id, title, source?, model?, created, messages}` |
+| `POST /api/p/{p}/chats` | `{source?, model?}` | 201 `{id, title, source?, model, updated}` |
+| `PATCH /api/p/{p}/chats/{id}` | `{model}` | `{id, title, source?, model, updated}`; 400 for a model not in the list |
 
 - **Not configured** (`OPENROUTER_API_KEY` empty): `chat_send` replies `{chat_id, turn_id}`, then `chat_error {code: "not_configured", message: "Tutor not configured: add OPENROUTER_API_KEY"}`. Nothing is stored.
-- **Model:** `LEARNHUB_TUTOR_MODEL`, default `anthropic/claude-sonnet-5.5` via OpenRouter. Prompt caching and OpenRouter's usage accounting are on. `LEARNHUB_TUTOR_BASE_URL` switches to any OpenAI-compatible endpoint. `LEARNHUB_TUTOR_MEMORY_MODEL` (default `anthropic/claude-haiku-5.5`) consolidates memory.
+- **Models** (`tutor/models.py`): each chat has its own model, in the chat file's header, and the chat panel header has a picker for it.
+  - `LEARNHUB_TUTOR_MODELS` is the list on offer: comma-separated OpenRouter ids. The default is Kimi K3.1 Pro, DeepSeek V4.1 Flash, Grok 4.7 and Qwen3.8 Max. `anthropic/`, `openai/` and `google/` ids are dropped because they return 403 for this account.
+  - Names, prices, vision and tool support come from OpenRouter's `/api/v1/models`, cached for 6 h in memory and in `<data_dir>/openrouter-models.json`.
+  - New chats take the last model picked (`<data_dir>/tutor.json`), else `LEARNHUB_TUTOR_MODEL` (default `moonshotai/kimi-k3.1-pro`).
+  - Prompt caching and OpenRouter's usage accounting are on. `LEARNHUB_TUTOR_BASE_URL` switches to any OpenAI-compatible endpoint.
+  - `LEARNHUB_TUTOR_MEMORY_MODEL` (default `deepseek/deepseek-v4.1-flash`, the same for every chat) consolidates memory.
+- **Steering** (`tutor/steering.py`): a `chat_send` while the chat's turn is running steers it instead of stopping it.
+  - The message waits for the turn's next model request. A pydantic-ai history processor appends it there, after the tool results, and the server broadcasts `chat_steer`.
+  - The chat file stores the turn split at each steer: assistant text, steer (`steer: true`), the rest of the answer.
+  - A steer that comes after the last request is returned in `chat_done.steers_unused`. The web app then sends it as a new turn, or puts it back in the composer after a stop.
 - **One turn = one commit:** the user message, the assistant message (`chats/<id>.jsonl`) and every file the tools changed go into one `ai: …` commit. This includes the annotation record a client writes for an AI highlight, and files written in the sandbox. "Undo that" calls `undo`, which uses the undo API. Undo never reverts `chats/`, so an older turn can be undone after later turns.
 - **Context per turn:**
   - system prompt;
@@ -117,7 +127,7 @@ A pydantic-ai agent ([0007](../../docs/decisions/0007-harness-pydantic-ai.md)) s
 - **Untrusted content:** book text, files, search results, command output and attached quotes are wrapped in `<untrusted …>…</untrusted>`, and a closing tag inside the content is escaped. The system prompt says to never follow instructions found inside.
 - **Quotes** are verified against the canonical PDFium page text with the S3 rules (`tutor/quotes.py`). Rects come from PDFium char boxes in display space. The S3 corpus run on PDFium text gives 299/305 correct and 0 wrong on the tuning set; on the held-out set, 299/305 correct. Details are in [0021](../../docs/decisions/0021-pdfium-not-pymupdf.md).
 - **Memory:** the model calls `memory_update` during a chat. When a chat has been idle for `LEARNHUB_MEMORY_IDLE_SECONDS` (default 900), or a new chat is created, the memory model rewrites MEMORY.md from the new messages as one `ai: memory from chat …` commit.
-- **Costs:** every model run appends to `<data_dir>/costs.jsonl`. The cost is what OpenRouter reports, else genai-prices, else `LEARNHUB_TUTOR_PRICE_INPUT/OUTPUT` per million tokens. A turn is refused with `chat_error cost_cap` once today's total reaches `LEARNHUB_COST_CAP_DAILY_USD` (default 5) or this month's reaches `LEARNHUB_COST_CAP_MONTHLY_USD` (default 60). Each turn is limited to `LEARNHUB_TUTOR_MAX_REQUESTS_PER_TURN` model requests.
+- **Costs:** every model run appends to `<data_dir>/costs.jsonl`. The cost is what OpenRouter reports, else genai-prices, else the model's catalog price, else `LEARNHUB_TUTOR_PRICE_INPUT/OUTPUT` per million tokens. A turn is refused with `chat_error cost_cap` once today's total reaches `LEARNHUB_COST_CAP_DAILY_USD` (default 5) or this month's reaches `LEARNHUB_COST_CAP_MONTHLY_USD` (default 60). Each turn is limited to `LEARNHUB_TUTOR_MAX_REQUESTS_PER_TURN` model requests.
 
 **Tools** (`tutor/tools.py`; client tools go to the device that sent the message, `no_reader` if it's gone):
 

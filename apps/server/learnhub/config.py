@@ -47,8 +47,10 @@ class Settings(BaseSettings):
     openrouter_api_key: str | None = Field(
         default=None, validation_alias=AliasChoices("OPENROUTER_API_KEY", "LEARNHUB_OPENROUTER_API_KEY")
     )
-    tutor_model: str = "anthropic/claude-sonnet-5.5"
-    tutor_memory_model: str = "anthropic/claude-haiku-5.5"  # memory consolidation and chat compaction
+    tutor_model: str = "moonshotai/kimi-k3.1-pro"  # the default for new chats until the learner picks another
+    # the models the learner can pick from (OpenRouter ids); anthropic/, openai/ and google/ are never offered (403)
+    tutor_models: str = "moonshotai/kimi-k3.1-pro,deepseek/deepseek-v4.1-flash,x-ai/grok-4.7,qwen/qwen3.8-max-0902"
+    tutor_memory_model: str = "deepseek/deepseek-v4.1-flash"  # memory consolidation and chat compaction (global)
     tutor_base_url: str = "https://openrouter.ai/api/v1"
     # USD per million tokens, used only when the provider reports no cost (OpenRouter does)
     tutor_price_input: float = 2.0

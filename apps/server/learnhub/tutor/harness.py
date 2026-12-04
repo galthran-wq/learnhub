@@ -1,8 +1,11 @@
 """The tutor harness (decision 0007): a pydantic-ai agent, streamed over the project WebSocket (contract 11).
 
-Client -> server: `chat_send {chat_id?, text, quotes, source?, device, walkthrough?}` -> `{chat_id, turn_id}`,
-`chat_stop {chat_id, turn_id}`. Server -> clients (broadcast): `chat_delta`, `chat_tool`, `chat_done`, `chat_error`,
-all with `{chat_id, turn_id}`.
+Client -> server: `chat_send {chat_id?, text, quotes, source?, device, walkthrough?, model?, msg_id?}` ->
+`{chat_id, turn_id, steer?}`, `chat_stop {chat_id, turn_id}`. Server -> clients (broadcast): `chat_delta`, `chat_tool`,
+`chat_steer`, `chat_done`, `chat_error`, all with `{chat_id, turn_id}`.
+
+A `chat_send` while the chat's turn is running steers it (steering.py): the message is read at the model's next
+request, broadcast as `chat_steer`, and stored between the assistant text before and after it.
 
 A turn: the user message and the assistant message are written to `chats/<id>.jsonl` inside `Workspace.ai_turn`, so
 the turn, and everything its tools changed, is one `ai: …` commit. Costs go to the ledger; caps are checked before
@@ -17,9 +20,11 @@ import contextlib
 import json
 import logging
 import secrets
+from dataclasses import dataclass
 
 from pydantic import BaseModel
 from pydantic_ai import Agent, AgentRunResultEvent
+from pydantic_ai.capabilities import ProcessHistory
 from pydantic_ai.messages import (
     ModelMessage,
     ModelRequest,
@@ -37,11 +42,13 @@ from ..util import now_iso
 from . import chats as chatmod
 from .ledger import CostCapReached, Ledger, run_cost
 from .links import link_pages
+from .models import Models
 from .pdf import Pdfs
 from .prompts import CONSOLIDATE, SYSTEM
 from .quotes import display_text
 from .sandbox import Sandbox
 from .skills import load_skills, slash_command
+from .steering import Steering, steer_processor
 from .tools import TOOLS, Deps, fence
 
 log = logging.getLogger("learnhub.tutor")
@@ -62,6 +69,13 @@ class Consolidated(BaseModel):
     summary: str | None = None
 
 
+@dataclass
+class Running:
+    turn_id: str
+    task: asyncio.Task
+    steering: Steering
+
+
 class Tutor:
     def __init__(self, state):
         self.st = state
@@ -69,10 +83,13 @@ class Tutor:
         self.ledger = Ledger(self.s.data_dir / "costs.jsonl", self.s.cost_cap_daily_usd, self.s.cost_cap_monthly_usd)
         self.pdfs = Pdfs(state)
         self.sandbox = Sandbox(self.s)
-        self.agent: Agent[Deps, str] = Agent(deps_type=Deps, tools=TOOLS, name="tutor")
+        self.models = Models(self.s)
+        self.agent: Agent[Deps, str] = Agent(deps_type=Deps, tools=TOOLS, name="tutor",
+                                             capabilities=[ProcessHistory(steer_processor)])  # fmt: skip
         self.model_override = None  # tests: a pydantic-ai TestModel / FunctionModel
+        self.model_overrides: dict[str, object] = {}  # tests: per model id
         self.memory_model_override = None
-        self.running: dict[tuple[str, str], tuple[str, asyncio.Task]] = {}
+        self.running: dict[tuple[str, str], Running] = {}
         self.idle: dict[tuple[str, str], asyncio.TimerHandle | asyncio.Task] = {}
         state.hub.on("chat_send", self.on_chat_send)
         state.hub.on("chat_stop", self.on_chat_stop)
@@ -80,11 +97,17 @@ class Tutor:
     # ---------------------------------------------------------------------------------------------- config
     @property
     def configured(self) -> bool:
-        return self.model_override is not None or bool((self.s.openrouter_api_key or "").strip())
+        return (
+            self.model_override is not None
+            or bool(self.model_overrides)
+            or bool((self.s.openrouter_api_key or "").strip())
+        )
 
     def model(self, name: str | None = None, memory: bool = False):
         if memory and self.memory_model_override is not None:
             return self.memory_model_override
+        if name in self.model_overrides:
+            return self.model_overrides[name]
         if self.model_override is not None:
             return self.model_override
         key = (self.s.openrouter_api_key or "").strip()
@@ -115,10 +138,12 @@ class Tutor:
     def skills(self, ws):
         return load_skills(ws.root)
 
-    def status(self) -> dict:
+    async def status(self) -> dict:
+        await self.models.refresh()
         return {
             "configured": self.configured,
-            "model": self.s.tutor_model,
+            "model": self.models.default(),  # the default for new chats: the last one picked
+            "models": self.models.list(),
             "memory_model": self.s.tutor_memory_model,
             "costs": self.ledger.totals(),
             "message": None if self.configured else NOT_CONFIGURED,
@@ -128,14 +153,14 @@ class Tutor:
         await self.st.hub.broadcast(project, type_, payload)
 
     # ---------------------------------------------------------------------------------------------- chats (REST)
-    async def create_chat(self, ws, source: str | None = None) -> chatmod.Chat:
+    async def create_chat(self, ws, source: str | None = None, model: str | None = None) -> chatmod.Chat:
         title = "New chat"
         if source:
             got = ws.read(f"sources/{source}/source.json")
             if got is None:
                 raise LookupError(f"no source {source!r}")
             title = f"Chat: {json.loads(got[0]).get('title') or source}"[:80]
-        chat = chatmod.Chat(id=chatmod.new_id(), title=title, source=source)
+        chat = chatmod.Chat(id=chatmod.new_id(), title=title, source=source, model=self._pick(model))
         await ws.put(chatmod.chat_path(chat.id), chat.dumps(), if_none_match="*")
         # starting a new chat is a good moment to consolidate the idle ones
         for (project, cid), h in list(self.idle.items()):
@@ -143,6 +168,27 @@ class Tutor:
                 h.cancel()
                 self.idle.pop((project, cid), None)
                 self.st.spawn(self.consolidate(ws, cid))
+        return chat
+
+    def _pick(self, model: str | None) -> str:
+        """The model for a new chat: the one asked for (and remembered as the next default) if allowed."""
+        if model and self.models.resolve(model) == model:
+            self.models.remember(model)
+            return model
+        return self.models.default()
+
+    async def set_chat_model(self, ws, chat_id: str, model: str) -> chatmod.Chat:
+        """The chat panel's model picker: the chat runs on `model` from its next turn; new chats default to it."""
+        if self.models.resolve(model) != model:
+            raise ValueError(f"model not allowed: {model}")
+        got = ws.read(chatmod.chat_path(chat_id))
+        chat = chatmod.load(ws, chat_id) if got else None
+        if chat is None:
+            raise LookupError("no such chat")
+        self.models.remember(model)
+        if chat.model != model:
+            chat.model = model
+            await ws.put(chatmod.chat_path(chat.id), chat.dumps(), if_match=got[1])
         return chat
 
     # ---------------------------------------------------------------------------------------------- WebSocket
@@ -159,9 +205,20 @@ class Tutor:
         device = str(p.get("device") or conn.device or conn.id)
         if chat_id is not None and (not isinstance(chat_id, str) or not _valid_chat_id(chat_id)):
             raise ToolError("bad_request", "bad chat_id")
+        msg_id = p.get("msg_id") if isinstance(p.get("msg_id"), str) and _valid_chat_id(p["msg_id"]) else None
+        cur = self.running.get((conn.project, chat_id)) if chat_id else None
+        if cur is not None:
+            steer = {
+                "type": "message", "id": msg_id or chatmod.new_msg_id("u"), "role": "user", "turn_id": cur.turn_id,
+                "text": text, "at": now_iso(), "device": device, "steer": True,
+            }  # fmt: skip
+            if quotes:
+                steer["quotes"] = [_clean_quote(q) for q in quotes[:20] if isinstance(q, dict)]
+            if cur.steering.offer(steer):
+                return {"chat_id": chat_id, "turn_id": cur.turn_id, "steer": steer["id"]}
+            # the run has made its last request: once it is saved, this message is a turn of its own
+            await asyncio.wait([cur.task])
         turn_id = "t_" + secrets.token_hex(6)
-        if chat_id and (conn.project, chat_id) in self.running:
-            raise ToolError("busy", "the tutor is still answering in this chat; send chat_stop first")
         if not self.configured:
             chat_id = chat_id or chatmod.new_id()
             self.st.spawn(self.emit(conn.project, "chat_error",
@@ -183,14 +240,14 @@ class Tutor:
         chat = chatmod.load(ws, chat_id) if chat_id else None
         if chat_id and chat is None:
             # an id the client made up (new chat started from the UI): create it with that id
-            chat = chatmod.Chat(id=chat_id, title="New chat", source=source)
+            chat = chatmod.Chat(id=chat_id, title="New chat", source=source, model=self._pick(p.get("model")))
         if chat is None:
-            chat = chatmod.Chat(id=chatmod.new_id(), title="New chat", source=source)
+            chat = chatmod.Chat(id=chatmod.new_id(), title="New chat", source=source, model=self._pick(p.get("model")))
         if source and not chat.source:
             chat.source = source
         user = {
-            "type": "message", "id": chatmod.new_msg_id("u"), "role": "user", "turn_id": turn_id, "text": text,
-            "at": now_iso(), "device": device,
+            "type": "message", "id": msg_id or chatmod.new_msg_id("u"), "role": "user", "turn_id": turn_id,
+            "text": text, "at": now_iso(), "device": device,
         }  # fmt: skip
         if quotes:
             user["quotes"] = [_clean_quote(q) for q in quotes[:20] if isinstance(q, dict)]
@@ -204,8 +261,9 @@ class Tutor:
         h = self.idle.pop(key, None)
         if h:
             h.cancel()
-        task = asyncio.get_running_loop().create_task(self.run_turn(ws, chat, user, device))
-        self.running[key] = (turn_id, task)
+        steering = Steering(prompt=_steer_prompt)
+        task = asyncio.get_running_loop().create_task(self.run_turn(ws, chat, user, device, steering))
+        self.running[key] = Running(turn_id, task, steering)
         self.st.tasks.add(task)
         task.add_done_callback(self.st.tasks.discard)
         return {"chat_id": chat.id, "turn_id": turn_id}
@@ -213,15 +271,16 @@ class Tutor:
     async def on_chat_stop(self, conn: Conn, p: dict) -> dict:
         key = (conn.project, str(p.get("chat_id") or ""))
         cur = self.running.get(key)
-        if cur is None or (p.get("turn_id") and p["turn_id"] != cur[0]):
+        if cur is None or (p.get("turn_id") and p["turn_id"] != cur.turn_id):
             return {"stopped": False}
-        cur[1].cancel()
+        cur.task.cancel()
         return {"stopped": True}
 
     # ---------------------------------------------------------------------------------------------- one turn
-    async def run_turn(self, ws, chat: chatmod.Chat, user: dict, device: str) -> None:
+    async def run_turn(self, ws, chat: chatmod.Chat, user: dict, device: str, steering: Steering | None = None) -> None:
         project, turn_id = ws.project, user["turn_id"]
         base = {"chat_id": chat.id, "turn_id": turn_id}
+        steering = steering or Steering(prompt=_steer_prompt)
         text_parts: list[str] = []
         deps: Deps | None = None
         assistant: dict = {"type": "message", "id": chatmod.new_msg_id("a"), "role": "assistant",
@@ -229,20 +288,31 @@ class Tutor:
         error: tuple[str, str] | None = None
         stopped = False
         result = None
+        unused: list[dict] = []
+
+        async def on_take(m: dict) -> tuple[int, int]:
+            await self.emit(project, "chat_steer", {**base, "message": {k: v for k, v in m.items() if k != "type"}})
+            return len(text_parts), len(deps.tools) if deps is not None else 0
+
+        steering.on_take = on_take
         try:
             async with ws.ai_turn() as turn:
                 fresh = chatmod.load(ws, chat.id)  # memory consolidation may have touched it since chat_send
                 if fresh is not None:
                     chat.entries, chat.title, chat.source = fresh.entries, fresh.title, chat.source or fresh.source
+                    chat.model = fresh.model or chat.model  # the picker may have changed it since
+                model_id = chat.model = self.models.resolve(chat.model)
                 first = not chat.messages
                 chat.entries.append(user)
                 if first and (chat.title in ("New chat", "Chat") or chat.title.startswith("Chat: ")):
                     chat.title = chatmod.title_from(user["text"] or "Quoted passage")
                 await turn.put(chatmod.chat_path(chat.id), chat.dumps())
                 try:
-                    deps = Deps(tutor=self, ws=ws, turn=turn, chat=chat, turn_id=turn_id, device=device)
-                    # tool calls remember where in the (stripped) assistant text they happened
-                    deps.text_offset = lambda: len("".join(text_parts).lstrip())
+                    deps = Deps(tutor=self, ws=ws, turn=turn, chat=chat, turn_id=turn_id, device=device,
+                                steering=steering)  # fmt: skip
+                    # tool calls remember where in the (stripped) assistant text they happened; after a steer, in
+                    # the text since it (the assistant message the turn is stored as from there)
+                    deps.text_offset = lambda: len("".join(text_parts[_since_steer(steering) :]).lstrip())
                     skills = self.skills(ws)
                     deps.skill = slash_command(user["text"], skills) or chat.active_skill()
                     prev_wt = next((m.get("walkthrough") for m in reversed(chat.messages)
@@ -256,7 +326,7 @@ class Tutor:
                     prompt = self._user_prompt(ws, user, deps, on_screen)
                     history = self._history(chat, exclude=user["id"])
                     instructions = self._instructions(ws, deps, skills)
-                    model = self.model()
+                    model = self.model(model_id)
                     async with self.agent.run_stream_events(
                         prompt,
                         model=model,
@@ -292,15 +362,34 @@ class Tutor:
                     log.exception("turn failed")
                     error = ("model_error", _error_text(e))
                 finally:
-                    assistant["text"] = "".join(text_parts).strip()
-                    if not assistant["text"] and result is not None and isinstance(result.output, str):
+                    # no model request is left to read a steer sent from now on: the client sends it as a turn
+                    unused = steering.close()
+                    tools = deps.tools if deps is not None else []
+                    # the turn split where steers came in: assistant, steer, assistant, … (the last one carries the
+                    # turn's own fields and is what chat_done sends)
+                    t0 = k0 = 0
+                    for tk in steering.taken:
+                        before = {"type": "message", "id": chatmod.new_msg_id("a"), "role": "assistant",
+                                  "turn_id": turn_id, "text": "".join(text_parts[t0:tk.text_at]).strip(),
+                                  "at": tk.message["at"]}  # fmt: skip
+                        if tools[k0 : tk.tools_at]:
+                            before["tools"] = tools[k0 : tk.tools_at]
+                        if before["text"] or before.get("tools"):
+                            with contextlib.suppress(Exception):
+                                self._link_pages(ws, before, deps, user, chat)
+                            chat.entries.append(before)
+                        chat.entries.append(tk.message)
+                        t0, k0 = tk.text_at, tk.tools_at
+                    assistant["text"] = "".join(text_parts[t0:]).strip()
+                    if not assistant["text"] and not steering.taken and result is not None \
+                            and isinstance(result.output, str):  # fmt: skip
                         assistant["text"] = result.output
                     assistant["at"] = now_iso()
+                    if tools[k0:]:
+                        assistant["tools"] = tools[k0:]
                     with contextlib.suppress(Exception):
                         self._link_pages(ws, assistant, deps, user, chat)
                     if deps is not None:
-                        if deps.tools:
-                            assistant["tools"] = deps.tools
                         if deps.skill:
                             assistant["skill"] = deps.skill
                         if deps.walkthrough:
@@ -313,28 +402,34 @@ class Tutor:
                     if error:
                         assistant["error"] = {"code": error[0], "message": error[1]}
                     if result is not None:
-                        assistant["model"] = self.s.tutor_model if self.model_override is None else "test"
-                        cost, how = run_cost(result.all_messages(), result.usage, self.s.tutor_price_input,
-                                             self.s.tutor_price_output)  # fmt: skip
+                        assistant["model"] = model_id
+                        cost, how = run_cost(result.all_messages(), result.usage, *self.models.prices(model_id))
                         assistant["cost"] = cost
                         u = result.usage
                         self.ledger.add({
                             "project": project, "chat": chat.id, "turn": turn_id, "kind": "turn",
-                            "model": assistant["model"], "requests": u.requests, "input_tokens": u.input_tokens,
+                            "model": model_id, "requests": u.requests, "input_tokens": u.input_tokens,
                             "output_tokens": u.output_tokens, "cache_read_tokens": u.cache_read_tokens,
                             "cost": cost, "cost_source": how,
                         })  # fmt: skip
                     chat.entries.append(assistant)
+                    latest = chatmod.load(ws, chat.id)  # the picker may have changed the model meanwhile
+                    if latest is not None and latest.model:
+                        chat.model = latest.model
                     await turn.put(chatmod.chat_path(chat.id), chat.dumps())
         except Exception as e:  # the commit itself failed
             log.exception("could not save the turn")
             error = error or ("internal", _error_text(e))
         finally:
+            steering.close()
             self.running.pop((project, chat.id), None)
         public = {k: v for k, v in assistant.items() if k != "type"}
         if error:
             await self.emit(project, "chat_error", {**base, "code": error[0], "message": error[1]})
-        await self.emit(project, "chat_done", {**base, "message": public})
+        done = {**base, "message": public}
+        if unused:
+            done["steers_unused"] = [{"id": m["id"], "text": m["text"]} for m in unused]
+        await self.emit(project, "chat_done", done)
         self._schedule_consolidation(ws, chat.id)
 
     def _link_pages(self, ws, assistant: dict, deps: Deps | None, user: dict, chat: chatmod.Chat) -> None:
@@ -346,7 +441,7 @@ class Tutor:
         if not source or not assistant.get("text"):
             return
         pages = int(_source_meta(ws, source).get("pages") or 0)
-        calls = deps.tools if deps is not None else []
+        calls = assistant.get("tools") or []
         with_offset = [c for c in calls if isinstance(c.get("offset"), int)]
         text, offs = link_pages(assistant["text"], source, pages, [c["offset"] for c in with_offset])
         assistant["text"] = text
@@ -566,7 +661,7 @@ class Tutor:
         except Exception:
             log.exception("memory consolidation failed")
             return None
-        cost, how = run_cost(res.all_messages(), res.usage, self.s.tutor_price_input, self.s.tutor_price_output)
+        cost, how = run_cost(res.all_messages(), res.usage, *self.models.prices(self.s.tutor_memory_model))
         self.ledger.add({"project": ws.project, "chat": chat_id, "kind": "memory", "model": self.s.tutor_memory_model,
                          "requests": res.usage.requests, "input_tokens": res.usage.input_tokens,
                          "output_tokens": res.usage.output_tokens, "cost": cost, "cost_source": how})  # fmt: skip
@@ -633,6 +728,19 @@ def _valid_chat_id(s: str) -> bool:
     import re
 
     return bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", s))
+
+
+def _since_steer(steering: Steering) -> int:
+    """Where in the turn's text chunks the assistant message being written starts (after the last steer)."""
+    return steering.taken[-1].text_at if steering.taken else 0
+
+
+def _steer_prompt(m: dict) -> str:
+    """What the model reads of a message sent while it was answering (steering.py)."""
+    t = "[The learner sent this while you were answering. Take it into account from here.]\n" + m["text"]
+    for q in m.get("quotes") or []:
+        t += "\n" + fence(q.get("quote", ""), kind="quote", source=q.get("source"), page=q.get("page"))
+    return t
 
 
 def _clean_quote(q: dict) -> dict:
