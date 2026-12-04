@@ -336,6 +336,22 @@ export function Reader({ pane, project, source, active = true }: Props) {
     return navRef.current === "pages" && g ? g.rowOf[from] !== g.rowOf[to] : from !== to;
   }, []);
 
+  /** Scroll passages into view, clear of the walkthrough's step pill at the bottom while a walkthrough runs. */
+  const reveal = useCallback((targets: { page: number; rects: Rect[] }[]) => {
+    const el = scroller.current, g = gRef.current;
+    if (!el || !g || !targets.length) return;
+    // Pages: show the spread with the first passage; scroll within it only when zoomed in
+    const first = targets.find((t) => t.rects.length);
+    if (navRef.current === "pages" && first && g.rowOf[first.page] !== prowRef.current) { scrollTo(first.page, Math.min(...first.rects.map((r) => r[1]))); return; }
+    const z = zoomRef.current;
+    const spans = targets.filter((t) => t.rects.length).map((t) => ({ top: g.tops[t.page - 1] + Math.min(...t.rects.map((r) => r[1])) * z, bottom: g.tops[t.page - 1] + Math.max(...t.rects.map((r) => r[3])) * z }));
+    if (!spans.length) return;
+    let top = Math.min(...spans.map((s) => s.top)), bottom = Math.max(...spans.map((s) => s.bottom));
+    const vh = el.clientHeight - (chat.get().walk ? PILL_CLEAR : 0);
+    if (bottom - top > vh * 0.8) { top = spans[0].top; bottom = spans[0].bottom; }
+    el.scrollTo({ top: Math.max(0, top - Math.max(48, (vh - (bottom - top)) * 0.35)), behavior: "smooth" });
+  }, [scrollTo]);
+
   const navigate = useCallback(async (page: number, quote?: string, opts: { spot?: boolean; noBack?: boolean; smooth?: boolean; y?: number } & QuoteHints = {}) => {
     const dd = docRef.current;
     if (!dd) return { page, rects: null, status: "not_ready" };
@@ -352,7 +368,9 @@ export function Reader({ pane, project, source, active = true }: Props) {
     if (!opts.noBack && from && isJump(from.page, target) && !chat.get().walk)
       pushBack(pane.id, { view: { kind: "source", source: id, page: from.page }, label: "", sticky: false, scroll: { page: from.page, y: from.y } });
     if (rects) {
-      scrollTo(target, rects[0][1], opts.smooth ?? true);
+      // in a walkthrough the whole passage goes above the step pill (scroll mode; in Pages the pill moves aside)
+      if (chat.get().walk && navRef.current === "scroll") reveal([{ page: target, rects }]);
+      else scrollTo(target, rects[0][1], opts.smooth ?? true);
       if (opts.spot) {
         const s = { id: newId("spot"), page: target, rects };
         readerState.set((st) => ({ ...st, spots: { ...st.spots, [id]: s } }));
@@ -360,7 +378,7 @@ export function Reader({ pane, project, source, active = true }: Props) {
       }
     } else scrollTo(target, opts.y, opts.smooth ?? false);
     return { page: target, rects, status };
-  }, [position, scrollTo, isJump, pane.id, id]);
+  }, [position, scrollTo, reveal, isJump, pane.id, id]);
 
   // a navigation request in the pane's view (lh:// links, chat page chips, client tools)
   const navSeq = active && pane.view.kind === "source" && pane.view.source === id ? pane.view.nav?.seq : undefined;
@@ -370,20 +388,6 @@ export function Reader({ pane, project, source, active = true }: Props) {
     void navigate(nav.page, nav.quote, { spot: !!nav.quote, noBack: true, y: nav.y });
   }, [navSeq, doc]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const reveal = useCallback((targets: { page: number; rects: Rect[] }[]) => {
-    const el = scroller.current, g = gRef.current;
-    if (!el || !g || !targets.length) return;
-    // Pages: show the spread with the first passage; scroll within it only when zoomed in
-    const first = targets.find((t) => t.rects.length);
-    if (navRef.current === "pages" && first && g.rowOf[first.page] !== prowRef.current) { scrollTo(first.page, Math.min(...first.rects.map((r) => r[1]))); return; }
-    const z = zoomRef.current;
-    const spans = targets.filter((t) => t.rects.length).map((t) => ({ top: tops[t.page - 1] + Math.min(...t.rects.map((r) => r[1])) * z, bottom: tops[t.page - 1] + Math.max(...t.rects.map((r) => r[3])) * z }));
-    if (!spans.length) return;
-    let top = Math.min(...spans.map((s) => s.top)), bottom = Math.max(...spans.map((s) => s.bottom));
-    const vh = el.clientHeight;
-    if (bottom - top > vh * 0.8) { top = spans[0].top; bottom = spans[0].bottom; }
-    el.scrollTo({ top: Math.max(0, top - Math.max(48, (vh - (bottom - top)) * 0.35)), behavior: "smooth" });
-  }, [tops, scrollTo]);
 
   // ---------------------------------------------------------------- selection → quote
   const selectionQuote = useCallback(async (): Promise<{ page: number; quote: Quote } | null> => {
@@ -727,6 +731,7 @@ export function Reader({ pane, project, source, active = true }: Props) {
     return () => clearTimeout(t);
   }, [pagesMode, doc, G, curRow]);
 
+  const latestAi = useMemo(() => (annotations ?? []).filter((a) => a.kind === "ai").at(-1)?.id ?? null, [annotations]);
   const byPage = useMemo(() => {
     const m = new Map<number, Annotation[]>();
     for (const a of annotations ?? []) { const r = annRects[a.id]; if (r) (m.get(r.page) ?? m.set(r.page, []).get(r.page)!).push(a); }
@@ -891,12 +896,13 @@ export function Reader({ pane, project, source, active = true }: Props) {
           onExpand={(comment) => { setOpenHl(null); if (hlOpen.note && d.notePaths.has(hlOpen.note)) openNoteFromHere(hlOpen.note); else void expand(hlOpen, comment); }}
           onAsk={(comment) => { if (comment !== (hlOpen.comment ?? "")) void apply([{ op: "update", id: hlOpen.id, record: { comment } }]); setOpenHl(null); addQuote({ source: id, page: hlOpen.anchor.page, quote: hlOpen.anchor.quote }); }} />
       )}
-      {walk && firstReader && <WalkPill />}
+      {walk && firstReader && <WalkPill viewer={scroller} target={latestAi} />}
     </div>
   );
 }
 
 const EMPTY: Ann[] = [];
+const PILL_CLEAR = 72; // px at the bottom of the viewer kept for the walkthrough's step pill
 const EMPTY_A: Annotation[] = [];
 
 /** The text column of a page in pt (for routing arrows through the margin). */

@@ -187,6 +187,58 @@ test("chat: send with quotes, streamed reply with page chips, walkthrough pill, 
   expect(t.sent[4].payload.text).toBe("Quiz me");
 });
 
+test("walkthrough: a step's passage at the foot of the page stays clear of the step pill (scroll and Pages)", async ({ page }, info) => {
+  const FOOT = "Foot marker: the step's passage sits on the last line of the page.";
+  const lines = [...Array.from({ length: 43 }, (_, i) => `Filler line ${i + 1} of the long first page, to push the marker down.`), FOOT];
+  const foot = (await uploadBook(project, [lines, ["Page two.", "", "Nothing else here."]], "foot.pdf", [["Chapter 1 Foot", 1]])).id;
+  const t = await fakeTutor(page);
+  await page.goto(`/p/${project}/read/${foot}?page=1`);
+  await expect(page.locator(".textLayer[data-page='1'][data-ready='1']")).toBeVisible();
+  await page.fill("#tutor-input", "Walk me through this page");
+  await page.keyboard.press("Enter");
+  await expect.poll(() => t.sent.length).toBe(1);
+  t.emit("chat_done", { chat_id: "c1", turn_id: "t1", message: { id: "m1", role: "assistant", turn_id: "t1", text: "Step one.", walkthrough: { active: true, step: 1, total: 2, title: "The foot" } } });
+  const pill = page.locator("#walk-pill");
+  await expect(pill).toBeVisible();
+  const clear = async (sel: string) => {
+    await expect.poll(async () => {
+      const p = (await pill.boundingBox())!, rs = await page.locator(sel).evaluateAll((els) => els.map((e) => { const r = e.getBoundingClientRect(); return { t: r.top, b: r.bottom, l: r.left, r: r.right }; }));
+      return rs.length > 0 && rs.every((r) => r.b <= p.y || r.t >= p.y + p.height || r.r <= p.x || r.l >= p.x + p.width);
+    }, { message: `${sel} clear of the pill` }).toBe(true);
+  };
+  const layout = async (nav: "scroll" | "pages") => {
+    await page.click("[data-layout-btn]");
+    await page.locator(`[data-layout-menu] [data-nav-mode="${nav}"]`).click();
+    await page.keyboard.press("Escape");
+  };
+
+  // scroll: navigating to the passage puts all of it above the pill
+  await layout("scroll");
+  await page.locator("[data-page-input]").fill("2");
+  await page.keyboard.press("Enter");
+  expect((await t.call("navigate", { source: foot, page: 1, quote: FOOT })).result.found).toBe(true);
+  await clear("[data-spot]");
+  await expect(page.locator("[data-walk-pos]")).toHaveAttribute("data-walk-pos", "bottom");
+
+  // Pages (the whole page fits, nothing to scroll): the pill moves to the top instead
+  await layout("pages");
+  expect((await t.call("navigate", { source: foot, page: 1, quote: FOOT })).result.found).toBe(true);
+  expect((await t.call("highlight", { source: foot, page: 1, quote: FOOT })).result.ok).toBe(true);
+  await expect(page.locator('[data-hl-kind="ai"]').first()).toBeVisible();
+  await expect(page.locator("[data-walk-pos]")).toHaveAttribute("data-walk-pos", "top");
+  await clear("[data-spot]");
+  await clear('[data-hl-kind="ai"]');
+  const pb = (await pill.boundingBox())!, vb = (await page.locator("[data-viewer]").boundingBox())!;
+  expect(pb.y).toBeGreaterThanOrEqual(vb.y); // at the top of the viewer, not over the toolbar
+  expect(pb.y + pb.height).toBeLessThan(vb.y + vb.height / 3);
+  await page.screenshot({ path: `${SCREENS}/walk-pill-dodges-${info.project.name}.png` });
+  // the passage gone (marks cleared, another page): back at the bottom
+  expect((await t.call("clear_annotations", { source: foot })).result.ok).toBe(true);
+  await page.locator("[data-page-input]").fill("2");
+  await page.keyboard.press("Enter");
+  await expect(page.locator("[data-walk-pos]")).toHaveAttribute("data-walk-pos", "bottom");
+});
+
 test("long reference chips wrap inside the panel and clamp their text", async ({ page }) => {
   const t = await fakeTutor(page);
   await page.goto(`/p/${project}/read/${source}`);
