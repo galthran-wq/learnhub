@@ -58,3 +58,23 @@ If no device answers: `no_reader`.
 
 ## Annotations
 `annotations/<source>.jsonl` via record ops. Record: `{id, kind: highlight|ai, color, anchor: {page, quote, prefix?, suffix?, rects?}, comment?, note?: "<note path>", created, author}`.
+
+## iPad bridge (web panel ↔ native shell, 0003)
+Only in `?host=ipad`. The shell injects, before any page script, `window.lhHost = {host: "ipad", device, project}`. `device` is the iPad's device name (`ipad-<uuid>`): the panel uses it in `hello {device, kind: "ipad-panel"}` and in `chat_send.device`. The native app is also connected under the same name and answers the client tools itself, so a tool call reaches the reader whichever connection the server picks.
+
+Envelope as on the WebSocket: `{id, type, payload}` → `{id, ok: true, result}` | `{id, ok: false, error: {code, message}}`.
+- **Web → native:** `await window.webkit.messageHandlers.lh.postMessage(env)` resolves to the reply envelope.
+  - The client tools, unchanged: forward each server request whose type is `get_view_state | navigate | highlight | annotate | clear_annotations` and send the reply's `result`/`error` back over the WebSocket.
+  - `open {url}`: an `lh://source|note|map/…` link (or an app path such as `/p/x/notes/a.md`). The shell opens it in the *other* pane (from the chat: sources in the reader, notes and maps in the second pane). Panels should not navigate themselves for `lh://` links.
+  - `walkthrough {active, step, total, title?}`: the chat panel reports walkthrough state; the shell shows "Step 2 of 6 ‹ › ×" over the reader. Send `{active: false}` when it ends.
+  - `focus_changed {focused}` (a text input got/lost focus) and `focus_reader {}` (Esc): keyboard plumbing.
+- **Native → web:** the shell calls `window.lhBridge.receive(env)`; requests return a value or a Promise (timeout 5 s on the shell's side), events have `id: ""`.
+  - `ask_tutor {quotes: [{source, page, quote, prefix?, suffix?}]}` (chat panel): add the quote cards to the composer and focus it.
+  - `insert_quote {source, page, quote, prefix?, suffix?}` (note panel): insert a quote block with an `lh://source` citation at the cursor.
+  - `walkthrough_step {action: "next" | "prev" | "exit"}` (chat panel).
+  - `focus_input {}` / `blur_input {}` (⌘L toggles between the chat input and the reader).
+  - Events: `view_changed {source, page, visible_pages}`, `selection_changed {source, page, quote, prefix, suffix}` or `null`.
+- "New note" from a selection is created by the shell (a note file per §Notes with `anchor`, body = a quote block) and opened in the second pane at `/p/:project/notes/<path>?host=ipad`.
+
+## Bookmarks
+`bookmarks/<source>.json` = `{v: 1, pages: [N, …]}`, written whole with version checks. Written by the iPad; the PC may show them.
