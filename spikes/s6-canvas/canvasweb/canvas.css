@@ -21,7 +21,8 @@
 .lh-text-inner {
   box-sizing: border-box;
   padding: 6px 8px;
-  font: 16px/1.35 LHText, serif;
+  /* Integer line height: WebKit rounds fractional line-heights (21.6 px -> 21), Blink does not (S6). */
+  font: 16px/22px LHText, serif;
   color: #111;
   -webkit-font-smoothing: antialiased;
 }

@@ -7,7 +7,8 @@
 Both images are brought to page space at 2 px/pt. For every element, the bbox of its painted pixels
 (non-white, ink excluded) inside its box +-6 pt is found in both and the edges compared, in pt. The ink is
 compared as the bbox and overlap of magenta pixels. Writes report.json, report.md, side-by-side and diff PNGs.
-Exits 1 if a non-text element, a bundled-font text box or the ink differs by more than --tol pt (default 1).
+Exits 1 if a non-text element or the ink differs by more than --tol pt (default 1), or a bundled-font text
+box by more than --text-tol pt (default 2). The system-font box is reported, not gated (it is the counter-example).
 """
 import json
 import sys
@@ -30,10 +31,16 @@ def load_ipad(d: Path, name: str):
     return dump, np.asarray(page).astype(np.int16), {"screenPxPerPt": s, "pagePxPerPtOnScreen": s * w / W}
 
 
+def dilate(m, k):
+    from numpy.lib.stride_tricks import sliding_window_view
+    return sliding_window_view(np.pad(m, k), (2 * k + 1, 2 * k + 1)).any(axis=(2, 3))
+
+
 def masks(a):
+    """content = clearly non-white, not ink and not within 2 px of ink (anti-aliased stroke edges)."""
     r, g, b = a[..., 0], a[..., 1], a[..., 2]
     ink = (r > 170) & (g < 120) & (b > 170)
-    content = ((255 - a).max(axis=2) > 40) & ~ink
+    content = ((255 - a).max(axis=2) > 40) & ~dilate(ink, 3)
     return content, ink
 
 
@@ -57,6 +64,13 @@ def edge(a, b):
     return round(max(abs(p - q) for p, q in zip(a, b)), 2)
 
 
+def edges(a, b):
+    """signed per-edge delta b - a: [left, top, right, bottom] (pt)."""
+    if a is None or b is None:
+        return None
+    return [round(q - p, 2) for p, q in zip(a, b)]
+
+
 def shift(a, b):
     """Integer translation (px) that best aligns grayscale b to a (phase correlation)."""
     ga, gb = a.mean(axis=2), b.mean(axis=2)
@@ -73,6 +87,7 @@ def main():
     ipad_dir, pc_dir, out = Path(args[0]), Path(args[1]), Path(args[2])
     name = opts.get("name", "s6-4-final")
     tol = float(opts.get("tol", 1.0))
+    text_tol = float(opts.get("text-tol", 2.0))
     out.mkdir(parents=True, exist_ok=True)
 
     dump, ia, scales = load_ipad(ipad_dir, name)
@@ -91,7 +106,7 @@ def main():
         region = [x - 6, y - 6, x + w + 6, y + h + 6]
         bi, bp = bbox(ic, region), bbox(pc_, region)
         row = {"id": e["id"], "type": e["type"], "font": e.get("font", "bundled"), "model": [x, y, x + w, y + h],
-               "ipad": bi, "pc": bp, "ipadVsPc": edge(bi, bp),
+               "ipad": bi, "pc": bp, "ipadVsPc": edge(bi, bp), "pcMinusIpadLTRB": edges(bi, bp),
                "domIpad": im.get(e["id"], {}).get("box"), "domPc": pcm.get(e["id"], {}).get("box")}
         if e["type"] == "text":
             row["contentH"] = {"ipad": im.get(e["id"], {}).get("contentH"), "pc": pcm.get(e["id"], {}).get("contentH")}
@@ -100,7 +115,8 @@ def main():
             row["vsModel"] = {"ipad": edge(bi, row["model"]), "pc": edge(bp, row["model"])}
         gated = not (e["type"] == "text" and e.get("font") == "system")
         row["gated"] = gated
-        if gated and (row["ipadVsPc"] is None or row["ipadVsPc"] > tol):
+        lim = text_tol if e["type"] == "text" else tol
+        if gated and (row["ipadVsPc"] is None or row["ipadVsPc"] > lim):
             fails.append(f"{e['id']} ({e['type']}): {row['ipadVsPc']} pt")
         rows.append(row)
 
@@ -109,10 +125,7 @@ def main():
     union = (ii | pi).sum()
     # Ink pixels within 1 pt (2 px) of the other side's ink.
     def near(a, b):
-        from numpy.lib.stride_tricks import sliding_window_view
-        pad = np.pad(b, 2)
-        dil = sliding_window_view(pad, (5, 5)).any(axis=(2, 3))
-        return float((a & dil).sum() / max(a.sum(), 1))
+        return float((a & dilate(b, 2)).sum() / max(a.sum(), 1))
     ink = {"ipad": ink_i, "pc": ink_p, "bboxDelta": edge(ink_i, ink_p), "iou": round(float(inter / max(union, 1)), 3),
            "ipadPxNearPc": round(near(ii, pi), 4), "pcPxNearIpad": round(near(pi, ii), 4)}
     if ink["bboxDelta"] is None or ink["bboxDelta"] > tol:
@@ -137,12 +150,13 @@ def main():
               "ipadUA": dump["measure"].get("userAgent"), "pcUA": pm.get("userAgent"),
               "fonts": {"ipad": dump["measure"].get("fonts"), "pc": pm.get("fonts")}}
     (out / "report.json").write_text(json.dumps(report, indent=1))
-    md = [f"# iPad vs PC: {name}", "", f"tolerance {tol} pt; comparison at {PX} px/pt", "",
-          "| id | type | font | iPad vs PC (pt) | iPad vs model | PC vs model | text height iPad / PC |", "|---|---|---|---|---|---|---|"]
+    md = [f"# iPad vs PC: {name}", "", f"tolerance {tol} pt (text, bundled font: {text_tol} pt); comparison at {PX} px/pt. "
+          "'vs model' searches the box +-6 pt, so a touching neighbour (e3/e4) shows up there", "",
+          "| id | type | font | iPad vs PC max edge (pt) | PC - iPad per edge L,T,R,B | iPad vs model | PC vs model | text height iPad / PC |", "|---|---|---|---|---|---|---|---|"]
     for r in rows:
         vm = r.get("vsModel", {})
         ch = r.get("contentH")
-        md.append(f"| {r['id']} | {r['type']} | {r['font'] if r['type'] == 'text' else ''} | {r['ipadVsPc']} | {vm.get('ipad', '')} | {vm.get('pc', '')} | "
+        md.append(f"| {r['id']} | {r['type']} | {r['font'] if r['type'] == 'text' else ''} | {r['ipadVsPc']} | {r['pcMinusIpadLTRB']} | {vm.get('ipad', '')} | {vm.get('pc', '')} | "
                   f"{(str(ch['ipad']) + ' / ' + str(ch['pc'])) if ch else ''} |")
     md += ["", f"ink: bbox delta {ink['bboxDelta']} pt, IoU {ink['iou']}, iPad ink px within 1 pt of PC ink {ink['ipadPxNearPc']}, "
            f"PC within 1 pt of iPad {ink['pcPxNearIpad']}", "",

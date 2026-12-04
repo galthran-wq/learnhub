@@ -39,7 +39,10 @@ const q = new URLSearchParams({ artifact: rel(artifact) + "/", page, framed: "0"
 for (const s of srcs) { const [k, v] = s.split("="); q.set("src." + k, "/" + v); }
 const url = `${base}/spikes/s6-canvas/canvasweb/view.html?${q}`;
 
-const browser = await chromium.launch(process.env.CHROME ? { executablePath: process.env.CHROME } : {});
+// Without this, headless Chromium on Linux hints glyphs and rounds advances, which made text runs ~1.4%
+// shorter than on the iPad (S6). With it, Chromium uses unhinted fractional metrics like WebKit/CoreText.
+const launchArgs = process.env.HINTING ? [] : ["--font-render-hinting=none"];
+const browser = await chromium.launch({ args: launchArgs, ...(process.env.CHROME ? { executablePath: process.env.CHROME } : {}) });
 const ctx = await browser.newContext({ viewport: { width: 768, height: 1024 }, deviceScaleFactor: scale });
 const tab = await ctx.newPage();
 tab.on("console", (m) => console.log("[page]", m.text()));

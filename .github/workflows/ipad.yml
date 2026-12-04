@@ -222,16 +222,20 @@ jobs:
         with:
           node-version: 22
 
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
       - name: Install renderer deps (KaTeX, pdf.js, Playwright Chromium)
         run: |
           ./fetch_vendor.sh
           (cd pc && npm ci --no-audit --no-fund && npx playwright install --with-deps chromium)
-          python3 -m pip install --quiet pillow numpy
+          python -m pip install --quiet pillow numpy
 
       - name: Render the iPad's saved canvas page on the PC and compare
         run: |
           node pc/render.mjs --artifact spikes/s6-canvas/artifacts/ipad/app-artifacts/s6-demo --out spikes/s6-canvas/out/pc
-          python3 -I compare.py artifacts/ipad out/pc out/compare
+          python -I compare.py artifacts/ipad out/pc out/compare
 
       - name: Upload comparison
         if: always()

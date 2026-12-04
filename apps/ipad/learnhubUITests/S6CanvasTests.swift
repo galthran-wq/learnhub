@@ -131,6 +131,7 @@ final class S6CanvasTests: InkTestCase {
         fingerDrag(m, from: CGPoint(x: e2.midX, y: e2.midY), to: CGPoint(x: e2.midX + 40, y: e2.midY + 30))
         sleep(1)
         d = cmd("dump")
+        attachJSON(d, name: "s6-1b-dump.json")   // includes dragJs: live setRect round trips during the drag
         let e2b = box(els(d)["e2"])
         let moveErr = edgeDelta(e2b, e2.offsetBy(dx: 40, dy: 30))
         measurements["move"] = ["before": arr(e2), "after": arr(e2b), "expected": arr(e2.offsetBy(dx: 40, dy: 30)),

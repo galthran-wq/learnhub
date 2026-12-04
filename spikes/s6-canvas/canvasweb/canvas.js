@@ -167,7 +167,7 @@
       if (inner) {
         out.contentH = r2(inner.getBoundingClientRect().height / k);
         out.overflow = node.classList.contains("lh-overflow");
-        out.lines = Math.round(inner.getBoundingClientRect().height / k / 21.6);
+        out.lines = Math.round(inner.getBoundingClientRect().height / k / 22);
         out.font = getComputedStyle(inner).fontFamily;
       }
       const img = node.querySelector("img");
