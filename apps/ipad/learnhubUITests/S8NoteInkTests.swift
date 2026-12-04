@@ -566,53 +566,46 @@ final class S8OverlayTests: S8NoteInkBase {
         let y = v.maxY - 300
         drawNote(d, CGPoint(x: 100, y: y), CGPoint(x: 200, y: y + 30))
         drawNote(d, CGPoint(x: 420, y: y), CGPoint(x: 520, y: y + 30))
+        // Does a synthesized multi-point path reach PencilKit? Draw a pen "V" with it (stroke 3).
+        let mv = nmap(d)
+        let vPts = [CGPoint(x: 300, y: y + 120), CGPoint(x: 330, y: y + 170), CGPoint(x: 360, y: y + 120)]
+        let vOk = EventPath.drag(vPts.map { mv.win($0) }, duration: 0.8)
         sleep(1)
         d = cmd("dump")
         let s0 = strokeRects(d, "path")
-        XCTAssertEqual(s0.count, 2)
-        guard s0.count == 2 else { return }
+        measurements["5-synth-pen-check"] = ["synthesized": vOk, "strokes": s0.count, "path": s0.count > 2 ? arr(s0[2]) : [],
+                                             "want": [300, Double(y) + 120, 60, 50]] as [String: Any]
+        XCTAssertEqual(s0.count, 3)
+        guard s0.count == 3 else { return }
         _ = cmd("flush", timeout: 60)
-        cmd("scroll bottom")
-        d = cmd("dump")
-        shot("s8-overlay-5-before-lasso")
-        let m = nmap(d)
-        let loop = [CGPoint(x: 70, y: y - 30), CGPoint(x: 240, y: y - 30), CGPoint(x: 240, y: y + 60), CGPoint(x: 70, y: y + 60), CGPoint(x: 70, y: y - 28)]
         let delta = CGPoint(x: 60, y: 40)
-        // Does the synthesized multi-point path reach PencilKit? Draw a pen "V" with it first.
-        let vPts = [CGPoint(x: 300, y: y + 120), CGPoint(x: 330, y: y + 170), CGPoint(x: 360, y: y + 120)]
-        let vOk = EventPath.drag(vPts.map { m.win($0) }, duration: 0.8)
-        sleep(1)
-        let dv = cmd("dump")
-        let vPath = strokeRects(dv, "path").count > 2 ? strokeRects(dv, "path")[2] : .null
-        measurements["5-synth-pen-check"] = ["synthesized": vOk, "strokes": strokeRects(dv).count, "path": arr(vPath),
-                                             "want": [300, Double(y) + 120, 60, 50], "offset": dv["contentOffset"] ?? []] as [String: Any]
-        if strokeRects(dv).count > 2 {
-            cmd("clear")
-            drawNote(d, CGPoint(x: 100, y: y), CGPoint(x: 200, y: y + 30))
-            drawNote(d, CGPoint(x: 420, y: y), CGPoint(x: 520, y: y + 30))
-            sleep(1)
-        }
+        let loopNote = [CGPoint(x: 70, y: y - 30), CGPoint(x: 240, y: y - 30), CGPoint(x: 240, y: y + 60), CGPoint(x: 70, y: y + 60), CGPoint(x: 70, y: y - 28)]
 
         func attempt(_ label: String) -> CGFloat {
             cmd("tool lasso")
-            let off0 = cmd("dump")["contentOffset"] ?? []
-            let ok = EventPath.drag(loop.map { m.win($0) }, duration: 1.2)
+            let d0 = cmd("dump")
+            shot("s8-overlay-5-\(label)-before")
+            let m0 = nmap(d0)
+            let ok = EventPath.drag(loopNote.map { m0.win($0) }, duration: 1.2)
             usleep(800_000)
             shot("s8-overlay-5-\(label)-selected")
-            let off1 = cmd("dump")["contentOffset"] ?? []
-            let from = m.win(CGPoint(x: s0[0].midX, y: s0[0].midY)), to = m.win(CGPoint(x: s0[0].midX + delta.x, y: s0[0].midY + delta.y))
+            let d1 = cmd("dump")
+            let m1 = nmap(d1)
+            let from = m1.win(CGPoint(x: s0[0].midX, y: s0[0].midY)), to = m1.win(CGPoint(x: s0[0].midX + delta.x, y: s0[0].midY + delta.y))
             let o = app.coordinate(withNormalizedOffset: .zero)
             o.withOffset(CGVector(dx: from.x, dy: from.y)).press(forDuration: 0.4, thenDragTo: o.withOffset(CGVector(dx: to.x, dy: to.y)),
                                                                  withVelocity: XCUIGestureVelocity(rawValue: 200), thenHoldForDuration: 0.3)
             sleep(1)
+            shot("s8-overlay-5-\(label)-moved")
             let dd = cmd("dump")
             let s1 = strokeRects(dd, "path")
-            let moved = s1.count == 2 ? CGPoint(x: s1[0].minX - s0[0].minX, y: s1[0].minY - s0[0].minY) : .zero
-            let other = s1.count == 2 ? edgeDelta(s1[1], s0[1]) : 999
-            measurements["5-\(label)"] = ["synthesized": ok, "offsetBeforeLasso": off0, "offsetAfterLasso": off1, "offsetAfterMove": dd["contentOffset"] ?? [], "moved": [Double(moved.x), Double(moved.y)], "otherStrokeMoved": Double(other),
+            let moved = s1.count == 3 ? CGPoint(x: s1[0].minX - s0[0].minX, y: s1[0].minY - s0[0].minY) : .zero
+            let other = s1.count == 3 ? max(edgeDelta(s1[1], s0[1]), edgeDelta(s1[2], s0[2])) : 999
+            measurements["5-\(label)"] = ["synthesized": ok, "offsetBeforeLasso": d0["contentOffset"] ?? [], "offsetAfterLasso": d1["contentOffset"] ?? [],
+                                          "offsetAfterMove": dd["contentOffset"] ?? [], "moved": [Double(moved.x), Double(moved.y)], "otherStrokesMoved": Double(other),
                                           "canvasInteractive": (dd["canvas"] as? [String: Any])?["interactive"] ?? NSNull(),
                                           "after": s1.map { arr($0) }] as [String: Any]
-            return hypot(moved.x - delta.x, moved.y - delta.y)
+            return hypot(moved.x - delta.x, moved.y - delta.y) + (other > 0.5 ? 100 : 0)
         }
         var err = attempt("lasso-default")
         if err > 1.5 {
