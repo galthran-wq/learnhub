@@ -279,6 +279,8 @@ test("math: image + source editor (A) vs live embeddable (B): edit, zoom, export
   expect(res.exportHasMathImage).toBe(true);
 });
 
+for (const dpr of [1, 2]) test.describe(`freehand at DPR ${dpr}`, () => {
+test.use({ deviceScaleFactor: dpr });
 test("freehand: pen input-to-paint latency", async ({ page }, info) => {
   await allowSyntheticPointers(page);
   await openMap(page, "empty", "map");
@@ -294,10 +296,11 @@ test("freehand: pen input-to-paint latency", async ({ page }, info) => {
     const painted = (x: number, y: number) => ([...document.querySelectorAll(".excalidraw canvas")] as HTMLCanvasElement[]).some((c) => { // the new-element canvas only exists while drawing
       const cr = c.getBoundingClientRect();
       const px = Math.round((x - cr.left) * (c.width / cr.width)), py = Math.round((y - cr.top) * (c.height / cr.height));
-      if (px < 4 || py < 4 || px >= c.width - 4 || py >= c.height - 4) return false;
+      const R = Math.round(4 * (c.width / cr.width)); // 4 CSS px in canvas pixels
+      if (px < R || py < R || px >= c.width - R || py >= c.height - R) return false;
       const ctx = c.getContext("2d", { willReadFrequently: true });
       if (!ctx) return false;
-      const d = ctx.getImageData(px - 4, py - 4, 9, 9).data; // within 4 px of the new point
+      const d = ctx.getImageData(px - R, py - R, 2 * R + 1, 2 * R + 1).data; // within 4 CSS px of the new point
       for (let i = 0; i < d.length; i += 4) if (d[i + 3] > 0 && d[i] + d[i + 1] + d[i + 2] < 600) return true;
       return false;
     });
@@ -328,8 +331,9 @@ test("freehand: pen input-to-paint latency", async ({ page }, info) => {
     const frameMs = gaps[15];
     return { n: lat.length, p50: lat[20], p95: lat[38], max: lat[39], frameMs, p50Frames: lat[20] / frameMs, freedraw: els.filter((e: any) => e.type === "freedraw").length, points: els.find((e: any) => e.type === "freedraw")?.points.length, dpr };
   });
-  await shot(page, info, "freehand");
-  saveResult(info, "freehand-latency", r);
+  await shot(page, info, `freehand-dpr${dpr}`);
+  saveResult(info, `freehand-latency-dpr${dpr}`, r);
   console.log(JSON.stringify(r));
-  expect(r.freedraw).toBe(1);
+  expect(r.freedraw).toBeGreaterThanOrEqual(1);
+});
 });

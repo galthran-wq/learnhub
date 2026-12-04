@@ -252,6 +252,7 @@ async function inkErrors(page: Page, n: number) {
 
 test.describe("ink at devicePixelRatio 2", () => {
 test.use({ deviceScaleFactor: 2 });
+test.describe.configure({ timeout: 600_000 }); // WebKit on CI renders 4x pages at DPR 2 slowly
 test("ink PNG stays aligned at 1x/2x/4x and after scrolling; clicks pass through", async ({ page }, info) => {
   await openApp(page, "view=reader&source=synthetic");
   const rows: any[] = [];

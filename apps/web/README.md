@@ -62,7 +62,7 @@ npm run build && node scripts/bundle-report.mjs && node scripts/measure-load.mjs
 - `LH_BOOKS=<dir>` makes the rect test use the real books as well as the synthetic pages.
 - On a Linux machine without the WebKit system libraries, run the WebKit projects in the Playwright image:
   ```sh
-  docker run --rm --ipc=host -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD/../..:$PWD/../.." -w "$PWD" \
+  REPO=$(cd ../.. && pwd); docker run --rm --ipc=host -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$REPO:$REPO" -w "$PWD" \
     mcr.microsoft.com/playwright:v1.65.2-noble npx playwright test --project=webkit-ipad
   ```
 - Behind an HTTP proxy, set `NO_PROXY=127.0.0.1,localhost`.
