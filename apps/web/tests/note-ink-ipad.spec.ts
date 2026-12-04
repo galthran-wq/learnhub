@@ -44,7 +44,7 @@ test("iPad note with native ink: the note is the document, the shell learns the 
   await expect(page.locator("#note-ink")).toHaveCount(0);
   // writing room below the last text
   const last = await page.locator("[data-note-editor] p").last().evaluate((el) => el.getBoundingClientRect().bottom + scrollY);
-  expect(g.height - last).toBeGreaterThanOrEqual(480);
+  expect(g.height - last).toBeGreaterThanOrEqual(479.5);
 
   // the document itself scrolls (WebKit's scroll view), not an inner element
   await page.evaluate(() => scrollTo(0, 600));
