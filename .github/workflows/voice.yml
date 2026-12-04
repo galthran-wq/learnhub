@@ -1,0 +1,66 @@
+name: voice
+
+# apps/voice (spike S9): lint, unit tests, the worker image, and the compose overlay.
+
+on:
+  push:
+    branches: [main, "spike/**"]
+    paths:
+      - "apps/voice/**"
+      - "deploy/compose.voice.yaml"
+      - "deploy/livekit.yaml"
+      - "deploy/voice.yaml"
+      - ".github/workflows/voice.yml"
+  pull_request:
+    paths:
+      - "apps/voice/**"
+      - "deploy/compose.voice.yaml"
+      - "deploy/livekit.yaml"
+      - "deploy/voice.yaml"
+      - ".github/workflows/voice.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: voice-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: apps/voice
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - run: uv sync --frozen
+      - name: lint
+        run: |
+          uv run ruff check .
+          uv run ruff format --check .
+      - run: uv run pytest -v
+      - name: voice.yaml parses
+        run: uv run python -c "from lhvoice import config; c = config.load('../../deploy/voice.yaml'); print(c.mode, c.provider)"
+
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - name: compose config with the voice overlay
+        run: |
+          LIVEKIT_API_KEY=k LIVEKIT_API_SECRET=s LEARNHUB_VOICE_WORKER_TOKEN=t \
+            docker compose -f compose.yaml -f deploy/compose.voice.yaml config --quiet
+      - name: build the worker image
+        run: docker build -f apps/voice/Dockerfile -t learnhub-voice:ci .
+      - name: the worker imports and its models are baked in
+        run: |
+          docker run --rm learnhub-voice:ci python -c "import lhvoice.worker, lhvoice.cascade, lhvoice.realtime, sim.learner; print('ok')"
+          docker run --rm learnhub-voice:ci sh -c 'test -n "$(ls -A /app/hf)"'
