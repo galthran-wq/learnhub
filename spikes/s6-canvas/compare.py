@@ -8,7 +8,7 @@ Both images are brought to page space at 2 px/pt. For every element, the bbox of
 (non-white, ink excluded) inside its box +-6 pt is found in both and the edges compared, in pt. The ink is
 compared as the bbox and overlap of magenta pixels. Writes report.json, report.md, side-by-side and diff PNGs.
 Exits 1 if a non-text element or the ink differs by more than --tol pt (default 1), or a bundled-font text
-box by more than --text-tol pt (default 2). The system-font box is reported, not gated (it is the counter-example).
+box by more than --text-tol pt (default 1). The system-font box is reported, not gated (it is the counter-example).
 """
 import json
 import sys
@@ -55,7 +55,7 @@ def bbox(mask, region=None):
     ys, xs = np.nonzero(mask)
     if len(xs) == 0:
         return None
-    return [(xs.min() + off[0]) / PX, (ys.min() + off[1]) / PX, (xs.max() + 1 + off[0]) / PX, (ys.max() + 1 + off[1]) / PX]
+    return [float(v) for v in ((xs.min() + off[0]) / PX, (ys.min() + off[1]) / PX, (xs.max() + 1 + off[0]) / PX, (ys.max() + 1 + off[1]) / PX)]
 
 
 def edge(a, b):
@@ -87,7 +87,7 @@ def main():
     ipad_dir, pc_dir, out = Path(args[0]), Path(args[1]), Path(args[2])
     name = opts.get("name", "s6-4-final")
     tol = float(opts.get("tol", 1.0))
-    text_tol = float(opts.get("text-tol", 2.0))
+    text_tol = float(opts.get("text-tol", 1.0))
     out.mkdir(parents=True, exist_ok=True)
 
     dump, ia, scales = load_ipad(ipad_dir, name)
