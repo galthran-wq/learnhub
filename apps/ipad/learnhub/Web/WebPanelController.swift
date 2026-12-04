@@ -38,6 +38,8 @@ final class WebPanelController: UIViewController, WKNavigationDelegate, WKUIDele
         ucc.addScriptMessageHandler(bridge, contentWorld: .page, name: Bridge.name)
         let host = jsonString(["host": "ipad", "device": api.device, "project": project])
         ucc.addUserScript(WKUserScript(source: "window.lhHost = \(host);", injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        // lh:// links the page doesn't handle itself go to the shell (`open`), which picks the pane
+        ucc.addUserScript(WKUserScript(source: Self.linkScript, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         config.allowsInlineMediaPlayback = true
         webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = self
@@ -78,6 +80,16 @@ final class WebPanelController: UIViewController, WKNavigationDelegate, WKUIDele
         }
         reload()
     }
+
+    static let linkScript = """
+    document.addEventListener('click', function (e) {
+      if (e.defaultPrevented || e.button !== 0) return;
+      var a = e.target && e.target.closest ? e.target.closest('a[href^="lh:"]') : null;
+      if (!a) return;
+      e.preventDefault();
+      window.webkit.messageHandlers.lh.postMessage({ id: 'link' + Date.now(), type: 'open', payload: { url: a.href } });
+    }, false);
+    """
 
     /// The app URL for a route, with `host=ipad` added.
     func url(for path: String) -> URL {

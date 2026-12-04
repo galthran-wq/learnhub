@@ -341,7 +341,8 @@ final class WorkspaceViewController: UIViewController, ReaderHost, UIGestureReco
             r.host = self
             pane.show(content, controller: r)
             pane.setTitle(src.displayTitle)
-            activeReader = r
+            // a new second pane doesn't take over the bar; replacing the active reader's pane does
+            if activeReader == nil || pane === primary || activeReader?.parent == nil { activeReader = r }
         case .web(let path, let title):
             let w = makeWeb(path: path, role: pane.slot.rawValue)
             w.onTitle = { [weak pane] t in pane?.setTitle(t) }
@@ -479,6 +480,7 @@ final class WorkspaceViewController: UIViewController, ReaderHost, UIGestureReco
         layout.ratio = 1 - layout.ratio
         UIView.animate(withDuration: 0.2) { self.layoutPanes() }
         saveLayout()
+        updateDebug()
     }
 
     // MARK: chat panel
