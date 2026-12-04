@@ -15,12 +15,10 @@ Riskiest first. **The first epic is spikes:** small throwaway prototypes, each w
 
 Order: S5 first (everything else needs CI), then S1 and S2 (the biggest risks), then S3, S4 and S6.
 
-## Then: product phases
-1. **Skeleton:** monorepo (`apps/web`, `apps/server`, `apps/ipad`), single-user auth, CI.
-2. **Backbone:** projects as git repos; PDF upload → object store + page text; annotation, artifact, ink and thread file formats with read/write APIs; auto-commit and undo.
-3. **Readers:** the native iPad reader (highlights, comments, annotation list, back stack, ink synced) and the web pdf.js reader on the PC (same features, ink read-only).
-4. **Tutor v1:** harness; tools `get_view_state, outline, read_pages, search, locate_quote, highlight, navigate, create/edit_artifact, attach, memory_update`; "ask about the selection"; strategies `guided` and `low-energy`; MEMORY.md with consolidation.
-5. **Artifacts:** flow pages (CodeMirror, KaTeX, SVG, images, citation links) and canvas pages; artifacts attached to passages shown in the reader margin.
-6. **Sandbox and vision:** the `bash` tool in gVisor (SVG generation, Python plots); `view_page` for figures and handwriting review.
-7. **Collections and more strategies:** collections (vocabulary and grammar); the `review`, `socratic` and `discovery` strategies.
-8. **Later:** maps and submaps UI, an MCP server, EPUB and audio sources, offline on iPad, spaced repetition (if retention turns out to be a gap).
+## Epic 1: the MVP
+Defined in [10](10-mvp.md): milestones M1–M9, from the server and deploy to the sandbox.
+
+## Later
+- Offline on the iPad; passkeys.
+- More strategies (`socratic`, `discovery`, `review`) and spaced repetition (if retention turns out to be a gap).
+- EPUB and audio sources; an MCP server; ink editing off the iPad.

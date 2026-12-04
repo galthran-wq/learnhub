@@ -1,5 +1,5 @@
 # 0009: One small VM; repos on disk; agent tools run in a gVisor container
-Status: accepted, amended by [0016](0016-no-database-files-and-object-store.md) (no SQLite; SeaweedFS for PDFs) · Date: 2026-12-03
+Status: accepted, amended by [0016](0016-no-database-files-and-object-store.md) (no SQLite; SeaweedFS for PDFs) and [0018](0018-hosting-on-existing-vps.md) (the user's existing VPS, behind its edge proxy, no Caddy of our own) · Date: 2026-12-03
 
 ## Context
 - There is one user, and data is needed on several devices, so a cloud backend.

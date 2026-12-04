@@ -19,8 +19,9 @@ Flow: research → decision → spec. To change something, add new research if n
 5. [Tutor](spec/05-tutor.md): strategies, grounding, memory
 6. [Architecture](spec/06-architecture.md): components and how they connect
 7. [Testing](spec/07-testing.md): what the agent can verify and what only you can
-8. [Roadmap](spec/08-roadmap.md): phases, riskiest first
+8. [Roadmap](spec/08-roadmap.md): spikes, then the MVP
 9. [Open questions](spec/09-open-questions.md)
+10. [MVP](spec/10-mvp.md): Epic 1, scope and milestones
 
 ## Decisions
 See [decisions/README.md](decisions/README.md) (15 records).

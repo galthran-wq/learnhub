@@ -1,6 +1,6 @@
 # 06: Architecture
 
-Decisions: [0002](../decisions/0002-native-ipad-reader.md), [0003](../decisions/0003-swift-shell-not-capacitor.md), [0004](../decisions/0004-web-ui-vite-react.md), [0007](../decisions/0007-harness-pydantic-ai.md), [0008](../decisions/0008-no-mcp-in-core.md), [0009](../decisions/0009-single-vm-gvisor-sandbox.md), [0014](../decisions/0014-ios-builds-in-cloud.md), [0016](../decisions/0016-no-database-files-and-object-store.md)
+Decisions: [0018](../decisions/0018-hosting-on-existing-vps.md), [0019](../decisions/0019-single-user-login.md), [0020](../decisions/0020-server-api-and-sync.md), [0002](../decisions/0002-native-ipad-reader.md), [0003](../decisions/0003-swift-shell-not-capacitor.md), [0004](../decisions/0004-web-ui-vite-react.md), [0007](../decisions/0007-harness-pydantic-ai.md), [0008](../decisions/0008-no-mcp-in-core.md), [0009](../decisions/0009-single-vm-gvisor-sandbox.md), [0014](../decisions/0014-ios-builds-in-cloud.md), [0016](../decisions/0016-no-database-files-and-object-store.md)
 
 ```
 iPad app (native Swift shell, iPadOS 17+)
@@ -9,16 +9,17 @@ iPad app (native Swift shell, iPadOS 17+)
   │    ├─ highlights drawn as PDFKit annotations from our annotation files (quote → PDFSelection)
   │    └─ executes reader tools: navigate, highlight, get_view_state
   ├─ Everything else (WEB, in WKWebView): tabs bar, chat, artifacts, map, settings
-  └─ Bridge: WKScriptMessageHandler ⇄ JS (reader events up, tool calls down)
+  ├─ Web panels are loaded from the server, so web changes need no reinstall
+  └─ Bridge: {id, type, payload} messages (WKScriptMessageHandlerWithReply ⇄ callAsyncJavaScript)
 
 PC browser (WEB): the same web UI + a pdf.js reader; ink shown read-only from *.ink.png
   React + Vite + TS
   ├─ Reader (web): pdf.js, text-layer highlights, annotation list, back stack
   ├─ Chat panel (streams; forwards client tools to whichever reader is active)
   ├─ Artifact editor: CodeMirror 6 (markdown) + KaTeX + sanitized SVG (DOMPurify)
-  └─ Map: React Flow (or Excalidraw)
+  └─ Map: Excalidraw (pending spike S7)
         │ HTTPS + WebSocket (per project: file-changed events, client-tool calls)
-Server (one small VM, ~$7–15/mo, Caddy for TLS and auth)
+Server (Docker Compose on the existing VPS, behind its edge proxy for TLS: 0018; login: 0019; API and sync: 0020)
   FastAPI (Python)
   ├─ Workspace service: git repos on a volume, auto-commit per turn, undo = revert AI commit
   ├─ Ingest: PDF → object store; PyMuPDF page text → sources/<id>/pages/*.txt; TOC
@@ -27,7 +28,7 @@ Server (one small VM, ~$7–15/mo, Caddy for TLS and auth)
   │     models are pluggable; OpenRouter by default; prompt caching where the provider supports it
   ├─ Tools ([04](04-agent-and-tools.md))
   ├─ Sandbox: a rootless container (gVisor) with the project repo mounted, no secrets, network allowlist
-  └─ Server data dir: cost ledger, auth (plain files); no database
+  └─ Server data dir: cost ledger, account and sessions (plain files); no database
 Object store: SeaweedFS on the same VM (S3 API; Cloudflare R2 as a drop-in alternative)
 Backup: nightly git push of each workspace to a private remote, plus an object-store sync
 ```

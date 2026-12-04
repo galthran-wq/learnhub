@@ -6,7 +6,7 @@ The app is single-user, behind a login, and mostly one heavily interactive scree
 
 ## Decision
 - Vite + React + TypeScript single-page app.
-- pdf.js for the PC reader, CodeMirror 6 for editing, KaTeX for math, DOMPurify for SVG, React Flow for the map.
+- pdf.js for the PC reader, CodeMirror 6 for editing, KaTeX for math, DOMPurify for SVG, React Flow for the map (Excalidraw is being evaluated instead in spike S7).
 
 ## Alternatives considered
 - **Next.js:** server rendering, SEO, file routing and server actions. None of these help here, and pdf.js and canvas code have to avoid server rendering.
