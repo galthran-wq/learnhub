@@ -16,7 +16,12 @@ Amended 2026-12-03 (review):
 PNG rules from spike S2 (2026-12-03):
 - The PNG covers exactly the page in *display page space*, and its size in pt is stored alongside it. The PC stretches it to the page box, because pages can have fractional sizes.
 - Render with a light appearance.
-- **Check:** in a macOS command-line render, strokes about 2 pt or thinner came out empty. Spike S1 verifies thin strokes on iPad.
+- ~~**Check:** in a macOS command-line render, strokes about 2 pt or thinner came out empty.~~ Resolved by S1: such strokes are invisible on the iPad canvas too, so the PNG still matches the screen.
+
+Confirmed by spike S1 (2026-12-03, [results](../../apps/ipad/S1-RESULTS.md)):
+- The PNG covers `[0, 0, W, H]` of page display space at scale 3. A small `*.ink.json` sidecar holds `{w, h, scale}` (pt).
+- Its edges match the screen within 0.15–0.73 pt; marker translucency and pencil grain are kept.
+- The `.pkdrawing` is written immediately on every change (3–8 ms). The PNG is rendered afterwards in the background (110–200 ms per busy page in the simulator), and re-rendered on load if it is missing or older than the drawing. Killing the app right after a stroke loses nothing.
 
 ## Alternatives considered
 - **PKDrawing only:** lock-in, and the web can't render it.

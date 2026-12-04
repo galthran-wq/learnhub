@@ -6,7 +6,7 @@ The user requires writing **directly on the scrolling PDF** with the Pencil, as 
 
 ## Decision
 - **iPad:** a native reader using PDFKit `PDFView` with a `PKCanvasView` on each page (`PDFPageOverlayViewProvider`), live while scrolling and zooming. Highlights are drawn as PDFKit annotations from our annotation files.
-- **PC:** a pdf.js reader in the web UI that shows ink read-only (from SVG).
+- **PC:** a pdf.js reader in the web UI that shows ink read-only (from the PencilKit-rendered PNG, see 0006).
 - Both readers implement the same small reader interface (`navigate`, `highlight`, `get_view_state`) and read and write the same files (see 0005).
 
 ## Alternatives considered
@@ -34,6 +34,14 @@ The user requires writing **directly on the scrolling PDF** with the Pencil, as 
 - **On the PC,** compute highlight rects from pdf.js glyph geometry, or use the cached `rects`. Not from text-layer DOM rects, which were within 1 pt on only 63% of quotes.
 
 **S5** ([apps/ipad](../../apps/ipad/README.md)) showed that PDFKit renders and scrolls in the simulator on CI.
+
+**S1 (live ink on the scrolling PDF): PASS in the simulator; feel, zoom sharpness and scroll smoothness to be judged on device** ([results](../../apps/ipad/S1-RESULTS.md)).
+- Strokes stay within 0.5 pt of where they were drawn at 1×, 2× and 4× zoom, after scrolling far away and back, and after killing the app 0.3 s after a stroke.
+- Consequences found:
+  - **Sharp ink at zoom isn't free.** The plain page canvas is blurry at 2–4×. Rendering it at full resolution makes it sharp, but in the simulator the stroke being drawn at 4× is then displaced or appears only on lift. The app has a "Sharp zoom ink" toggle for a device A/B. If the device confirms the conflict: re-render sharp after the Pencil lifts.
+  - **PDFKit's markup mode (needed for Pencil drawing) turns off text selection.** The reader needs its own selection gesture or a mode switch. See [09](../spec/09-open-questions.md).
+  - **Scroll cost** of a live canvas per page couldn't be measured on the shared simulator (noise was larger than the effect). Fallback if the device stutters: show the cached `.ink.png` while flinging and create the canvas when scrolling slows.
+  - Each page owns its ink; a stroke across the page gap is cut at the edge.
 
 ## Revisit when
 - You need to **edit** ink off the iPad (PC, iPhone). Middle ground: a small shared ink core in Rust compiled to native code and Wasm (months, not years).

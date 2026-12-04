@@ -4,6 +4,7 @@ When one is answered, record a decision (`../decisions/`) and remove it from her
 
 - **Artifact page model** ([0017](../decisions/0017-artifacts-are-paged-documents.md), proposed): flow plus canvas pages. Confirm after spike S6.
 - **Pencil marker over text → automatic text highlight?** Deferred; for now the marker makes ink only.
+- **Selecting text while the Pencil can draw:** PDFKit turns selection off in markup mode (spike S1). Options: Pencil always draws and a finger long-press or the trackpad selects (our own gesture), or a toolbar switch between "write" and "select". Decide after the device test.
 - **Spaced repetition:** deferred ([0013](../decisions/0013-fsrs-scheduling.md)). Revisit once the tutor is in daily use.
 - Should `navigate` jump immediately, or show a "go there" chip? (Draft: jump, with a back stack.)
 - When do you need offline reading on the iPad?

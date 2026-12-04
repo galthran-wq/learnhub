@@ -16,6 +16,7 @@ Decisions: [0001](../decisions/0001-workspace-is-a-git-repo.md), [0005](../decis
   ink/
     <source-id>/0143.pkdrawing  # ink written on PDF page 143
     <source-id>/0143.ink.png
+    <source-id>/0143.ink.json   # {w, h, scale} of the PNG
   artifacts/
     ch03-exercises/
       artifact.yaml           # title, page order, attached anchors
@@ -102,7 +103,8 @@ A `snippet` is a region copied from a PDF page, rendered from the source and lin
 ## Ink
 Ink is written on iPad only, and stored per layer as two files ([0006](../decisions/0006-ink-storage.md)):
 - `*.pkdrawing`: PencilKit data, the editable source of truth.
-- `*.ink.png`: rendered on save by PencilKit (`PKDrawing.image`, high resolution). It is pixel-identical; the PC viewer and AI vision use it.
+- `*.ink.png`: rendered by PencilKit (`PKDrawing.image`, scale 3, light appearance), covering exactly the page. It is pixel-identical; the PC viewer and AI vision use it. `*.ink.json` holds its `{w, h, scale}` in pt.
+- The drawing is saved immediately on every change; the PNG follows in the background and is rebuilt on load if it is stale.
 
 Layers sit in PDF page coordinates (for PDF ink) or canvas page coordinates (for canvas pages), so they line up at any zoom.
 

@@ -33,6 +33,8 @@ There are two readers with one behaviour: a **native reader on the iPad** (PDFKi
 - The Pencil draws and fingers scroll. Palm rejection comes from the system.
 - PencilKit tool picker; Pencil double-tap and squeeze switch tools.
 - The same ink canvas is available on artifact ink pages.
+- **Text selection must still work** for highlights. PDFKit turns selection off while the Pencil can draw (markup mode), so the reader provides its own selection gesture (finger or trackpad) or a mode switch (spike S1; see [09](09-open-questions.md)).
+- **Ink stays sharp when zoomed in.** If sharp rendering conflicts with live strokes, the page re-renders sharp after the Pencil lifts (spike S1).
 - On save, the app writes `.pkdrawing` and `.ink.png` ([02 §Ink](02-workspace-and-formats.md)) and syncs them to the server.
 
 ## Highlights vs ink
