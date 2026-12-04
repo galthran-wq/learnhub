@@ -273,6 +273,9 @@ final class MVPTests: XCTestCase {
         XCTAssertEqual(vs["source"] as? String, "book")
         XCTAssertEqual(vs["page"] as? Int, 3)
         XCTAssertNotNil(vs["visible_pages"] as? [Int])
+        let visible = try XCTUnwrap(vs["visible"] as? [[String: Any]], "\(vs)")
+        let p3 = try XCTUnwrap(visible.first { $0["page"] as? Int == 3 }, "\(visible)")
+        XCTAssertLessThan(p3["top"] as? Double ?? 1, p3["bottom"] as? Double ?? 0)
 
         r = try server.tool("clear_annotations", ["source": "book"])
         XCTAssertEqual((r["result"] as? [String: Any])?["ok"] as? Bool, true)

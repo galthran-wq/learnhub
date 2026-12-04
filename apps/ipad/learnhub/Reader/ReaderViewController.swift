@@ -183,6 +183,7 @@ final class ReaderViewController: UIViewController, PDFPageOverlayViewProvider, 
         }
     }
     private var lastFit: CGFloat = 0
+    private var scrollObservation: NSKeyValueObservation?
 
     private func load() async {
         spinner.startAnimating()
@@ -201,6 +202,10 @@ final class ReaderViewController: UIViewController, PDFPageOverlayViewProvider, 
             readyWaiters = []
             for c in w { c.resume() }
             applyInputPolicy()
+            // the visible region changes while scrolling within a page too (view_state.visible)
+            scrollObservation = pdfScrollView?.observe(\.contentOffset, options: [.new]) { [weak self] _, _ in
+                Task { @MainActor in self?.pageChanged() }
+            }
             await annotations.reload()
             await loadBookmarks()
             await syncInkFromServer()
@@ -304,7 +309,7 @@ final class ReaderViewController: UIViewController, PDFPageOverlayViewProvider, 
         }
     }
 
-    @objc private func pageChanged() {
+    @objc func pageChanged() {
         viewWork?.cancel()
         let w = DispatchWorkItem { [weak self] in
             guard let self else { return }
@@ -318,12 +323,27 @@ final class ReaderViewController: UIViewController, PDFPageOverlayViewProvider, 
         var s: [String: Any] = ["source": source.id, "page": currentPageNumber, "visible_pages": visiblePageNumbers,
                                 "page_count": pageCount, "zoom": Double(pdfView.scaleFactor)]
         if let a = lastSelectionAnchors.first, pdfView.currentSelection != nil { s["selection"] = a.quoteJSON }
+        s["visible"] = visibleRegions()
         if let id = activeAnnotationID, let a = annotations.annotation(id) {
             var o: [String: Any] = ["id": a.id, "quote": a.quote, "page": a.page]
             if let c = a.comment { o["comment"] = c }
             s["active_annotation"] = o
         }
         return s
+    }
+
+    /// On-screen part of each visible page, page-normalized 0..1 from the top of the displayed page (contract 11).
+    func visibleRegions() -> [[String: Any]] {
+        guard let d = document else { return [] }
+        let viewport = pdfView.bounds
+        return pdfView.visiblePages.compactMap { pg -> (Int, [String: Any])? in
+            let r = pdfView.convert(pg.bounds(for: .cropBox), from: pg)
+            guard r.height > 0 else { return nil }
+            let v = r.intersection(viewport)
+            guard !v.isNull, v.height > 0 else { return nil }
+            func q(_ x: CGFloat) -> Double { (Double(min(max(x, 0), 1)) * 1000).rounded() / 1000 }
+            return (d.index(for: pg), ["page": d.index(for: pg) + 1, "top": q((v.minY - r.minY) / r.height), "bottom": q((v.maxY - r.minY) / r.height)])
+        }.sorted { $0.0 < $1.0 }.map { $0.1 }
     }
 
     // MARK: input policy (select vs draw)
@@ -641,6 +661,10 @@ final class ReaderViewController: UIViewController, PDFPageOverlayViewProvider, 
         let hit = page.annotations.first { a in
             guard let n = a.userName, n.hasPrefix("lh:") else { return false }
             return a.bounds.insetBy(dx: -3, dy: -3).contains(pp)
+        }
+        if hit == nil && activeAnnotationID != nil {
+            activeAnnotationID = nil
+            host?.readerViewChanged(self)
         }
         if pdfView.currentSelection != nil && hit == nil {
             clearSelection()
