@@ -287,7 +287,7 @@ def score(m: dict, rub: dict, prev: dict | None = None) -> dict[str, bool]:
         elif k == "mentions_any":
             c[k] = any(x.lower() in low for x in v)
         elif k == "grounded_page":
-            c[k] = v in m["link_pages"] or bool(re.search(r"you(?:'re| are)\b|where you", low))
+            c[k] = v in m["link_pages"] or bool(re.search(r"you(?:['’]re| are)\b|where you", low))
         elif k == "tools_all":
             c[k] = all(t in m["tools"] for t in v)
         elif k == "tools_any":
@@ -326,7 +326,7 @@ def score(m: dict, rub: dict, prev: dict | None = None) -> dict[str, bool]:
         elif k == "steer_read":
             c[k] = bool(m.get("steer_read"))
         elif k == "max_questions":
-            c[k] = 1 <= m["questions"] <= v
+            c[k] = m["questions"] <= v  # an imperative ("Say in your own words…") is a question too
     return c
 
 

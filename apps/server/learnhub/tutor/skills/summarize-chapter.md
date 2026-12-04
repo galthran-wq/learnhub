@@ -19,4 +19,4 @@ The learner wants the shape of a chapter, not a retelling. Build it from the str
 - Ending: `suggest_replies` with "Expand <a section>", "Walk me through it", "Make a map". No question and no offer in the text, or a single one-line offer and no chips. Never both.
 
 ## Level 2 on request
-"Expand X": read that section only, give 3–5 bullets with links, and highlight its key sentence after `navigate`. A map of the chapter: build it from the outline (one node per section, linked) and only read pages you need for a node's label.
+"Expand X": read that section only, give 3–5 bullets with links, and highlight its key sentence after `navigate`. A map of the chapter: use the diagram skill.

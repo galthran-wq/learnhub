@@ -63,6 +63,7 @@ class Deps:
     skill: str | None = None
     walkthrough: dict | None = None
     suggestions: list[str] | None = None
+    step_marked: int | None = None  # the walkthrough step this turn marked (one step per turn)
     text_offset: Any = None  # () -> int: length of the assistant text so far (where a tool call sits in it)
     steering: Any = None  # steering.Steering: messages the learner sends while this turn runs
 
@@ -1180,7 +1181,8 @@ async def end_skill(ctx: RunContext[Deps]) -> dict:
 
 @tool
 async def walkthrough_step(ctx: RunContext[Deps], step: int, total: int, title: str | None = None) -> dict:
-    """Mark this turn as one step of a walkthrough; the UI shows "Step n of total" with Back/Next controls.
+    """Mark this turn as one step of a walkthrough; the UI shows "Step n of total" with Back/Next controls. One step
+    per turn: after it, end the message and wait for the learner.
 
     Args:
         step: this step's number (1-based)
@@ -1188,7 +1190,12 @@ async def walkthrough_step(ctx: RunContext[Deps], step: int, total: int, title: 
         title: 2-5 word title of the step
     """
     d = ctx.deps
-    d.walkthrough = {"active": True, "step": max(1, step), "total": max(step, total)}
+    step = max(1, step)
+    if d.step_marked is not None and step != d.step_marked:
+        raise ToolFailure(f"step {d.step_marked} is this turn's step: one step per turn. Stop here and wait for the "
+                          "learner's Next.")  # fmt: skip
+    d.step_marked = step
+    d.walkthrough = {"active": True, "step": step, "total": max(step, total)}
     if title:
         d.walkthrough["title"] = title
     d.skill = d.skill or "walkthrough"

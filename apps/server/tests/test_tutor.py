@@ -314,6 +314,36 @@ def test_walkthrough_skill(client, project):
     assert "- low-energy:" in script.seen[0][1].instructions
 
 
+def test_walkthrough_one_step_per_turn(client, project):
+    upload_book(client, project)
+    script = Script(
+        [("use_skill", {"name": "walkthrough"})],
+        [("walkthrough_step", {"step": 1, "total": 3, "title": "Calling itself"})],
+        [("walkthrough_step", {"step": 2, "total": 3, "title": "Base case"})],
+        "Step 1 only.",
+    )
+    use_model(client, script)
+    with Device(client, project) as dev:
+        _, events = dev.chat("walk me through this section")
+        m = done(events)
+    assert m["walkthrough"]["step"] == 1
+    second = next(t for t in m["tools"] if t["name"] == "walkthrough_step" and t["args"]["step"] == 2)
+    assert second["status"] == "error" and "one step per turn" in second["summary"]
+
+
+def test_one_turn_skill_does_not_stay_active(client, project):
+    script = Script([("use_skill", {"name": "find-in-book"})], "It's on page 2.", "Something else.")
+    use_model(client, script)
+    with Device(client, project) as dev:
+        reply, events = dev.chat("where does the book define recursion?")
+        m1 = done(events)
+        _, events2 = dev.chat("thanks", chat_id=reply["result"]["chat_id"])
+        m2 = done(events2)
+    assert m1["skill"] == "find-in-book" and m1["skill_once"] is True
+    assert "skill" not in m2
+    assert "## Active skill" not in script.seen[-1][1].instructions
+
+
 def test_slash_command_activates_skill(client, project):
     script = Script("Short version.")
     use_model(client, script)
@@ -552,3 +582,10 @@ def test_tool_offsets_and_page_links_in_stored_message(client, project):
     assert t["name"] == "read_pages" and t["status"] == "done" and t["summary"] == "p.2"
     assert msg["text"][: t["offset"]].strip() == "Let me look."
     assert msg["text"][t["offset"] :].strip().startswith("The base case")
+
+
+def test_drop_repeat():
+    from learnhub.tutor.harness import drop_repeat
+
+    assert drop_repeat("Right.\n\n**2.** Why?\n\nRight.\n\n**2.**  Why?") == "Right.\n\n**2.** Why?"
+    assert drop_repeat("One.\n\nTwo.") == "One.\n\nTwo."

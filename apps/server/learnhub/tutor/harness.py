@@ -384,7 +384,7 @@ class Tutor:
                             chat.entries.append(before)
                         chat.entries.append(tk.message)
                         t0, k0 = tk.text_at, tk.tools_at
-                    assistant["text"] = "".join(text_parts[t0:]).strip()
+                    assistant["text"] = drop_repeat("".join(text_parts[t0:]).strip())
                     if not assistant["text"] and not steering.taken and result is not None \
                             and isinstance(result.output, str):  # fmt: skip
                         assistant["text"] = result.output
@@ -477,6 +477,11 @@ class Tutor:
                 wt = deps.walkthrough
                 parts.append(f"Walkthrough state: step {wt.get('step')} of {wt.get('total')}"
                              + (f" ({wt['title']})" if wt.get("title") else ""))  # fmt: skip
+                if wt.get("active") and isinstance(wt.get("step"), int) and wt["step"] < (wt.get("total") or 0):
+                    nxt = wt["step"] + 1
+                    parts.append(f'On "Next": step {nxt} now, in this turn: `navigate` to its passage, `highlight` '
+                                 f"its key sentence, explain briefly, `walkthrough_step` ({nxt} of {wt['total']}), "
+                                 "`suggest_replies`. Then stop.")  # fmt: skip
         srcs = []
         base = ws.root / "sources"
         if base.is_dir():
@@ -729,6 +734,17 @@ def visible_lines(raw: str, boxes: list, y0: float, y1: float) -> list[str]:
         if y is not None and y0 <= y <= y1:
             out.append(t)
     return out
+
+
+def drop_repeat(text: str) -> str:
+    """An answer whose last paragraphs repeat the ones just before them, word for word, keeps one copy. Some models
+    write their text again after a tool call (seen in evals after `suggest_replies`)."""
+    paras = [p for p in text.split("\n\n")]
+    norm = [" ".join(p.split()) for p in paras]
+    for k in range(len(paras) // 2, 0, -1):
+        if norm[-k:] == norm[-2 * k : -k] and any(norm[-k:]):
+            return "\n\n".join(paras[:-k]).strip()
+    return text
 
 
 def reasoning_effort(spec: str, model: str) -> str | None:

@@ -159,7 +159,7 @@ SCENARIOS: list[dict] = [
         "turns": [{"say": "make me a map of chapter 1"}],
         "rubric": {
             0: {
-                "tools_all": ["map_add"],
+                "tools_any": [["map_add", "map_add_mermaid"]],
                 "artifact_any": ["map"],
                 "max_words": 150,
                 "max_pages_read": 12,

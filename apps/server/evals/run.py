@@ -435,7 +435,12 @@ class Scenario:
             await self.set_view(turn["view"])
         rec["t_send"] = self.now()
         if turn.get("next"):
-            await self.page.click("#walk-next", timeout=15_000)
+            try:
+                await self.page.click("#walk-next", timeout=5_000)
+            except Exception:  # the step controls are gone (no walkthrough_step last turn): type it, as a user would
+                rec["no_step_controls"] = True
+                await self.page.fill("#tutor-input", "Next")
+                await self.page.press("#tutor-input", "Enter")
         else:
             await self.page.fill("#tutor-input", turn["say"])
             await self.page.press("#tutor-input", "Enter")
