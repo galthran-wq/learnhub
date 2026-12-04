@@ -14,6 +14,18 @@ const BASE = `http://127.0.0.1:${API_PORT}`;
 const STATE = path.resolve("test-results/.auth-tutor.json");
 const FLOW = "flowchart TD\n  A[Recursion] --> B{Base case?}\n  B -- yes --> C[Return]\n  B -- no --> D[Call itself]\n  D --> A";
 
+// long labels that wrap, with punctuation at the line ends (the eval's diagram, whose labels lost their first and last
+// characters: measured in a fallback font while no map was open)
+const FANOUT = `flowchart LR
+  P["Post tweet (12k/s peak)"] --> A1["Approach 1: global collection of tweets"]
+  P --> A2["Approach 2: fan-out at write time"]
+  A1 --> RD["Read: join follows, merge by time"]
+  A2 -->|"avg 75 followers"| HC["Home timeline cache per user"]
+  HC --> W["Wide"]
+  HC --> M["Mmmm WWWW mmmm WWWW"]`;
+const FANOUT_LABELS = ["Post tweet (12k/s peak)", "Approach 1: global collection of tweets", "Approach 2: fan-out at write time",
+  "Read: join follows, merge by time", "Home timeline cache per user", "Wide", "Mmmm WWWW mmmm WWWW", "avg 75 followers"];
+
 let server: ChildProcess | null = null;
 let llm: http.Server | null = null;
 let a: APIRequestContext;
@@ -31,9 +43,11 @@ function fakeLlm() {
       const msgs: any[] = r.messages ?? [];
       const toolDone = msgs.some((m) => m.role === "tool");
       const wantsTool = (r.tools ?? []).some((t: any) => t.function?.name === "map_add_mermaid") && !toolDone;
+      const fanout = JSON.stringify(msgs.filter((m) => m.role === "user").at(-1) ?? "").includes("fan-out");
+      const args = fanout ? { path: "fanout", mermaid: FANOUT } : { path: "chapter", mermaid: FLOW, near: "old1", links: { C: "lh://note/frames.md" } };
       const delta = wantsTool
-        ? { role: "assistant", tool_calls: [{ index: 0, id: "call_1", type: "function", function: { name: "map_add_mermaid", arguments: JSON.stringify({ path: "chapter", mermaid: FLOW, near: "old1", links: { C: "lh://note/frames.md" } }) } }] }
-        : { role: "assistant", content: "I drew the recursion flowchart on your map." };
+        ? { role: "assistant", tool_calls: [{ index: 0, id: "call_1", type: "function", function: { name: "map_add_mermaid", arguments: JSON.stringify(args) } }] }
+        : { role: "assistant", content: fanout ? "I drew the fan-out." : "I drew the recursion flowchart on your map." };
       const finish = wantsTool ? "tool_calls" : "stop";
       const base = { id: "c1", object: "chat.completion.chunk", created: 0, model: r.model ?? "fake" };
       if (!r.stream) {
@@ -122,6 +136,36 @@ test.describe("tutor + Mermaid", () => {
     expect(Object.keys(result.nodes).sort()).toEqual(["A", "B", "C", "D"]);
     const c = fresh.find((e) => e.id === result.nodes.C);
     expect(c).toMatchObject({ type: "rectangle", link: "lh://note/frames.md", customData: { by: "ai", lh: { note: "frames.md" } } });
+    await ctx.close();
+  });
+
+  test("labels of a diagram converted with no map open are measured in the map's font (nothing cropped)", async ({ browser }) => {
+    const ctx = await browser.newContext({ baseURL: BASE, storageState: STATE, viewport: { width: 1440, height: 900 } });
+    const page = await ctx.newPage();
+    await page.goto(`/p/${project}`);
+    await page.fill("#tutor-input", "Draw the Twitter fan-out on a new map");
+    await page.keyboard.press("Enter");
+    await expect(page.locator('[data-role="assistant"]').last()).toContainText("I drew the fan-out", { timeout: 60_000 });
+    const text = await (await a.get(`/api/p/${project}/file/maps/fanout.excalidraw`)).text();
+    const labels = JSON.parse(text).elements.filter((e: any) => e.type === "text" && e.containerId);
+    // every label kept its whole text
+    expect(labels.map((e: any) => e.originalText.replace(/\s+/g, " ")).sort()).toEqual([...FANOUT_LABELS].sort());
+
+    // open the map (so the fonts are in) and measure each label's lines: the saved width must hold them
+    await page.click('[data-map="maps/fanout.excalidraw"]');
+    await expect(page.locator(`[data-map-canvas="maps/fanout.excalidraw"][data-ready='1']`)).toBeVisible({ timeout: 30_000 });
+    const widths: number[][] = await page.evaluate(async (ls: any[]) => {
+      const ctx2 = document.createElement("canvas").getContext("2d")!;
+      const out: number[][] = [];
+      for (const l of ls) {
+        const font = `${l.fontSize}px Excalifont`;
+        await document.fonts.load(font, l.text);
+        ctx2.font = font;
+        out.push([l.width, Math.max(...l.text.split("\n").map((t: string) => ctx2.measureText(t).width))]);
+      }
+      return out;
+    }, labels);
+    for (const [i, [saved, measured]] of widths.entries()) expect(saved, labels[i].text).toBeGreaterThanOrEqual(measured - 1);
     await ctx.close();
   });
 });

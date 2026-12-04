@@ -2,7 +2,7 @@
 // Mermaid runtime). Used by the map's "Insert diagram" dialog, by the `map_mermaid` client tool (the tutor's
 // map_add_mermaid) and for pending diagrams the server stored when no app was connected (contract §Maps).
 // Both libraries are loaded on first use, so the main bundle doesn't grow.
-import { convertToExcalidrawElements, getCommonBounds } from "@excalidraw/excalidraw";
+import { convertToExcalidrawElements, exportToCanvas, getCommonBounds } from "@excalidraw/excalidraw";
 import { BoxIndex, findSpot, GAP, type Box } from "@/lib/mapLayout";
 import { linkFor } from "./mapFile";
 
@@ -43,6 +43,10 @@ export async function mermaidToElements(definition: string, opts: { idPrefix?: s
     if (e.end?.id) out.end = { ...e.end, id: mapId(e.end.id) };
     return out;
   });
+  // Labels are measured while converting. Excalidraw registers its fonts only when a canvas mounts or exports, so
+  // with no map open (the tutor's map_mermaid runs from the reader) they were measured in a fallback font: too
+  // narrow, and the label's canvas cropped its first and last characters. Load the labels' fonts, then convert.
+  await loadFonts(convertToExcalidrawElements(skel as any, { regenerateIds: false }) as any[]);
   const elements = convertToExcalidrawElements(skel as any, { regenerateIds: false }) as any[];
   const nodes: Record<string, string> = {};
   for (const e of res.elements) {
@@ -51,6 +55,16 @@ export async function mermaidToElements(definition: string, opts: { idPrefix?: s
     if (id && elements.some((x) => x.id === id)) nodes[e.id] = id;
   }
   return { elements, nodes };
+}
+
+/** Make sure the fonts (and glyphs) of these elements' text are loaded: exporting loads them, as the canvas does. */
+export async function loadFonts(elements: readonly any[]) {
+  const texts = elements.filter((e) => e.type === "text" && !e.isDeleted)
+    .map((e) => ({ ...e, containerId: null, boundElements: null, frameId: null, groupIds: [] }));
+  if (!texts.length) return;
+  try {
+    await exportToCanvas({ elements: texts as any, files: null, appState: { exportBackground: false }, getDimensions: () => ({ width: 1, height: 1, scale: 1 }) });
+  } catch { /* measuring falls back, as before */ }
 }
 
 /** Shapes, free text, images and freehand take room; arrows, lines and bound labels don't (as the server's maps.py). */

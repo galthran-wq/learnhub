@@ -23,9 +23,23 @@ import { Button, Empty, Spinner, Tip, popoverCls } from "@/components/ui";
 import { linkFor, mathImage, parseMap, serializeScene, type LhLink, type MapScene } from "./mapFile";
 import { MathEditor } from "./MathEditor";
 import { MermaidDialog } from "./MermaidDialog";
-import { applyLinks, boundsOf, isPendingMermaid, mermaidToElements, placeDiagram, type Converted } from "./mermaid";
+import { applyLinks, boundsOf, isPendingMermaid, loadFonts, mermaidToElements, placeDiagram, type Converted } from "./mermaid";
 
 const isMath = (e: any) => e?.type === "image" && e.customData?.kind === "math";
+
+/** Box labels measured in a fallback font (diagrams converted before the map's fonts loaded) are too narrow, and
+ *  their canvas crops the first and last characters: re-measure them once the fonts are in. True if any changed. */
+async function remeasureLabels(a: ExcalidrawImperativeAPI): Promise<boolean> {
+  const all = a.getSceneElementsIncludingDeleted() as any[];
+  const labels = all.filter((e) => e.type === "text" && e.containerId && !e.isDeleted);
+  if (!labels.length) return false;
+  await loadFonts(labels);
+  const fixed = new Map((restoreElements(all as any, null, { refreshDimensions: true, repairBindings: true }) as any[]).map((e) => [e.id, e]));
+  const grown = new Set(labels.filter((e) => (fixed.get(e.id)?.width ?? 0) > e.width + 1).map((e) => e.id));
+  if (!grown.size) return false;
+  a.updateScene({ elements: all.map((e) => (grown.has(e.id) ? fixed.get(e.id) : e)), captureUpdate: CaptureUpdateAction.NEVER });
+  return true;
+}
 
 export default function MapView({ pane, project, path }: { pane?: Pane; project: string; path: string }) {
   const d = useProject();
@@ -125,7 +139,8 @@ export default function MapView({ pane, project, path }: { pane?: Pane; project:
     })();
   });
 
-  // skeletons (written without a browser) are measured with fallback metrics: re-measure, then save once
+  // skeletons (written without a browser) are measured with fallback metrics: re-measure, then save once; so are
+  // box labels a diagram conversion measured before the fonts loaded
   useEffect(() => {
     if (!api_ || !scene) return;
     let cancelled = false;
@@ -136,6 +151,10 @@ export default function MapView({ pane, project, path }: { pane?: Pane; project:
         if (cancelled) return;
         const els = restoreElements(api_.getSceneElementsIncludingDeleted() as any, null, { refreshDimensions: true, repairBindings: true });
         api_.updateScene({ elements: els, captureUpdate: CaptureUpdateAction.NEVER });
+        st.current.base = "";
+        await flush();
+      } else if (await remeasureLabels(api_)) {
+        if (cancelled) return;
         st.current.base = "";
         await flush();
       }

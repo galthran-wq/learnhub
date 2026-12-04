@@ -115,6 +115,17 @@ test("map: a pending diagram from the server is drawn when the map opens", async
   expect(c.customData).toMatchObject({ by: "ai", lh: { note: "frames.md" } });
 });
 
+test("map: box labels saved too narrow (measured before the fonts loaded) are re-measured on open and saved", async ({ page }) => {
+  const box = { id: "nb", type: "rectangle", x: 0, y: 0, width: 230, height: 70, angle: 0, groupIds: [], isDeleted: false, boundElements: [{ id: "nb_t", type: "text" }] };
+  const label = { id: "nb_t", type: "text", x: 40, y: 10, width: 120, height: 50, text: "Approach 1: global\ncollection of tweets", originalText: "Approach 1: global\ncollection of tweets", containerId: "nb", fontSize: 20, fontFamily: 5, lineHeight: 1.25, textAlign: "center", verticalAlign: "middle", autoResize: true, groupIds: [], isDeleted: false };
+  const file = `{"appState":{},"lh":{"title":"Narrow","v":1},"source":"learnhub","type":"excalidraw","version":2,\n "elements": [\n ${[box, label].map((e) => JSON.stringify(e)).join(",\n ")}\n ]}\n`;
+  await putFile(project, "maps/narrow.excalidraw", file, "application/json");
+  await openMap(page, "maps/narrow.excalidraw");
+  await expect.poll(async () => JSON.parse((await getFile(project, "maps/narrow.excalidraw"))!).elements.find((e: any) => e.id === "nb_t").width, { timeout: 15_000 }).toBeGreaterThan(150);
+  const t = JSON.parse((await getFile(project, "maps/narrow.excalidraw"))!).elements.find((e: any) => e.id === "nb_t");
+  expect(t.originalText).toBe(label.originalText);
+});
+
 test("map_mermaid client tool: the tutor's diagrams are converted on a connected app", async ({ page }) => {
   let route: WebSocketRoute | null = null;
   const replies = new Map<string, any>();
