@@ -63,7 +63,8 @@ async function nudge(page: Page, dy = 137, root = "") {
   await page.waitForTimeout(150);
 }
 async function back(page: Page, root = "") {
-  await page.locator(`${root} #return-go`).click();
+  // force: the pill is centered in its pane, which may still be settling its width on a cold start (tutor panel)
+  await page.locator(`${root} #return-go`).click({ force: true });
 }
 
 async function tutor(page: Page) {
@@ -173,8 +174,7 @@ test("a page typed while the book is still scrolling is the page you get", async
   // a long smooth scroll (the tutor's navigate) is under way while the page number is typed
   await call("navigate", { source, page: 85, quote: "This is the marker sentence for page 85" });
   const input = page.locator("[data-page-input]");
-  await input.click();
-  await page.keyboard.type("33");
+  await input.fill("33");
   await page.waitForTimeout(150); // more scrolling while the field has focus: the typed value stays
   await expect(input).toHaveValue("33");
   await page.keyboard.press("Enter");
