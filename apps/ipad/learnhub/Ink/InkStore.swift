@@ -14,6 +14,11 @@ final class InkStore {
     /// next to `02.canvas.json`, and the page index is ignored.
     let layer: String?
     let pngScale: CGFloat = 3
+    /// Coordinate space written to the sidecar for layer stores (S6 canvas page, S8 note).
+    var layerSpace = "canvas page (top-left origin)"
+    /// S8 notes: long layers are rendered in bands of at most this many pt and stitched, so no single
+    /// PencilKit render exceeds the GPU texture limit (8192 px at scale 3 is only 2730 pt). nil = one render.
+    var renderBand: CGFloat?
     private let io = DispatchQueue(label: "dev.learnhub.ink.io", qos: .utility)
     private var pngGeneration: [Int: Int] = [:]   // guarded by statsLock: latest requested render per page
 
@@ -88,7 +93,7 @@ final class InkStore {
             guard latest else { completion.map { DispatchQueue.main.async(execute: $0) }; return }
             if drawing.strokes.isEmpty { completion.map { DispatchQueue.main.async(execute: $0) }; return }
             let t0 = CACurrentMediaTime()
-            let png = Self.renderPNG(drawing, pageSize: pageSize, scale: scale)
+            let png = Self.renderPNG(drawing, pageSize: pageSize, scale: scale, band: self.renderBand)
             try? png?.write(to: self.pngURL(pageIndex), options: .atomic)
             var meta: [String: Any] = [
                 "v": 1, "page": pageIndex + 1,
@@ -100,7 +105,7 @@ final class InkStore {
             if let layer = self.layer {
                 meta.removeValue(forKey: "page")
                 meta["layer"] = layer
-                meta["space"] = "canvas page (top-left origin)"
+                meta["space"] = self.layerSpace
             }
             if let j = try? JSONSerialization.data(withJSONObject: meta, options: [.sortedKeys]) {
                 try? j.write(to: self.jsonURL(pageIndex), options: .atomic)
@@ -113,12 +118,37 @@ final class InkStore {
 
     /// PencilKit renders the PNG itself (pixel-identical to the canvas). Forced light appearance so
     /// PencilKit doesn't adapt ink colours for dark mode.
-    static func renderPNG(_ drawing: PKDrawing, pageSize: CGSize, scale: CGFloat) -> Data? {
+    static func renderPNG(_ drawing: PKDrawing, pageSize: CGSize, scale: CGFloat, band: CGFloat? = nil) -> Data? {
+        if let band, pageSize.height > band {
+            return renderBanded(drawing, pageSize: pageSize, scale: scale, band: band)
+        }
         var image: UIImage?
         UITraitCollection(userInterfaceStyle: .light).performAsCurrent {
             image = drawing.image(from: CGRect(origin: .zero, size: pageSize), scale: scale)
         }
         return image?.pngData()
+    }
+
+    /// Renders [0, 0, W, H] as horizontal bands and draws them into one bitmap of W*scale x H*scale px.
+    static func renderBanded(_ drawing: PKDrawing, pageSize: CGSize, scale: CGFloat, band: CGFloat) -> Data? {
+        let fmt = UIGraphicsImageRendererFormat()
+        fmt.scale = scale
+        fmt.opaque = false
+        fmt.preferredRange = .standard
+        let img = UIGraphicsImageRenderer(size: pageSize, format: fmt).image { _ in
+            var y: CGFloat = 0
+            while y < pageSize.height {
+                let h = min(band, pageSize.height - y)
+                let r = CGRect(x: 0, y: y, width: pageSize.width, height: h)
+                var part: UIImage?
+                UITraitCollection(userInterfaceStyle: .light).performAsCurrent {
+                    part = drawing.image(from: r, scale: scale)
+                }
+                part?.draw(in: r)
+                y += h
+            }
+        }
+        return img.pngData()
     }
 
     /// Blocks until queued PNG writes are done.

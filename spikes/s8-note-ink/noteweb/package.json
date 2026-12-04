@@ -1,0 +1,21 @@
+{
+  "name": "s8-note-ink",
+  "private": true,
+  "type": "module",
+  "description": "S8: TipTap note page for the iPad note-ink spike (bundled into the app) and its PC viewer",
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "dependencies": {
+    "@fontsource/noto-sans-mono": "^5.3.0",
+    "@fontsource/noto-serif": "^5.3.0",
+    "@tiptap/core": "^3.35.1",
+    "@tiptap/pm": "^3.35.1",
+    "@tiptap/starter-kit": "^3.35.1"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2",
+    "playwright": "^1.65.2",
+    "pngjs": "^7.0.0"
+  }
+}

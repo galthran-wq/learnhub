@@ -32,7 +32,7 @@ class InkTestCase: XCTestCase {
 
     /// Sends a debug command and returns the parsed JSON result.
     @discardableResult
-    func cmd(_ command: String, file: StaticString = #filePath, line: UInt = #line) -> [String: Any] {
+    func cmd(_ command: String, timeout: TimeInterval = 15, file: StaticString = #filePath, line: UInt = #line) -> [String: Any] {
         seq += 1
         let field = app.textFields["dbgCmd"]
         // The tap occasionally doesn't give the field keyboard focus (typeText then fails): retry.
@@ -44,7 +44,7 @@ class InkTestCase: XCTestCase {
         field.typeText("\(seq) \(command)\n")
         let out = app.staticTexts["dbgOut"]
         let prefix = "\(seq)|"
-        let deadline = Date().addingTimeInterval(15)
+        let deadline = Date().addingTimeInterval(timeout)
         var label = out.label
         while !label.hasPrefix(prefix) && Date() < deadline {
             usleep(200_000)

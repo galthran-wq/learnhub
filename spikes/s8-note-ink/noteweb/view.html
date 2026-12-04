@@ -1,0 +1,31 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>learnhub note (PC view)</title>
+<link rel="stylesheet" href="note.css">
+</head>
+<body class="view">
+<div id="note"><div id="editor"></div></div>
+<script src="note.js"></script>
+<script>
+  // PC viewer: LHView.show({content, ink: {url, w, h}}) renders the saved note read-only and overlays the
+  // ink PNG at the note origin, stretched to w x h CSS px (= note pt).
+  window.LHView = {
+    async show(opts) {
+      await LHNote.init({ content: opts.content, editable: false, inkExtent: opts.ink ? opts.ink.h : 0 });
+      if (opts.ink) {
+        const img = document.createElement("img");
+        img.id = "ink";
+        img.style.width = opts.ink.w + "px";
+        img.style.height = opts.ink.h + "px";
+        img.src = opts.ink.url;
+        document.getElementById("note").appendChild(img);
+        await img.decode();
+      }
+      return LHNote.measure();
+    },
+  };
+</script>
+</body>
+</html>

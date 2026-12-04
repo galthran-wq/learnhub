@@ -8,6 +8,8 @@ on:
       - "!apps/ipad/**/*.md"
       - "spikes/s6-canvas/**"
       - "!spikes/s6-canvas/**/*.md"
+      - "spikes/s8-note-ink/**"
+      - "!spikes/s8-note-ink/**/*.md"
       - ".github/workflows/ipad.yml"
   pull_request:
     paths:
@@ -15,8 +17,15 @@ on:
       - "!apps/ipad/**/*.md"
       - "spikes/s6-canvas/**"
       - "!spikes/s6-canvas/**/*.md"
+      - "spikes/s8-note-ink/**"
+      - "!spikes/s8-note-ink/**/*.md"
       - ".github/workflows/ipad.yml"
   workflow_dispatch:
+    inputs:
+      only:
+        description: "Run only these tests (xcodebuild -only-testing value, e.g. learnhubUITests/S8OverlayTests)"
+        required: false
+        default: ""
 
 concurrency:
   group: ipad-${{ github.ref }}
@@ -56,6 +65,14 @@ jobs:
       - name: Canvas renderer vendor files (KaTeX, MIT; downloaded, not committed)
         run: ../../spikes/s6-canvas/fetch_vendor.sh
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Note page bundle (S8; TipTap + fonts from npm, built, not committed)
+        working-directory: spikes/s8-note-ink/noteweb
+        run: npm ci --no-audit --no-fund && node build.mjs
+
       - name: Generate Xcode project (XcodeGen)
         run: |
           brew install xcodegen
@@ -84,6 +101,7 @@ jobs:
             | xcbeautify --renderer github-actions
 
       - name: Write-while-zoomed test under screen recording
+        if: inputs.only == ''
         continue-on-error: true
         run: |
           set -o pipefail
@@ -111,7 +129,10 @@ jobs:
             -derivedDataPath build/DerivedData \
             -resultBundlePath build/TestResults.xcresult \
             -skip-testing:learnhubUITests/InkTests/test0_WriteWhileZoomedVideo \
+            ${ONLY:+-only-testing:$ONLY} \
             | xcbeautify --renderer github-actions
+        env:
+          ONLY: ${{ inputs.only }}
 
       - name: Export screenshots from xcresult
         if: always()
@@ -129,6 +150,7 @@ jobs:
           data=$(xcrun simctl get_app_container "${{ steps.sim.outputs.udid }}" dev.learnhub.app data 2>/dev/null || true)
           if [[ -n "$data" && -d "$data/Documents/ink" ]]; then cp -R "$data/Documents/ink" build/screenshots/app-ink; fi
           if [[ -n "$data" && -d "$data/Documents/artifacts" ]]; then cp -R "$data/Documents/artifacts" build/screenshots/app-artifacts; fi
+          if [[ -n "$data" && -d "$data/Documents/notes" ]]; then cp -R "$data/Documents/notes" build/screenshots/app-notes; fi
           ls -R build/screenshots | head -100
 
       - name: Upload screenshots
@@ -166,6 +188,14 @@ jobs:
 
       - name: Canvas renderer vendor files (KaTeX, MIT; downloaded, not committed)
         run: ../../spikes/s6-canvas/fetch_vendor.sh
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Note page bundle (S8; TipTap + fonts from npm, built, not committed)
+        working-directory: spikes/s8-note-ink/noteweb
+        run: npm ci --no-audit --no-fund && node build.mjs
 
       - name: Generate Xcode project (XcodeGen)
         run: |
@@ -243,4 +273,44 @@ jobs:
         with:
           name: canvas-pc
           path: spikes/s6-canvas/out
+          if-no-files-found: warn
+
+  note-pc:
+    name: Note + ink PNG on the PC (Playwright Chromium and WebKit vs the iPad)
+    needs: test
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: spikes/s8-note-ink/noteweb
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: ipad-screenshots
+          path: spikes/s8-note-ink/noteweb/artifacts/ipad
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install (TipTap bundle, Playwright Chromium + WebKit)
+        run: |
+          npm ci --no-audit --no-fund
+          npx playwright install --with-deps chromium webkit
+          node build.mjs
+
+      - name: Render the iPad's saved note on the PC and compare
+        run: |
+          ls artifacts/ipad/app-notes/s8 || true
+          node pc-render.mjs --note artifacts/ipad/app-notes/s8 --ref artifacts/ipad/s8-pc-ref.json --out out/pc
+
+      - name: Upload comparison
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: note-pc
+          path: spikes/s8-note-ink/noteweb/out
           if-no-files-found: warn

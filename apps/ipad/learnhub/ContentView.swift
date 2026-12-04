@@ -4,13 +4,15 @@ import SwiftUI
 /// - shell (S4): native reader + WKWebView chat panel. Default.
 /// - ink (S1): live PencilKit ink on the scrolling PDF. Chosen by `-doc NAME` (UI tests) or the switch button.
 /// - canvas (S6): a canvas page with positioned elements and ink on top. Chosen by `-canvas` or the button.
+/// - note (S8): a TipTap note in a web view with PencilKit ink on top. Chosen by `-note` or the button.
 struct ContentView: View {
-    enum Screen: String { case shell, ink, canvas }
+    enum Screen: String { case shell, ink, canvas, note }
 
     @AppStorage("screen") private var storedScreen = Screen.shell.rawValue
     @State private var screen: Screen = ContentView.initialScreen()
     @State private var doc = BundledDocs.initial
     @AppStorage("inkScaleFix") private var sharpZoomInk = false
+    @State private var noteMode = NoteInkMode.launch
 
     var body: some View {
         Group {
@@ -26,6 +28,9 @@ struct ContentView: View {
                             Button("Canvas spike →") { show(.canvas) }
                                 .buttonStyle(.borderedProminent)
                                 .accessibilityIdentifier("switchToCanvas")
+                            Button("Note ink spike →") { show(.note) }
+                                .buttonStyle(.borderedProminent)
+                                .accessibilityIdentifier("switchToNote")
                         }
                         .padding(16)
                     }
@@ -33,6 +38,8 @@ struct ContentView: View {
                 inkScreen
             case .canvas:
                 canvasScreen
+            case .note:
+                noteScreen
             }
         }
     }
@@ -41,6 +48,7 @@ struct ContentView: View {
         let args = ProcessInfo.processInfo.arguments
         if args.contains("-doc") { return .ink }
         if args.contains("-canvas") { return .canvas }
+        if args.contains("-note") { return .note }
         if args.count > 1 { return .shell }   // other UI tests: always the shell
         return Screen(rawValue: UserDefaults.standard.string(forKey: "screen") ?? "") ?? .shell
     }
@@ -57,6 +65,33 @@ struct ContentView: View {
                 .navigationTitle("learnhub · canvas page")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("← Reader + chat") { show(.shell) }
+                    }
+                }
+        }
+    }
+
+    private var noteScreen: some View {
+        NavigationStack {
+            NoteScreen(mode: noteMode)
+                .id(noteMode)
+                .ignoresSafeArea(edges: .bottom)
+                .navigationTitle("learnhub · note + ink")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        // S8 device A/B: ink canvas over the web view vs inside its scroll content.
+                        Picker("Ink layer", selection: $noteMode) {
+                            Text("Overlay").tag(NoteInkMode.overlay)
+                            Text("In content").tag(NoteInkMode.content)
+                        }
+                        .pickerStyle(.segmented)
+                        .onChange(of: noteMode) { _, m in UserDefaults.standard.set(m.rawValue, forKey: "noteMode") }
+                    }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("Insert text above") { NotificationCenter.default.post(name: .noteCommand, object: "insert") }
+                    }
                     ToolbarItem(placement: .topBarTrailing) {
                         Button("← Reader + chat") { show(.shell) }
                     }
