@@ -14,7 +14,7 @@ Two things can only be judged on an iPad:
 
 They are in the [device checklist](#device-checklist-s7-on-ipad).
 
-Green CI run: **RUN_LINK** (`.github/workflows/web.yml` on `ubuntu-latest`: Chromium, desktop WebKit, and WebKit at iPad size with touch).
+Green CI run: **https://github.com/galthran-wq/learnhub/actions/runs/47346073574** (`.github/workflows/web.yml` on `ubuntu-latest`: Chromium, desktop WebKit, and WebKit at iPad size with touch).
 - Screenshots and JSON numbers are in the artifacts `s7-chromium`, `s7-webkit` and `s7-webkit-ipad` (`out/screens`, `out/*.json`, `out/diff/*.diff`).
 - Numbers below are from that run unless marked "local".
 
