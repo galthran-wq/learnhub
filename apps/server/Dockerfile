@@ -1,4 +1,13 @@
-# learnhub api. Build context: the repo root (so a web build stage can be added later).
+# learnhub api + the web app. Build context: the repo root.
+
+# The web build (apps/web): served by the api at / with SPA fallback (LEARNHUB_WEB_DIST).
+FROM node:22-slim AS web
+WORKDIR /web
+COPY apps/web/package.json apps/web/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY apps/web/ ./
+RUN npm run build
+
 FROM python:3.12-slim
 
 RUN apt-get update \
@@ -12,6 +21,9 @@ COPY apps/server/pyproject.toml apps/server/uv.lock ./
 RUN uv sync --frozen --no-dev --no-install-project
 COPY apps/server/learnhub ./learnhub
 RUN uv sync --frozen --no-dev
+
+COPY --from=web /web/dist /app/web
+ENV LEARNHUB_WEB_DIST=/app/web
 
 RUN useradd --uid 1000 --create-home learnhub \
     && mkdir -p /data/repos /data/server \

@@ -546,7 +546,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if path and p.is_file() and p.is_relative_to(web_root):
             cache = "public, max-age=31536000, immutable" if "/assets/" in f"/{path}" else "no-cache"
             return FileResponse(p, headers={"Cache-Control": cache})
-        if "." in path.rsplit("/", 1)[-1]:  # a missing file, not an app route
+        # a missing file, not an app route (app routes under /p/ may end in a file name: /p/x/notes/a.md)
+        if "." in path.rsplit("/", 1)[-1] and not path.startswith("p/"):
             raise HTTPException(404, "not found")
         return FileResponse(web_root / "index.html", headers={"Cache-Control": "no-cache"})
 

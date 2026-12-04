@@ -1,22 +1,40 @@
-import { lazy, Suspense } from "react";
-import { Reader } from "./reader/Reader";
-
-// The map (Excalidraw) is a separate chunk so the reader does not pay for it.
-const MapView = lazy(() => import("./map/MapView"));
+import { useEffect, useState } from "react";
+import { api, setUnauthorizedHandler } from "@/lib/api";
+import { isIpad } from "@/lib/host";
+import { go, useRoute } from "@/lib/router";
+import { useStore } from "@/lib/store";
+import { toastStore } from "@/lib/toast";
+import { TooltipProvider, Spinner } from "@/components/ui";
+import { Login } from "@/components/Login";
+import { Projects } from "@/components/Projects";
+import { Workspace } from "@/components/Workspace";
+import { Panel } from "@/components/Panel";
 
 export function App() {
-  const q = new URLSearchParams(location.search);
-  const view = q.get("view") ?? "split"; // split | reader | map
+  const route = useRoute();
+  const [authed, setAuthed] = useState<boolean | null>(null);
+
+  useEffect(() => {
+    setUnauthorizedHandler(() => setAuthed(false));
+    api.me().then((m) => setAuthed(!!m)).catch(() => setAuthed(false));
+  }, []);
+
+  useEffect(() => {
+    if (authed === false && route.name !== "login") go({ name: "login" }, { replace: true });
+  }, [authed, route.name]);
+
+  const toast = useStore(toastStore);
+
+  let body: React.ReactNode;
+  if (authed === null) body = <div className="flex h-full items-center justify-center"><Spinner /></div>;
+  else if (route.name === "login" || !authed) body = <Login onDone={() => { setAuthed(true); go("/", { replace: true }); }} />;
+  else if (route.name === "projects") body = <Projects />;
+  else body = isIpad ? <Panel route={route} /> : <Workspace route={route} />;
+
   return (
-    <div className={`app only-${view}`}>
-      {view !== "map" && <div className="pane reader-pane"><Reader initialSource={q.get("source") ?? undefined} /></div>}
-      {view !== "reader" && (
-        <div className="pane map-pane">
-          <Suspense fallback={<div>loading map…</div>}>
-            <MapView initialMap={q.get("map") ?? "overview"} />
-          </Suspense>
-        </div>
-      )}
-    </div>
+    <TooltipProvider>
+      {body}
+      {toast && <div role="status" className="fixed bottom-6 left-1/2 z-[60] -translate-x-1/2 rounded-lg bg-stone-900 px-4 py-2 text-[13px] text-white shadow-lg">{toast.text}</div>}
+    </TooltipProvider>
   );
 }

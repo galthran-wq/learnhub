@@ -1,12 +1,10 @@
-// One pdf.js page: canvas, text layer (selection only), highlights, ink PNG (bottom to top, spec 03).
-import { memo, useEffect, useRef } from "react";
+// One pdf.js page: canvas, text layer (selection only), then the overlays (highlights, ink PNG, tutor markup)
+// passed as children. Geometry is display page space in pt, times zoom.
+import { memo, useEffect, useRef, type ReactNode } from "react";
 import { TextLayer, type RenderTask } from "pdfjs-dist";
-import type { SourceDoc } from "../lib/doc";
-import type { Rect } from "../lib/glyphs";
+import type { SourceDoc } from "@/lib/doc";
 
-export interface PageHighlight { id: string; rects: Rect[]; author: "user" | "ai"; color: string; transient?: boolean }
-
-// 8 Mpx per page bitmap (32 MB): about 5 live pages stay well under iOS Safari's total canvas memory cap
+// 8 Mpx per page bitmap (32 MB): about 5 live pages stay well under iOS Safari's total canvas memory cap (S7)
 const MAX_CANVAS_PIXELS = 8_388_608;
 
 interface Props {
@@ -15,23 +13,26 @@ interface Props {
   top: number;
   left: number;
   zoom: number;
-  highlights: PageHighlight[];
   inkUrl?: string;
+  children?: ReactNode;
+  onClick?: (e: React.MouseEvent, n: number) => void;
+  onMove?: (e: React.MouseEvent, n: number) => void;
+  onLeave?: () => void;
 }
 
-function PageViewImpl({ doc, n, top, left, zoom, highlights, inkUrl }: Props) {
+function PageViewImpl({ doc, n, top, left, zoom, inkUrl, children, onClick, onMove, onLeave }: Props) {
   const { w, h } = doc.sizes[n - 1];
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const textRef = useRef<HTMLDivElement>(null);
 
-  // canvas: re-rendered on zoom change (CSS size follows zoom immediately, bitmap catches up)
+  // canvas: re-rendered on zoom change (CSS size follows zoom at once, the bitmap catches up)
   useEffect(() => {
     let task: RenderTask | null = null;
     let cancelled = false;
-    (async () => {
+    const t = setTimeout(async () => {
       const page = await doc.page(n);
       if (cancelled || !canvasRef.current) return;
-      const dpr = window.devicePixelRatio || 1;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
       let scale = zoom * dpr;
       if (w * h * scale * scale > MAX_CANVAS_PIXELS) scale = Math.sqrt(MAX_CANVAS_PIXELS / (w * h));
       const vp = page.getViewport({ scale });
@@ -47,10 +48,10 @@ function PageViewImpl({ doc, n, top, left, zoom, highlights, inkUrl }: Props) {
       c.getContext("2d")!.drawImage(off, 0, 0);
       off.width = off.height = 0; // free the offscreen bitmap now (WebKit holds canvas memory until GC)
       c.dataset.rendered = String(zoom);
-    })();
-    return () => { cancelled = true; task?.cancel(); };
+    }, 30);
+    return () => { cancelled = true; clearTimeout(t); task?.cancel(); };
   }, [doc, n, zoom, w, h]);
-  // free the page bitmap when the page leaves the virtual window (iOS caps total canvas memory)
+  // free the bitmap when the page leaves the virtual window (iOS caps total canvas memory)
   useEffect(() => () => { const c = canvasRef.current; if (c) { c.width = c.height = 0; } }, []);
 
   // text layer, for selection only (highlight geometry comes from glyphs, not from these spans)
@@ -74,17 +75,12 @@ function PageViewImpl({ doc, n, top, left, zoom, highlights, inkUrl }: Props) {
   }, [doc, n, zoom]);
 
   return (
-    <div className="page" data-page={n} style={{ top, left, width: w * zoom, height: h * zoom, ["--total-scale-factor" as any]: zoom }}>
+    <div className="page" data-page={n} style={{ top, left, width: w * zoom, height: h * zoom, ["--total-scale-factor" as string]: zoom }}
+      onClick={onClick && ((e) => onClick(e, n))} onMouseMove={onMove && ((e) => onMove(e, n))} onMouseLeave={onLeave}>
       <canvas ref={canvasRef} className="page-canvas" />
       <div ref={textRef} className="textLayer" data-page={n} />
-      <div className="hl-layer">
-        {highlights.flatMap((hl) => hl.rects.map((r, k) => (
-          <div key={hl.id + ":" + k} className={`hl hl-${hl.author} hl-${hl.color}${hl.transient ? " hl-focus" : ""}`} data-ann={hl.id}
-            style={{ left: r[0] * zoom, top: r[1] * zoom, width: (r[2] - r[0]) * zoom, height: (r[3] - r[1]) * zoom }} />
-        )))}
-      </div>
-      {inkUrl && <img className="ink" src={inkUrl} alt="" draggable={false} />}
-      <div className="page-label">{n}</div>
+      {inkUrl && <img className="ink" src={inkUrl} alt="" draggable={false} data-ink={n} />}
+      {children}
     </div>
   );
 }

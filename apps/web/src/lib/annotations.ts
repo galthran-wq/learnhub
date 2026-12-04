@@ -1,44 +1,35 @@
-// annotations/<source>.jsonl: one W3C-style annotation per line (spec 02 §Anchor and annotation).
+// annotations/<source>.jsonl (contract §Annotations): one record per line, written with record ops.
 import type { Rect } from "./glyphs";
-import type { Quote } from "./normalize";
-import { appendLine, readText, writeText } from "./workspace";
 
+export type Color = "yellow" | "green" | "blue" | "pink";
 export interface Annotation {
   id: string;
-  source: string;
-  author: "user" | "ai";
-  kind: "highlight" | "comment" | "question";
-  color: string;
-  target: { page: number; quote: Quote; position?: { start: number; end: number }; rects?: Rect[] };
-  body?: string;
+  kind: "highlight" | "ai";
+  color: Color | string;
+  anchor: { page: number; quote: string; prefix?: string; suffix?: string; rects?: Rect[] };
+  comment?: string;
+  note?: string;
   created: string;
+  author: "you" | "ai";
 }
+export const annotationsFile = (source: string) => `annotations/${source}.jsonl`;
+export const COLORS: Color[] = ["yellow", "green", "blue", "pink"];
+export const COLOR_BG: Record<string, string> = { yellow: "var(--color-hl-yellow)", green: "var(--color-hl-green)", blue: "var(--color-hl-blue)", pink: "var(--color-hl-pink)" };
+export const COLOR_SWATCH: Record<string, string> = { yellow: "#facc15", green: "#4ade80", blue: "#60a5fa", pink: "#f472b6" };
 
-const path = (source: string) => `annotations/${source}.jsonl`;
+/** Transient page annotations from the tutor (contract §Client tools, annotate). */
+export type QuoteRef = { page: number; quote: string };
+export type AnnItem =
+  | { kind: "arrow"; from: QuoteRef; to: QuoteRef; label?: string }
+  | { kind: "brace"; span: QuoteRef; label?: string }
+  | { kind: "underline"; span: QuoteRef }
+  | { kind: "margin_note"; at: QuoteRef; text: string };
+export type Ann = AnnItem & { id: string };
 
-export async function loadAnnotations(source: string): Promise<Annotation[]> {
-  const t = await readText(path(source));
-  if (!t) return [];
-  return t.split("\n").filter((l) => l.trim()).map((l) => JSON.parse(l));
-}
-
-let seq = 0;
-export function newId() {
-  return `ann_${Date.now().toString(36)}${(seq++).toString(36).padStart(3, "0")}`;
-}
-
-/** Keys in a fixed order so lines diff cleanly. */
-export function annotationLine(a: Annotation): string {
-  const { id, source, author, kind, color, target, body, created } = a;
-  const t = { page: target.page, quote: { exact: target.quote.exact, prefix: target.quote.prefix ?? "", suffix: target.quote.suffix ?? "" }, position: target.position, rects: target.rects };
-  return JSON.stringify({ id, source, author, kind, color, target: t, ...(body ? { body } : {}), created });
-}
-
-export async function addAnnotation(a: Annotation) {
-  await appendLine(path(a.source), annotationLine(a));
-}
-
-export async function removeAnnotation(source: string, id: string) {
-  const all = await loadAnnotations(source);
-  await writeText(path(source), all.filter((a) => a.id !== id).map(annotationLine).join("\n") + (all.length > 1 ? "\n" : ""));
+export function annRefs(a: AnnItem): QuoteRef[] {
+  switch (a.kind) {
+    case "arrow": return [a.from, a.to];
+    case "brace": case "underline": return [a.span];
+    case "margin_note": return [a.at];
+  }
 }

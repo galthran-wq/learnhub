@@ -1,0 +1,161 @@
+// The chat contract (11 §Chat, §Client tools) against a tiny fake responder: the page's WebSocket is routed
+// through Playwright; chat_send is answered here, everything else goes to the real server.
+import { expect, test, type WebSocketRoute } from "@playwright/test";
+import { getFile, newProject, SCREENS, selectText, uploadBook } from "./env";
+
+let project = "";
+let source = "";
+test.beforeAll(async () => {
+  project = await newProject();
+  source = (await uploadBook(project)).id;
+});
+
+type Msg = { id: string; type?: string; payload?: any; ok?: boolean; result?: any; error?: any };
+
+async function fakeTutor(page: import("@playwright/test").Page) {
+  const sent: Msg[] = [];
+  const replies = new Map<string, Msg>();
+  let route: WebSocketRoute | null = null;
+  await page.route(new RegExp(`/api/p/${project}/chats(\\?.*)?$`), (r) =>
+    r.request().method() === "POST" ? r.fulfill({ json: { id: "c1", title: "New chat", source } }) : r.fulfill({ json: [] }));
+  await page.route(new RegExp(`/api/p/${project}/chats/c1$`), (r) => r.fulfill({ json: { id: "c1", title: "About recursion", messages: [] } }));
+  await page.routeWebSocket(/\/api\/p\/[^/]+\/ws$/, (ws) => {
+    const server = ws.connectToServer();
+    route = ws;
+    ws.onMessage((raw) => {
+      const m = JSON.parse(String(raw)) as Msg;
+      if (m.type === "chat_send" || m.type === "chat_stop") {
+        sent.push(m);
+        ws.send(JSON.stringify({ id: m.id, ok: true, result: m.type === "chat_send" ? { chat_id: "c1", turn_id: `t${sent.length}` } : {} }));
+        return;
+      }
+      if (m.id?.startsWith("fake_") && m.ok !== undefined) { replies.set(m.id, m); return; }
+      server.send(raw);
+    });
+  });
+  const emit = (type: string, payload: unknown) => route!.send(JSON.stringify({ id: "", type, payload }));
+  let n = 0;
+  const call = async (type: string, payload: unknown) => {
+    const id = `fake_${++n}`;
+    route!.send(JSON.stringify({ id, type, payload }));
+    await expect.poll(() => replies.has(id), { timeout: 15_000 }).toBe(true);
+    return replies.get(id)!;
+  };
+  return { sent, emit, call };
+}
+
+test("chat: send with quotes, streamed reply with page chips, walkthrough pill, client tools", async ({ page }, info) => {
+  const t = await fakeTutor(page);
+  await page.goto(`/p/${project}/read/${source}`);
+  await expect(page.locator("#tutor")).toBeVisible();
+  await expect(page.locator(".textLayer[data-page='1'][data-ready='1']")).toBeVisible();
+
+  // a passage goes to the quote tray, then the message carries it
+  await selectText(page, 1, "it is also legal for a function to call itself");
+  await page.click("#sel-ask");
+  await expect(page.locator("#quote-tray [data-quote-card]")).toHaveCount(1);
+  await page.fill("#tutor-input", "What does this mean?");
+  await page.keyboard.press("Enter");
+  await expect.poll(() => t.sent.length).toBe(1);
+  expect(t.sent[0].payload).toMatchObject({ text: "What does this mean?", source, quotes: [{ source, page: 1, quote: "it is also legal for a function to call itself" }] });
+  expect(t.sent[0].payload.device).toMatch(/^web-/);
+  await expect(page.locator('[data-role="user"]')).toContainText("What does this mean?");
+
+  // streamed answer: deltas, a tool line, then the final message (Markdown with an lh:// page link)
+  const q2 = "The bottom of the stack, where n=0, is called the base case.";
+  t.emit("chat_tool", { chat_id: "c1", turn_id: "t1", name: "navigate", args: {}, status: "started" });
+  t.emit("chat_delta", { chat_id: "c1", turn_id: "t1", text: "A function may call **itself**. " });
+  await expect(page.locator("[data-streaming]")).toContainText("A function may call itself.");
+  t.emit("chat_tool", { chat_id: "c1", turn_id: "t1", name: "navigate", args: {}, status: "done", summary: "Showed page 2" });
+  const text = `A function may call **itself**. It stops at the base case, see [p. 2](lh://source/${source}?page=2&q=${encodeURIComponent(q2)}) and $T(n)=n$.`;
+  t.emit("chat_done", { chat_id: "c1", turn_id: "t1", message: { id: "m1", role: "assistant", turn_id: "t1", text, walkthrough: { active: true, step: 1, total: 3, title: "A function can call itself" }, suggestions: ["Why reverse order?", "Quiz me"] } });
+  const msg = page.locator('[data-role="assistant"]').last();
+  await expect(msg.locator("a.lh-chip")).toHaveText("p. 2");
+  await expect(msg.locator(".katex")).toBeVisible();
+  await expect(page.locator('[data-tool="navigate"]')).toContainText("Showed page 2");
+  await expect(page.locator("[data-suggestions] [data-say]")).toHaveCount(2);
+
+  // the page chip opens the passage and highlights it
+  await msg.locator("a.lh-chip").click();
+  await expect(page.locator('[data-spot]').first()).toBeVisible();
+  await expect(page.locator("[data-page-input]")).toHaveValue("2");
+
+  // walkthrough: the persistent step control near the book drives the chat
+  await expect(page.locator("#walk-pill")).toContainText("Step 1 of 3");
+  await page.click("#walk-next");
+  await expect.poll(() => t.sent.length).toBe(2);
+  expect(t.sent[1].payload).toMatchObject({ chat_id: "c1", text: "Next", walkthrough: "next" });
+  t.emit("chat_done", { chat_id: "c1", turn_id: "t2", message: { role: "assistant", text: "Step two.", walkthrough: { active: true, step: 2, total: 3 }, suggestions: ["Quiz me"] } });
+  await expect(page.locator("#walk-pill")).toContainText("Step 2 of 3");
+  // arrow keys work too (focus outside inputs)
+  await page.locator("[data-viewer]").click({ position: { x: 5, y: 5 } });
+  await page.keyboard.press("ArrowRight");
+  await expect.poll(() => t.sent.length).toBe(3);
+  expect(t.sent[2].payload).toMatchObject({ walkthrough: "next" });
+  t.emit("chat_done", { chat_id: "c1", turn_id: "t3", message: { role: "assistant", text: "Step three.", walkthrough: { active: true, step: 3, total: 3 } } });
+
+  // client tools: server → this tab
+  const vs = await t.call("get_view_state", {});
+  expect(vs.ok).toBe(true);
+  expect(vs.result).toMatchObject({ source, page: 2 });
+  expect(vs.result.visible_pages).toContain(2);
+
+  const nav = await t.call("navigate", { source, page: 3, quote: "Draw a stack diagram" });
+  expect(nav).toMatchObject({ ok: true, result: { ok: true } });
+  await expect(page.locator("[data-page-input]")).toHaveValue("3");
+
+  const hl = await t.call("highlight", { source, quote: q2, page: 2 });
+  expect(hl.result.ok).toBe(true);
+  expect(hl.result.annotation_id).toMatch(/^ann_/);
+  await expect.poll(async () => await getFile(project, `annotations/${source}.jsonl`)).toContain('"kind": "ai"');
+  const bad = await t.call("highlight", { source, quote: "a sentence that is not in this book at all", page: 2 });
+  expect(bad.result).toMatchObject({ ok: false, reason: "not_found" });
+
+  const ann = await t.call("annotate", { source, items: [
+    { kind: "underline", span: { page: 1, quote: "it is also legal for a function to call itself" } },
+    { kind: "arrow", from: { page: 1, quote: "def countdown(n)" }, to: { page: 1, quote: "a function named countdown, itself" }, label: "calls itself" },
+    { kind: "brace", span: { page: 1, quote: "If n is 0 or negative" }, label: "base case" },
+    { kind: "margin_note", at: { page: 1, quote: "magical things a program can do" }, text: "This is the whole idea." },
+    { kind: "underline", span: { page: 1, quote: "nowhere in this book" } },
+  ] });
+  expect(ann.result.ok).toBe(true);
+  expect(ann.result.missing).toHaveLength(1);
+  await page.locator("[data-page-input]").fill("1");
+  await page.keyboard.press("Enter");
+  await expect(page.locator('[data-ann-kind="underline"]')).toHaveCount(1);
+  await expect(page.locator('[data-ann-kind="arrow"] path')).toBeVisible();
+  await expect(page.locator('[data-ann-kind="brace"]')).toHaveCount(1);
+  await expect(page.locator("[data-margin-note]")).toContainText("This is the whole idea.");
+  await page.waitForTimeout(1500); // let the drawings draw themselves in
+  await page.screenshot({ path: `${SCREENS}/chat-annotate-${info.project.name}.png` });
+
+  expect((await t.call("clear_annotations", { source })).result.ok).toBe(true);
+  await expect(page.locator("[data-ann-kind]")).toHaveCount(0);
+
+  // the pill's × ends the walkthrough
+  await page.click("#walk-end");
+  await expect(page.locator("#walk-pill")).toHaveCount(0);
+  await expect.poll(() => t.sent.length).toBe(4);
+  expect(t.sent[3].payload).toMatchObject({ text: "Stop", walkthrough: "exit" });
+
+  // errors: chat_error then chat_done for the same turn
+  t.emit("chat_error", { chat_id: "c1", turn_id: "t4", code: "cost_cap", message: "Daily cap reached" });
+  t.emit("chat_done", { chat_id: "c1", turn_id: "t4", message: { role: "assistant", text: "", error: { code: "cost_cap", message: "Daily cap reached" } } });
+  await expect(page.locator('[data-chat-error="cost_cap"]')).toContainText("spending cap");
+
+  // a suggestion chip sends its text
+  t.emit("chat_done", { chat_id: "c1", turn_id: "t5", message: { role: "assistant", text: "Anything else?", suggestions: ["Quiz me"] } });
+  await page.click('[data-say="Quiz me"]');
+  await expect.poll(() => t.sent.length).toBe(5);
+  expect(t.sent[4].payload.text).toBe("Quiz me");
+});
+
+test("chat against the real server without an API key: not configured", async ({ page }) => {
+  await page.goto(`/p/${project}/read/${source}`);
+  await expect(page.locator("#tutor")).toBeVisible();
+  await expect(page.locator("#tutor-not-configured")).toBeVisible();
+  await page.fill("#tutor-input", "Hello?");
+  await page.keyboard.press("Enter");
+  await expect(page.locator('[data-chat-error="not_configured"]')).toBeVisible({ timeout: 20_000 });
+  await expect(page.locator("#chat-send")).toBeVisible(); // the turn is over (chat_done followed)
+});

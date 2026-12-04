@@ -1,0 +1,55 @@
+// The tutor's Markdown, rendered safely: raw HTML is escaped, only lh:// and http(s) links are kept, math
+// ($…$, $$…$$) goes through KaTeX, and lh://source links become page chips that open and highlight the passage.
+import { memo, useMemo } from "react";
+import { Marked, type Tokens } from "marked";
+import katex from "katex";
+import "katex/dist/katex.min.css";
+import { parseLh } from "@/lib/lhlink";
+import { mapTitleFromPath } from "@/lib/maps";
+
+const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+const tex = (s: string, display: boolean) => { try { return katex.renderToString(s, { displayMode: display, throwOnError: false }); } catch { return esc(s); } };
+
+const md = new Marked({
+  gfm: true,
+  breaks: false,
+  extensions: [
+    {
+      name: "blockMath", level: "block",
+      start: (src: string) => src.indexOf("$$"),
+      tokenizer(src: string) { const m = /^\$\$([\s\S]+?)\$\$/.exec(src); if (m) return { type: "blockMath", raw: m[0], text: m[1].trim() }; return undefined; },
+      renderer: (t: Tokens.Generic) => `<div class="my-2 overflow-x-auto">${tex(t.text, true)}</div>`,
+    },
+    {
+      name: "inlineMath", level: "inline",
+      start: (src: string) => src.indexOf("$"),
+      tokenizer(src: string) { const m = /^\$([^$\n]+?)\$(?!\d)/.exec(src); if (m) return { type: "inlineMath", raw: m[0], text: m[1] }; return undefined; },
+      renderer: (t: Tokens.Generic) => tex(t.text, false),
+    },
+  ],
+  renderer: {
+    html: (t: Tokens.HTML | Tokens.Tag) => esc(t.text),
+    link(t: Tokens.Link) {
+      const inner = this.parser.parseInline(t.tokens);
+      const target = parseLh(t.href);
+      if (target) {
+        const label = target.kind === "source" ? (/^p\.?\s*\d+$/i.test(t.text.trim()) || !t.text.trim() ? `p. ${target.page}` : inner) : inner || (target.kind === "map" ? mapTitleFromPath(target.path) : "note");
+        return `<a class="lh-chip" data-lh="${esc(t.href)}" href="${esc(t.href)}" title="${esc(target.kind === "source" ? target.quote ?? "" : "")}">${label}</a>`;
+      }
+      if (/^https?:\/\//i.test(t.href)) return `<a href="${esc(t.href)}" target="_blank" rel="noopener noreferrer">${inner}</a>`;
+      return inner;
+    },
+    image: (t: Tokens.Image) => esc(t.text || ""),
+  },
+});
+
+export const Markdown = memo(function Markdown({ text, onLink, className }: { text: string; onLink: (href: string) => void; className?: string }) {
+  const html = useMemo(() => md.parse(text ?? "", { async: false }) as string, [text]);
+  return (
+    <div className={className} dangerouslySetInnerHTML={{ __html: html }}
+      onClick={(e) => {
+        const a = (e.target as HTMLElement).closest("a[data-lh]");
+        if (a) { e.preventDefault(); onLink(a.getAttribute("data-lh")!); }
+      }} />
+  );
+});
