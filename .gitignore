@@ -7,3 +7,6 @@ node_modules/
 build/
 DerivedData/
 .claude/
+prototypes/books/
+prototypes/*/node_modules/
+prototypes/*/dist/
