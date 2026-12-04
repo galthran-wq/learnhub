@@ -290,6 +290,63 @@ test("spreads: margin cards on the outer side, a cross-page arrow across the gut
   await page.screenshot({ path: `${SCREENS}/spreads-scroll-narrow-${info.project.name}.png` });
 });
 
+test("annotation labels stay on screen and off the other page: braces and margin notes, single and two-up", async ({ page }, info) => {
+  await page.addInitScript(() => { if (!sessionStorage.getItem("lh.t")) { localStorage.clear(); sessionStorage.setItem("lh.t", "1"); } });
+  const call = await fakeServer(page);
+  const LONG = "the line every page has, which the rest of the chapter builds on";
+  const inside = async (what: string, lo: number, hi: number) => {
+    const labels = page.locator("[data-ann] text");
+    await expect(labels.first()).toBeVisible();
+    for (const b of await labels.evaluateAll((els) => els.map((e) => { const r = e.getBoundingClientRect(); return { x: r.x, r: r.right, t: e.textContent }; }))) {
+      expect(b.x, `${what}: "${b.t}" starts at ${b.x}`).toBeGreaterThanOrEqual(lo - 1);
+      expect(b.r, `${what}: "${b.t}" ends at ${b.r}`).toBeLessThanOrEqual(hi + 1);
+    }
+    for (const m of await page.locator("[data-margin-note]").all()) {
+      const b = (await m.boundingBox())!;
+      expect(b.x, `${what}: margin note`).toBeGreaterThanOrEqual(lo - 1);
+    }
+  };
+
+  // single page, the page against the viewer's left edge: a long brace label has ~100 px on the left
+  await open(page, 1200, 1000, `/p/${project}/read/${source}?page=1`);
+  await setLayout(page, { layout: "single", nav: "scroll" });
+  await expect(reader(page)).toHaveAttribute("data-spread", "single");
+  expect((await call("annotate", { source, items: [
+    { kind: "brace", span: { page: 1, quote: "Spread marker 1: every page has a line of its own to find." }, label: LONG },
+    { kind: "brace", span: { page: 1, quote: "A function that calls itself needs a base case" }, label: "base case" },
+    { kind: "margin_note", at: { page: 1, quote: "Closing line of page 1." }, text: "A note in the margin." },
+  ] })).result.ok).toBe(true);
+  await expect(page.locator('[data-ann-kind="brace"]')).toHaveCount(2);
+  const viewer = await box(page, "[data-viewer]");
+  await inside("single", viewer.x, viewer.x + viewer.width);
+  // a label that fits stays on the left; the long one moves right, with its brace
+  await expect(page.locator('[data-ann-kind="brace"]', { hasText: "base case" })).toHaveAttribute("data-brace-side", "left");
+  await expect(page.locator('[data-ann-kind="brace"]', { hasText: "builds on" })).toHaveAttribute("data-brace-side", "right");
+  await page.waitForTimeout(1200);
+  await page.screenshot({ path: `${SCREENS}/ann-labels-single-${info.project.name}.png` });
+  expect((await call("clear_annotations", { source })).result.ok).toBe(true);
+
+  // two-up with narrow outer margins: the left page's labels stay on screen, the right page's off the left page
+  await setLayout(page, { layout: "two", cover: false, nav: "pages" });
+  await page.locator("[data-page-input]").fill("3");
+  await page.keyboard.press("Enter");
+  await expect.poll(() => shown(page)).toEqual([3, 4]);
+  expect((await call("annotate", { source, items: [
+    { kind: "brace", span: { page: 3, quote: "Spread marker 3: every page has a line of its own to find." }, label: LONG },
+    { kind: "margin_note", at: { page: 3, quote: "Closing line of page 3." }, text: "Left margin note." },
+  ] })).result.ok).toBe(true);
+  const v2 = await box(page, "[data-viewer]"), left = await box(page, '.page[data-page="3"]'), right = await box(page, '.page[data-page="4"]');
+  await inside("two-up, left page", v2.x, left.x + left.width + 10);
+  expect((await call("clear_annotations", { source })).result.ok).toBe(true);
+  expect((await call("annotate", { source, items: [
+    { kind: "brace", span: { page: 4, quote: "Spread marker 4: every page has a line of its own to find." }, label: LONG },
+  ] })).result.ok).toBe(true);
+  await inside("two-up, right page", right.x - 10, v2.x + v2.width);
+  await page.waitForTimeout(1200);
+  await page.screenshot({ path: `${SCREENS}/ann-labels-two-up-${info.project.name}.png` });
+  expect((await call("clear_annotations", { source })).result.ok).toBe(true);
+});
+
 test("a pane switched to a map and back keeps the reader: same offset, zoom and rendered pages", async ({ page }, info) => {
   await page.addInitScript(() => { if (!sessionStorage.getItem("lh.t")) { localStorage.clear(); sessionStorage.setItem("lh.t", "1"); } });
   await open(page, 1200, 900);

@@ -34,10 +34,59 @@ export function gutterArrow(a: Box, b: Box) {
   return { d, apex: { x: (sx + ex) / 2, y: 0.125 * (sy + ey) + 0.75 * top } };
 }
 
-/** A brace on the left of the lines it spans. */
-export function bracePath(box: Box) {
-  const x = box.l - 6, t = box.t, b = box.b, m = (t + b) / 2, k = Math.min(6, (b - t) / 4);
-  return { d: `M ${x + 6} ${t} Q ${x} ${t} ${x} ${t + k} L ${x} ${m - k} Q ${x} ${m} ${x - 6} ${m} Q ${x} ${m} ${x} ${m + k} L ${x} ${b - k} Q ${x} ${b} ${x + 6} ${b}`, tip: { x: x - 6, y: m } };
+/** A brace on the left of the lines it spans (or on their right, mirrored, when its label goes there). */
+export function bracePath(box: Box, side: "left" | "right" = "left") {
+  const s = side === "left" ? 1 : -1;
+  const x = side === "left" ? box.l - 6 : box.r + 6, t = box.t, b = box.b, m = (t + b) / 2, k = Math.min(6, (b - t) / 4);
+  return { d: `M ${x + 6 * s} ${t} Q ${x} ${t} ${x} ${t + k} L ${x} ${m - k} Q ${x} ${m} ${x - 6 * s} ${m} Q ${x} ${m} ${x} ${m + k} L ${x} ${b - k} Q ${x} ${b} ${x + 6 * s} ${b}`, tip: { x: x - 6 * s, y: m } };
+}
+
+/** A label beside a mark: where it goes, which way it runs, and its lines (wrapped to the room there). */
+export type LabelSpot = { x: number; anchor: "start" | "end"; lines: string[]; side: "left" | "right" };
+/** One side a label can go: `x` is where the label starts (right side) or ends (left side); `room` the width free. */
+export type LabelSide = { x: number; room: number };
+
+let mctx: CanvasRenderingContext2D | null | undefined;
+export const labelFont = (size: number) => `italic ${size}px Inter, sans-serif`;
+export function textWidth(s: string, font: string) {
+  if (mctx === undefined) mctx = typeof document === "undefined" ? null : document.createElement("canvas").getContext("2d");
+  if (!mctx) return s.length * 7;
+  mctx.font = font;
+  return mctx.measureText(s).width;
+}
+
+/** Greedy word wrap to `max` px (a word longer than that keeps a line of its own). */
+export function wrapText(text: string, max: number, font: string): string[] {
+  const lines: string[] = [];
+  let cur = "";
+  for (const w of text.split(/\s+/).filter(Boolean)) {
+    const next = cur ? `${cur} ${w}` : w;
+    if (cur && textWidth(next, font) > max) { lines.push(cur); cur = w; } else cur = next;
+  }
+  if (cur) lines.push(cur);
+  return lines;
+}
+
+const MIN_ROOM = 64, MAX_LINES = 3;
+/**
+ * Place a label so it stays on screen (the viewer can't scroll past the content's left edge, and in a spread the
+ * other page is right next to this one): one line on the preferred side if it fits, else wrapped there (up to
+ * 3 lines), else the same on the other side, else wrapped on the roomier side.
+ */
+export function fitLabel(text: string, font: string, pref: "left" | "right", sides: { left: LabelSide; right: LabelSide }): LabelSpot {
+  const order: ("left" | "right")[] = pref === "left" ? ["left", "right"] : ["right", "left"];
+  const spot = (side: "left" | "right", lines: string[]): LabelSpot => ({ x: sides[side].x, anchor: side === "left" ? "end" : "start", lines, side });
+  const w = textWidth(text, font);
+  const fits = (side: "left" | "right") => {
+    const room = sides[side].room;
+    if (w <= room) return [text];
+    if (room < MIN_ROOM) return null;
+    const lines = wrapText(text, room, font);
+    return lines.length <= MAX_LINES && lines.every((l) => textWidth(l, font) <= room) ? lines : null;
+  };
+  for (const side of order) { const l = fits(side); if (l) return spot(side, l); }
+  const best = sides.left.room > sides.right.room ? "left" : "right";
+  return spot(best, wrapText(text, Math.max(sides[best].room, MIN_ROOM), font));
 }
 
 /** A slightly hand-drawn underline under each line. */

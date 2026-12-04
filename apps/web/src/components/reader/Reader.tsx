@@ -13,7 +13,7 @@ import { SourceDoc } from "@/lib/doc";
 import type { Rect } from "@/lib/glyphs";
 import { lhSource } from "@/lib/lhlink";
 import { quoteFromSelection, type Quote } from "@/lib/normalize";
-import { autoTwoUp, fitZoom as fitZoomFor, layout as layoutRows, loadPrefs, makeRows, PAD_X, rowAt, savePrefs, sideFor, typical, type Geometry, type ViewPrefs } from "@/lib/spread";
+import { autoTwoUp, fitZoom as fitZoomFor, layout as layoutRows, loadPrefs, makeRows, PAD_X, rowAt, SPREAD_GAP, savePrefs, sideFor, typical, type Geometry, type ViewPrefs } from "@/lib/spread";
 import { createNote } from "@/lib/noteOps";
 import { openTarget } from "@/lib/open";
 import { useProject } from "@/lib/project";
@@ -103,6 +103,12 @@ export function Reader({ pane, project, source, active = true }: Props) {
   const total = G?.height ?? 0;
   const contentW = G?.width ?? scroll.width;
   const pageLeft = useCallback((n: number) => G?.lefts[n - 1] ?? PAD_X, [G]);
+  /** The px free beyond a page's left and right edges: to the content's edges, or to the middle of a spread's gutter. */
+  const roomOf = (n: number): [number, number] => {
+    const l = pageLeft(n), r = contentW - l - (sizes?.[n - 1]?.w ?? 0) * zoom;
+    if (!two || !G) return [l, r];
+    return G.sides[n - 1] === "left" ? [l, SPREAD_GAP / 2] : [SPREAD_GAP / 2, r];
+  };
   const gRef = useRef(G); gRef.current = G;
   const navRef = useRef(prefs.nav); navRef.current = prefs.nav;
   const prowRef = useRef(prow); prowRef.current = prow;
@@ -836,7 +842,7 @@ export function Reader({ pane, project, source, active = true }: Props) {
               {visible.map((n) => (
                 <PageView key={n} doc={doc} n={n} zoom={zoom} top={tops[n - 1]} left={pageLeft(n)} inkUrl={inkByPage.get(n)}
                   onClick={onPageClick} onMove={onPageMove} onLeave={() => setHover(null)}>
-                  <PageOverlay n={n} zoom={zoom} w={doc.sizes[n - 1].w * zoom} h={doc.sizes[n - 1].h * zoom} narrow={narrow} side={G?.sides[n - 1] ?? "right"}
+                  <PageOverlay n={n} zoom={zoom} w={doc.sizes[n - 1].w * zoom} h={doc.sizes[n - 1].h * zoom} narrow={narrow} side={G?.sides[n - 1] ?? "right"} room={roomOf(n)}
                     highlights={byPage.get(n) ?? EMPTY_A} rects={annRects} flash={flash}
                     notes={notesByPage.get(n) ?? []} spot={spot?.page === n ? spot : null} anns={anns} geo={geo}
                     onOpenNote={openNoteFromHere} />
@@ -929,11 +935,13 @@ async function lineAt(doc: SourceDoc, n: number, y: number): Promise<string | nu
 }
 
 type NoteCard = { path: string; title: string; excerpt: string; rects: Rect[] };
-function PageOverlay({ n, zoom, w, h, narrow, side, highlights, rects, flash, notes, spot, anns, geo, onOpenNote }: {
-  n: number; zoom: number; w: number; h: number; narrow: boolean; side: "left" | "right"; highlights: Annotation[]; rects: Record<string, { page: number; rects: Rect[] }>; flash: string | null;
+function PageOverlay({ n, zoom, w, h, narrow: narrowPane, side, room, highlights, rects, flash, notes, spot, anns, geo, onOpenNote }: {
+  n: number; zoom: number; w: number; h: number; narrow: boolean; side: "left" | "right"; room: [number, number]; highlights: Annotation[]; rects: Record<string, { page: number; rects: Rect[] }>; flash: string | null;
   notes: NoteCard[]; spot: { id: string; rects: Rect[] } | null; anns: Ann[]; geo: Geo; onOpenNote: (path: string) => void;
 }) {
   const [hoverNote, setHoverNote] = useState<string | null>(null);
+  // compact cards inside the page when the outer margin can't hold a full card (260 px + 20 px gap)
+  const narrow = narrowPane || (side === "left" ? room[0] : room[1]) < 284;
   const box = (r: Rect, pad = 0) => ({ left: r[0] * zoom - pad, top: r[1] * zoom - pad / 3, width: (r[2] - r[0]) * zoom + 2 * pad, height: (r[3] - r[1]) * zoom + (2 * pad) / 3 });
   // margin column: note cards and the tutor's margin notes, stacked so they never overlap
   const marginNotes = anns.flatMap((a) => {
@@ -965,7 +973,7 @@ function PageOverlay({ n, zoom, w, h, narrow, side, highlights, rects, flash, no
         )))}
         {hovered?.map((r, i) => <div key={"hv" + i} className="absolute rounded-[2px] bg-amber-300/30" style={box(r)} />)}
       </div>
-      <AnnLayer n={n} anns={anns} geo={geo} zoom={zoom} w={w} h={h} narrow={narrow} side={side} marginNotes={placed.filter((p) => p.kind === "ann") as never} />
+      <AnnLayer n={n} anns={anns} geo={geo} zoom={zoom} w={w} h={h} narrow={narrow} side={side} marginNotes={placed.filter((p) => p.kind === "ann") as never} roomL={room[0]} roomR={room[1]} />
       {placed.map((p) => p.kind === "note" ? (
         <button key={p.id} data-note-card={p.id} data-side={side} onClick={(e) => { e.stopPropagation(); onOpenNote(p.id); }}
           onMouseEnter={() => setHoverNote(p.id)} onMouseLeave={() => setHoverNote(null)}

@@ -1,7 +1,7 @@
 // The tutor's transient page annotations (annotate: arrow, brace, underline, margin_note), drawn from the
 // resolved glyph geometry of the passages they name. They draw themselves in (ui-v3).
 import type { Ann, QuoteRef } from "@/lib/annotations";
-import { bbox, bracePath, gutterArrow, marginArrow, underlinePaths, type Box } from "@/lib/annot";
+import { bbox, bracePath, fitLabel, gutterArrow, labelFont, marginArrow, underlinePaths, type Box, type LabelSpot } from "@/lib/annot";
 import type { Rect } from "@/lib/glyphs";
 
 export type Geo = { rects: Map<string, Rect[]>; cols: Map<number, [number, number]> };
@@ -12,14 +12,25 @@ const rectsOf = (geo: Geo, r: QuoteRef) => geo.rects.get(qkey(r.page, r.quote));
 function ArrowDefs({ id }: { id: string }) {
   return <defs><marker id={id} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0.5L10 5L0 9.5z" fill="var(--color-ai)" /></marker></defs>;
 }
-function AnnLabel({ x, y, text, zoom, anchor = "start" }: { x: number; y: number; text: string; zoom: number; anchor?: "start" | "end" | "middle" }) {
-  return <text x={x} y={y} dy="0.35em" textAnchor={anchor} fill="var(--color-ai)" fontSize={Math.max(11.5, Math.min(14, 12 * zoom))} fontStyle="italic" fontFamily="Inter, sans-serif"
-    stroke="white" strokeWidth={4} strokeLinejoin="round" paintOrder="stroke" className="draw-fade">{text}</text>;
+const labelSize = (zoom: number) => Math.max(11.5, Math.min(14, 12 * zoom));
+/** A label, one line or several (centred on y). */
+function AnnLabel({ x, y, text, lines, zoom, anchor = "start" }: { x: number; y: number; text: string; lines?: string[]; zoom: number; anchor?: "start" | "end" | "middle" }) {
+  const ls = lines ?? [text];
+  return <text x={x} y={y} textAnchor={anchor} fill="var(--color-ai)" fontSize={labelSize(zoom)} fontStyle="italic" fontFamily="Inter, sans-serif"
+    stroke="white" strokeWidth={4} strokeLinejoin="round" paintOrder="stroke" className="draw-fade" data-ann-label>
+    {ls.map((l, i) => <tspan key={i} x={x} dy={i === 0 ? `${0.35 - (ls.length - 1) * 0.6}em` : "1.2em"}>{l}</tspan>)}
+  </text>;
 }
+const Label = ({ spot, y, text, zoom }: { spot: LabelSpot; y: number; text: string; zoom: number }) =>
+  <AnnLabel x={spot.x} y={y} text={text} lines={spot.lines} zoom={zoom} anchor={spot.anchor} />;
 
 type MarginItem = { id: string; top: number; anchor: { x: number; y: number } };
 
-export function AnnLayer({ n, anns, geo, zoom, w, h, narrow, side = "right", marginNotes }: { n: number; anns: Ann[]; geo: Geo; zoom: number; w: number; h: number; narrow: boolean; side?: "left" | "right"; marginNotes: MarginItem[] }) {
+/** roomL / roomR: the px free beyond this page's left and right edges (to the content's edge, or to the gutter's
+ *  middle in a spread), so labels never go where the viewer can't scroll, or onto the other page. */
+export function AnnLayer({ n, anns, geo, zoom, w, h, narrow, side = "right", marginNotes, roomL = 0, roomR = 0 }: { n: number; anns: Ann[]; geo: Geo; zoom: number; w: number; h: number; narrow: boolean; side?: "left" | "right"; marginNotes: MarginItem[]; roomL?: number; roomR?: number }) {
+  const font = labelFont(labelSize(zoom));
+  const minX = -roomL + 4, maxX = w + roomR - 4;
   const edge = (geo.cols.get(n)?.[1] ?? w / zoom * 0.88) * zoom + 6;
   const edgeL = (geo.cols.get(n)?.[0] ?? w / zoom * 0.12) * zoom - 6;
   type Local = { a: Ann; boxes?: Box[]; arrow?: { d: string; apex: { x: number; y: number } }; rects?: Rect[]; box?: Box };
@@ -50,16 +61,20 @@ export function AnnLayer({ n, anns, geo, zoom, w, h, narrow, side = "right", mar
             {l.boxes.map((b, i) => <rect key={i} x={b.l} y={b.t} width={b.r - b.l} height={b.b - b.t} rx={4} fill="rgba(109,74,224,0.06)" stroke="var(--color-ai)" strokeOpacity={0.55} strokeWidth={1.2} className="draw-fade-quick" />)}
             {l.arrow && <>
               <path className="draw-in" pathLength={1} d={l.arrow.d} fill="none" stroke="var(--color-ai)" strokeWidth={1.8} strokeLinecap="round" markerEnd={`url(#ah${n})`} />
-              {a.label && (narrow ? <AnnLabel x={l.arrow.apex.x - 8} y={l.arrow.apex.y} text={a.label} zoom={zoom} anchor="end" /> : <AnnLabel x={l.arrow.apex.x + 6} y={l.arrow.apex.y} text={a.label} zoom={zoom} />)}
+              {a.label && <Label y={l.arrow.apex.y} text={a.label} zoom={zoom} spot={fitLabel(a.label, font, narrow ? "left" : "right", {
+                left: { x: l.arrow.apex.x - 8, room: l.arrow.apex.x - 8 - minX }, right: { x: l.arrow.apex.x + 6, room: maxX - l.arrow.apex.x - 6 } })} />}
             </>}
           </g>
         );
         if (a.kind === "brace" && l.box) {
-          const b = bracePath(l.box);
+          // the brace goes on the left of the lines, unless its label only fits on the right (then it goes there too)
+          const L = bracePath(l.box, "left"), R = bracePath(l.box, "right");
+          const spot = a.label ? fitLabel(a.label, font, "left", { left: { x: L.tip.x - 5, room: L.tip.x - 5 - minX }, right: { x: R.tip.x + 5, room: maxX - R.tip.x - 5 } }) : null;
+          const b = spot?.side === "right" ? R : L;
           return (
-            <g key={a.id} data-ann={a.id} data-ann-kind="brace">
+            <g key={a.id} data-ann={a.id} data-ann-kind="brace" data-brace-side={spot?.side ?? "left"}>
               <path className="draw-in" pathLength={1} d={b.d} fill="none" stroke="var(--color-ai)" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" />
-              {a.label && <AnnLabel x={b.tip.x - 5} y={b.tip.y} text={a.label} zoom={zoom} anchor="end" />}
+              {a.label && spot && <Label spot={spot} y={b.tip.y} text={a.label} zoom={zoom} />}
             </g>
           );
         }
