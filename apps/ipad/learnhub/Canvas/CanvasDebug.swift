@@ -13,6 +13,7 @@ import UIKit
 ///   flush                   save JSON + ink now, wait for the PNG; returns the artifact folder listing
 final class CanvasDebug: NSObject, UITextFieldDelegate {
     weak var c: CanvasViewController?
+    private var savedInk: PKDrawing?
     let field = UITextField()
     let out = UILabel()
     private let stack: UIStackView
@@ -76,6 +77,18 @@ final class CanvasDebug: NSObject, UITextFieldDelegate {
         case "input":
             c.applyInputPolicy(any: p.count > 1 && p[1] == "any")
             done(["inputAny": c.inputAny])
+        case "inksnapshot":
+            // S8 control test: keep the page's ink as it is, and put it back afterwards.
+            savedInk = c.ink.drawing
+            done(["strokes": c.ink.drawing.strokes.count])
+        case "inkrestore":
+            if let d = savedInk { c.ink.drawing = d }
+            c.ink.tool = PKInkingTool(.pen, color: .black, width: 2)
+            c.flushInk()
+            DispatchQueue.global().async {
+                c.inkStore.flush()
+                DispatchQueue.main.async { done(["strokes": c.ink.drawing.strokes.count]) }
+            }
         case "tool" where p.count > 1 && p[1] == "lasso":
             // S8 control: PencilKit's lasso on a plain canvas (recognizer on the canvas, zoomScale 1).
             c.ink.tool = PKLassoTool()

@@ -688,11 +688,13 @@ final class S8OverlayTests: S8NoteInkBase {
     @MainActor
     func test5b_LassoControlPlainCanvas() throws {
         app = XCUIApplication()
-        app.launchArguments = ["-uiTestDebug", "-canvas", "-uiTestResetCanvas"]
+        // No reset: S6's final page state (exported for the S6 PC comparison) must survive this test.
+        app.launchArguments = ["-uiTestDebug", "-canvas"]
         app.launch()
         XCTAssertTrue(app.textFields["dbgCmd"].waitForExistence(timeout: 40))
         sleep(4)
         cmd("select none")
+        let n0 = (cmd("inksnapshot")["strokes"] as? Int) ?? 0
         cmd("input any")
         cmd("tool pen 4 #FF00FF")
         var d = cmd("dump")
@@ -703,8 +705,8 @@ final class S8OverlayTests: S8NoteInkBase {
         drag(win(a), win(b))
         sleep(1)
         d = cmd("dump")
-        let s0 = (d["strokes"] as? [[String: Any]] ?? []).map { rect($0["path"]) }
-        XCTAssertEqual(s0.count, 1)
+        let s0 = Array((d["strokes"] as? [[String: Any]] ?? []).map { rect($0["path"]) }.suffix(1))
+        XCTAssertEqual((d["strokes"] as? [[String: Any]] ?? []).count, n0 + 1)
         cmd("tool lasso")
         let loop = [CGPoint(x: 530, y: 930), CGPoint(x: 700, y: 930), CGPoint(x: 700, y: 1015), CGPoint(x: 530, y: 1015), CGPoint(x: 530, y: 932)]
         let ok = EventPath.drag(loop.map(win), duration: 1.2)
@@ -717,10 +719,12 @@ final class S8OverlayTests: S8NoteInkBase {
         sleep(1)
         shot("s8-control-lasso-moved")
         d = cmd("dump")
-        let s1 = (d["strokes"] as? [[String: Any]] ?? []).map { rect($0["path"]) }
+        let s1 = Array((d["strokes"] as? [[String: Any]] ?? []).map { rect($0["path"]) }.suffix(1))
         let moved = s1.count == 1 && s0.count == 1 ? [Double(s1[0].minX - s0[0].minX), Double(s1[0].minY - s0[0].minY)] : []
         measurements["5b-control"] = ["synthesized": ok, "before": s0.map { arr($0) }, "after": s1.map { arr($0) }, "moved": moved] as [String: Any]
-        // Report only: the verdict for goal 5 is test5's.
+        // Report only: the verdict for goal 5 is test5's. Put the S6 page's ink back.
+        cmd("input pencil")
+        XCTAssertEqual(cmd("inkrestore", timeout: 60)["strokes"] as? Int, n0)
     }
 
     /// Goal 6 (iPad side): seeded ink saved; every marker's ink offset measured on screen for the PC job.
