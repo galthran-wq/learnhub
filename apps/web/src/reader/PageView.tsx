@@ -6,7 +6,8 @@ import type { Rect } from "../lib/glyphs";
 
 export interface PageHighlight { id: string; rects: Rect[]; author: "user" | "ai"; color: string; transient?: boolean }
 
-const MAX_CANVAS_PIXELS = 16_777_216;
+// 8 Mpx per page bitmap (32 MB): about 5 live pages stay well under iOS Safari's total canvas memory cap
+const MAX_CANVAS_PIXELS = 8_388_608;
 
 interface Props {
   doc: SourceDoc;
@@ -44,10 +45,13 @@ function PageViewImpl({ doc, n, top, left, zoom, highlights, inkUrl }: Props) {
       c.width = off.width;
       c.height = off.height;
       c.getContext("2d")!.drawImage(off, 0, 0);
+      off.width = off.height = 0; // free the offscreen bitmap now (WebKit holds canvas memory until GC)
       c.dataset.rendered = String(zoom);
     })();
     return () => { cancelled = true; task?.cancel(); };
   }, [doc, n, zoom, w, h]);
+  // free the page bitmap when the page leaves the virtual window (iOS caps total canvas memory)
+  useEffect(() => () => { const c = canvasRef.current; if (c) { c.width = c.height = 0; } }, []);
 
   // text layer, for selection only (highlight geometry comes from glyphs, not from these spans)
   useEffect(() => {

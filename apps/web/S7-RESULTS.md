@@ -28,7 +28,7 @@ Stack:
 
 | # | Check | Verdict | Numbers |
 |---|---|---|---|
-| A1 | Continuous-scroll reader, virtualized, 300+ pages, zoom 1×–4×, text layer | **PASS** | 320-page book. Open to first page painted: 125 ms (Chromium), 822 ms (WebKit). Jumps to p.100/200/300/320: 67–134 ms (Chromium), 584–921 ms (WebKit). At most **5 page elements** in the DOM at any time, including 30 wheel scrolls and zoom 1→2→3→4→1. Zoom keeps the reading position (p.264 at every zoom level). The canvas is capped at 16.7 Mpx, so 4× on Letter at DPR 2 is downscaled to stay under the cap. |
+| A1 | Continuous-scroll reader, virtualized, 300+ pages, zoom 1×–4×, text layer | **PASS** | 320-page book. Open to first page painted: 125 ms (Chromium), 822 ms (WebKit). Jumps to p.100/200/300/320: 67–134 ms (Chromium), 584–921 ms (WebKit). At most **5 page elements** in the DOM at any time, including 30 wheel scrolls and zoom 1→2→3→4→1. Zoom keeps the reading position (p.264 at every zoom level). Each page bitmap is capped at 8 Mpx (32 MB), so 4× on Letter at DPR 2 renders at about 0.6 of device resolution; offscreen and unmounted bitmaps are freed at once. A 16.7 Mpx cap stalled CI WebKit (DPR 2, 4×). On iOS, tiling or a sharper cap must respect Safari's total canvas memory limit. |
 | A2 | Selection → `{exact, prefix, suffix, page}` → S3 normalizer (TS port) → glyph rects; matches S2; persists and reloads | **PASS** | 183 S2 quotes on 53 pages, 5 books + the synthetic PDF. The resolver accepts 177; the other 6 are refused (`ambiguous` or `not_found`), never misplaced. Accepted quotes against **S2 pdf.js-in-Node rects: 175/177 within 1 pt** (p95 0.000 pt), and the same in WebKit. Against **S2 PDFKit rects: 166/173 within 1 pt, 171/173 within 2 pt**. The 63 synthetic quotes (rotation, CropBox, negative MediaBox origin, ligatures, hyphens, two columns) are all within 1 pt. Selections made both by DOM range and by real mouse drag write `annotations/synthetic.jsonl`, reload in place (x within 1 pt) and survive a page reload. |
 | A3 | `navigate(page, quote?)`, `highlight(quote)` via `{id,type,payload}` with a back stack | **PASS** | `navigate` across sources (synthetic ↔ 320-page book). A wrong page hint gives `corrected` (p.10 → p.12). An AI highlight is persisted with `author: "ai"`. A made-up quote gives `not_found`. A short quote with several matches gives `ambiguous`; prefix/suffix break the tie. `back` ×3 returns 12 → 250 → synthetic p.1. An unknown type returns `{ok:false, error:{code:"unknown_type"}}`. |
 | A4 | Ink `.ink.png` + `.ink.json` stretched to the page box, aligned at 1×/2×/4× and after scrolling; clicks pass through | **PASS** | 1,217 marker dots located on 5 pages: plain, rotate90, rotate90 + CropBox + negative origin, odd size, and the 320-page book. Each page was measured at 1×, 2× and 4×, before and after scrolling by 137·z px down and 211 px sideways. **Max error 0.56 pt** at 1×, 0.31 pt at 2× and 0.04 pt at 4× (Chromium). WebKit: 0.19 / 0.09 / 0.03 pt. The image box equals the page box exactly (0.000 pt), and the page size equals `.ink.json` w/h. `elementFromPoint` under a word on an inked page returns the text-layer `SPAN`. A mouse drag selection across the ink works. |
@@ -127,10 +127,11 @@ Replace the React-Flow-style `{nodes, edges}` with an Excalidraw scene, normaliz
 5. **The ink JSON format differs:**
    - S1 writes `{"v":1,"page":N,"size":{"w","h","unit":"pt"},"scale":3}`; spec 02 says `{w, h, scale}`.
    - The PC reader only needs w/h to sanity-check against the page box; it always stretches the image to the box.
-6. **Page sizes are read for every page up front,** so the virtual scroller knows all offsets.
-   - This is fast in Chromium (125 ms for 320 pages).
-   - It is slow in WebKit for 1,000-page books, which made the S2-rects test take about 2 minutes in CI WebKit.
-   - Production should take sizes from `source.json` (written on upload) or assume page 1's size until a page is fetched.
+6. **The virtual scroller needs every page size before layout.**
+   - Calling `getPage()` for each page is fast in Chromium (125 ms for 320 pages).
+   - In CI WebKit it is very slow on 1,000-page books: the S2-rects test timed out at 10 minutes.
+   - The fix: `source.json` now carries `sizes: [[w, h], …]` (display pt, written on upload). The reader uses it and falls back to `getPage()` only when it is missing. Locally, the WebKit rect test dropped from about 2 minutes to 45 s.
+   - **Spec 02:** add `sizes` to `source.json`.
 7. **PDFs are fetched whole** (no range requests in the fake server): 1.8 MB for the 320-page book. Production should serve ranges from the object store.
 8. **Excalidraw link affordance.** The native icon is 14 px, sits outside the shape's top-right corner, and is hidden while the shape is selected. On touch, we rely on our badges.
 9. **Pen mode:** a finger with a drawing tool does nothing in Excalidraw. We pan instead. iPad users will expect PencilKit behaviour (finger scrolls, Pencil draws).
@@ -180,12 +181,13 @@ Run on an iPad with Apple Pencil, in Safari and later in the WKWebView shell. Op
   - Add: "pdf.js highlight rects come from operator-list glyph geometry (S2/S7), not text-layer DOM rects; the text layer is for selection only."
   - Add: "self-host the Excalidraw fonts (`EXCALIDRAW_ASSET_PATH`)."
 - **02 §Map:** replace the format with the one in [Proposed map format](#proposed-map-format-spec-02), and add the rule "the AI adds map elements through `map_add` (client-side skeleton conversion and placement); existing elements never move".
+- **02 §Layout (`source.json`):** add `sizes: [[w, h], …]`, the display page size per page in pt, written on upload, so readers can lay out a 1,000-page book without opening every page.
 - **02 §Ink:** make `.ink.json` match what S1 writes (`{"v":1,"page","size":{"w","h","unit":"pt"},"scale"}`), or change S1 to `{w, h, scale}`. The PC reader stretches the PNG to the page box and only sanity-checks w/h.
 - **02 §Format rules:** add "Excalidraw scenes are normalized on save (sorted keys, one element per line, no `version`/`versionNonce`/`updated`, no inline `files`)".
 - **03 §PC:** add these facts:
   - glyph geometry via the operator list (`fontExtraProperties: true`);
   - the S3 normalizer port with punctuation widening and prefix/suffix tie-break;
-  - the virtualized scroller should take page sizes from `source.json` rather than fetching every page.
+  - the virtualized scroller takes page sizes from `source.json` (`sizes`, new in 02) rather than fetching every page.
 
   Add "Map: link badges (touch-sized) on linked elements; pen mode: Pencil draws, one finger pans, two fingers pinch". Check "AI highlights visually distinct" (dashed outline, `author: "ai"`).
 - **0005:** note that readers also widen a match over the quote's own outer punctuation, and that prefix/suffix break ties on the page (S4 and S7).
