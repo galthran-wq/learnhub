@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>learnhub · UI sketch v1</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="layout-a">
+<div id="app">
+  <!-- Top bar -->
+  <header id="topbar">
+    <button id="projectBtn" class="proj">Recursion &amp; Algorithms <span class="caret">▾</span></button>
+    <nav id="tabs"></nav>
+    <div class="top-right">
+      <div id="modeSwitch" class="seg" title="Select text or write with the Pencil">
+        <button data-mode="select" class="on">Select</button>
+        <button data-mode="write">✎ Write</button>
+      </div>
+      <button id="aiToggle" class="pill on" title="Tutor panel (⌘J)">✦ Tutor</button>
+    </div>
+  </header>
+
+  <div id="main">
+    <!-- Left rail -->
+    <aside id="rail">
+      <button data-drawer="library" title="Library">📚<span>Library</span></button>
+      <button data-drawer="highlights" title="Highlights">🖍<span>Marks</span></button>
+      <button data-drawer="notes" title="Notes">📝<span>Notes</span></button>
+      <button data-drawer="maps" title="Maps">🗺<span>Maps</span></button>
+      <button data-drawer="collections" title="Collections">🗂<span>Lists</span></button>
+      <div class="rail-spacer"></div>
+      <button data-drawer="memory" title="What the tutor knows about you">🧠<span>Memory</span></button>
+    </aside>
+    <section id="drawer" hidden>
+      <div class="drawer-head"><h3 id="drawerTitle"></h3><button id="drawerClose">✕</button></div>
+      <div id="drawerBody"></div>
+    </section>
+
+    <!-- Content -->
+    <section id="content">
+      <div id="view-book" class="view">
+        <div id="readerBar">
+          <button id="backBtn" class="ghost" disabled>← Back</button>
+          <span id="pageInfo">p. 41 / 380</span>
+          <span class="spacer"></span>
+          <button class="ghost" id="zoomOut">−</button><span id="zoomLbl">100%</span><button class="ghost" id="zoomIn">+</button>
+        </div>
+        <div id="scroller"><div id="pages"></div></div>
+      </div>
+      <div id="view-note" class="view" hidden></div>
+      <div id="view-map" class="view" hidden></div>
+      <div id="view-canvas" class="view" hidden></div>
+    </section>
+
+    <!-- Tutor panel -->
+    <aside id="tutor">
+      <div class="tutor-head">
+        <button id="strategyBtn" class="chip">Guided ▾</button>
+        <span class="muted small">reading p.<span id="tutorPage">41</span></span>
+        <span class="spacer"></span>
+        <button id="newChat" class="ghost small" title="New chat">＋ New</button>
+      </div>
+      <div id="chat"></div>
+      <div id="quoteSlot"></div>
+      <form id="composer">
+        <textarea id="input" rows="1" placeholder="Ask about what you're reading…"></textarea>
+        <button type="submit" id="send">↑</button>
+      </form>
+    </aside>
+  </div>
+
+  <!-- floating selection menu -->
+  <div id="selMenu" hidden>
+    <button class="dot" data-color="yellow"></button>
+    <button class="dot" data-color="green"></button>
+    <button class="dot" data-color="blue"></button>
+    <button class="dot" data-color="pink"></button>
+    <span class="sep"></span>
+    <button id="selComment">💬 Comment</button>
+    <button id="selAsk">✦ Ask</button>
+  </div>
+  <div id="popover" hidden></div>
+  <div id="toast" hidden></div>
+
+  <div id="protoBar">
+    <b>UI sketch v1</b> · mock data, nothing is saved ·
+    layout <button data-layout="a" class="on">A: panels</button><button data-layout="b">B: focus</button>
+    · <button id="tourBtn">What to try</button>
+  </div>
+</div>
+<script src="app.js"></script>
+</body>
+</html>
