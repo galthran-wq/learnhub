@@ -1,5 +1,6 @@
 // The TipTap note editor (0017): one block document stored as Markdown. Math via KaTeX ($…$, $$…$$), images
-// uploaded next to the note, lh:// links shown as chips, "/" for blocks, a small format bar on selection.
+// uploaded next to the note, lh:// links shown as chips, ```mermaid blocks as diagrams (MermaidView), "/" for blocks,
+// a small format bar on selection.
 import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import { EditorContent, useEditor, type Editor } from "@tiptap/react";
 import { BubbleMenu } from "@tiptap/react/menus";
@@ -7,10 +8,10 @@ import StarterKit from "@tiptap/starter-kit";
 import Placeholder from "@tiptap/extension-placeholder";
 import { Mathematics } from "@tiptap/extension-mathematics";
 import { Markdown } from "@tiptap/markdown";
-import { Bold, Code, Heading1, Heading2, Image as ImageIcon, Italic, List, ListOrdered, Minus, Pilcrow, Quote as QuoteIcon, Sigma, SquareCode, Superscript } from "lucide-react";
+import { Bold, Code, Heading1, Heading2, Image as ImageIcon, Italic, List, ListOrdered, Minus, Pilcrow, Quote as QuoteIcon, Sigma, SquareCode, Superscript, Workflow } from "lucide-react";
 import "katex/dist/katex.min.css";
 import { cn } from "@/lib/utils";
-import { Figure, LhContext } from "./extensions";
+import { CodeBlockMermaid, DollarMath, Figure, LhContext } from "./extensions";
 
 export interface NoteEditorHandle {
   editor: Editor | null;
@@ -55,6 +56,9 @@ export const NoteEditor = forwardRef<NoteEditorHandle, Props>(function NoteEdito
     { id: "inline", label: "Inline math", hint: "Or type $x^2$ in a sentence", icon: <Superscript />, run: (e) => e.chain().focus().insertInlineMath({ latex: "x" }).run() },
     { id: "quote", label: "Quote", hint: "", icon: <QuoteIcon />, run: (e) => e.chain().focus().toggleBlockquote().run() },
     { id: "code", label: "Code", hint: "Code block", icon: <SquareCode />, run: (e) => e.chain().focus().toggleCodeBlock().run() },
+    { id: "mermaid", label: "Diagram (Mermaid)", hint: "Flowchart, sequence, class… from text", icon: <Workflow />, run: (e) => {
+      e.chain().focus().insertContent({ type: "codeBlock", attrs: { language: "mermaid" }, content: [{ type: "text", text: "flowchart TD\n  A[Start] --> B[Next]" }] }).run();
+    } },
     { id: "image", label: "Image", hint: "Upload a picture (or paste or drop one)", icon: <ImageIcon />, run: () => filePick.current?.click() },
     { id: "divider", label: "Divider", hint: "", icon: <Minus />, run: (e) => e.chain().focus().setHorizontalRule().run() },
   ], []);
@@ -86,7 +90,9 @@ export const NoteEditor = forwardRef<NoteEditorHandle, Props>(function NoteEdito
   const editor = useEditor({
     editable,
     extensions: [
-      StarterKit.configure({ heading: { levels: [1, 2, 3] }, link: linkConfig as never }),
+      StarterKit.configure({ heading: { levels: [1, 2, 3] }, link: linkConfig as never, codeBlock: false }),
+      CodeBlockMermaid,
+      DollarMath,
       Figure,
       Placeholder.configure({ placeholder: ({ node }) => (node.type.name === "paragraph" ? "Write, or type / for blocks" : "") }),
       Mathematics.configure({ inlineOptions: { onClick: openMath("inline") }, blockOptions: { onClick: openMath("block") }, katexOptions: { throwOnError: false } }),

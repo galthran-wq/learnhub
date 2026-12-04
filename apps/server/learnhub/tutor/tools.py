@@ -1,7 +1,8 @@
 """The tutor's tools (spec 04, adapted to notes per 0017): plain async functions in one list (0008).
 
 Server tools run here; client tools (`get_view_state`, `navigate`, `highlight`, `annotate`, `clear_annotations`) are
-sent with `hub.request` to the device that sent the chat message. Every tool reports `chat_tool` events and returns
+sent with `hub.request` to the device that sent the chat message (`map_add_mermaid` asks any connected web app to
+convert the diagram: `map_mermaid`). Every tool reports `chat_tool` events and returns
 a JSON-able dict; a failure comes back to the model as `{"error": …}` instead of ending the turn.
 
 No `from __future__ import annotations` here: pydantic-ai reads the signatures to build the tool schemas.
@@ -639,7 +640,8 @@ async def create_note(
     slug: str | None = None,
     anchor: AnchorIn | None = None,
 ) -> dict:
-    """Write a new note: notes/<folder>/<slug>.md, Markdown with $math$, code, images and lh:// links.
+    """Write a new note: notes/<folder>/<slug>.md, Markdown with $math$, code, ```mermaid diagram
+    blocks (rendered as diagrams in the app), images and lh:// links.
 
     Args:
         title: the note's title
@@ -685,7 +687,8 @@ async def edit_note(
     title: str | None = None,
     anchor: AnchorIn | None = None,
 ) -> dict:
-    """Change a note: replace the whole body, replace exact snippets, append text, retitle, or re-pin it.
+    """Change a note: replace the whole body, replace exact snippets, append text, retitle, or re-pin it. Markdown as in
+    create_note (```mermaid blocks render as diagrams).
 
     Args:
         path: the note's path, e.g. "notes/ch03/recursion.md"
@@ -738,6 +741,45 @@ class MapEdge(BaseModel):
     model_config = {"populate_by_name": True}
 
 
+async def _map_link(d: Deps, link: str, label: str, warnings: list[str]) -> dict | None:
+    """An lh:// link -> customData.lh; a passage's quote is verified (page corrected, or dropped with a warning)."""
+    lh = mapmod.parse_link(link)
+    if lh is None:
+        warnings.append(f"ignored link {link!r}")
+        return None
+    a = lh.get("anchor")
+    if a and (a.get("quote") or {}).get("exact"):
+        try:
+            r = await _verify(d, a["source"], a["quote"]["exact"], a.get("page"))
+        except ToolFailure as e:
+            warnings.append(str(e))
+            return None
+        if r["status"] in ("ok", "corrected"):
+            a["page"], a["quote"] = r["page"], {"exact": r["quote"]}
+        else:
+            a.pop("quote")
+            warnings.append(f"link quote {r['status']} for {label!r}: linked to the page only")
+    return lh
+
+
+def _read_map_for_write(d: Deps, path: str, title: str | None) -> tuple[str, list[dict], dict]:
+    got = d.ws.read(path)
+    if got is None:
+        return title or path.rsplit("/", 1)[-1].removesuffix(".excalidraw"), [], {}
+    map_title, els, app_state, skel = mapmod.parse_scene(got[0].decode())
+    if skel:
+        raise ToolFailure("this map hasn't been opened in the app yet (skeleton format); open it once first")
+    return title or map_title, els, app_state
+
+
+def _converters(d: Deps) -> list[str]:
+    """Connections that can convert Mermaid: web apps and iPad web panels (not the native iPad shell), the device
+    that sent the message first, then the most recent."""
+    conns = [c for c in d.tutor.st.hub.conns.get(d.project, {}).values() if c.kind != "ipad"]
+    conns.sort(key=lambda c: (c.device != d.device, -c.connected_at))
+    return [c.id for c in conns]
+
+
 @tool
 async def map_read(ctx: RunContext[Deps], path: str) -> dict:
     """Read a map: its nodes (id, label, box, link) and edges.
@@ -773,38 +815,12 @@ async def map_add(
     """
     d = ctx.deps
     path = _norm_path(path, "maps", ".excalidraw")
-    got = d.ws.read(path)
-    if got is None:
-        map_title, els, app_state = title or path.rsplit("/", 1)[-1].removesuffix(".excalidraw"), [], {}
-    else:
-        map_title, els, app_state, skel = mapmod.parse_scene(got[0].decode())
-        if skel:
-            raise ToolFailure("this map hasn't been opened in the app yet (skeleton format); open it once first")
-        if title:
-            map_title = title
+    map_title, els, app_state = _read_map_for_write(d, path, title)
     warnings = []
     node_dicts = []
     for n in nodes:
         nd = n.model_dump()
-        links = []
-        for link in n.links or []:
-            lh = mapmod.parse_link(link)
-            if lh is None:
-                warnings.append(f"ignored link {link!r}")
-                continue
-            a = lh.get("anchor")
-            if a and (a.get("quote") or {}).get("exact"):
-                try:
-                    r = await _verify(d, a["source"], a["quote"]["exact"], a.get("page"))
-                except ToolFailure as e:
-                    warnings.append(str(e))
-                    continue
-                if r["status"] in ("ok", "corrected"):
-                    a["page"], a["quote"] = r["page"], {"exact": r["quote"]}
-                else:
-                    a.pop("quote")
-                    warnings.append(f"link quote {r['status']} for {n.label!r}: linked to the page only")
-            links.append(lh)
+        links = [lh for lh in [await _map_link(d, link, n.label, warnings) for link in n.links or []] if lh]
         nd["links"] = links
         node_dicts.append(nd)
     edge_dicts = [{"from": e.from_, "to": e.to, "label": e.label} for e in edges or []]
@@ -817,6 +833,83 @@ async def map_add(
     if warnings:
         out["warnings"] = warnings
     return Out(out, f"{len(placed)} nodes, {len(edge_dicts)} edges", f"map {path}")
+
+
+@tool
+async def map_add_mermaid(
+    ctx: RunContext[Deps],
+    path: str,
+    mermaid: str,
+    near: str | None = None,
+    links: dict[str, str] | None = None,
+    title: str | None = None,
+) -> dict:
+    """Draw a Mermaid diagram on a map (created if missing) as real, editable Excalidraw boxes, text and arrows.
+    Flowchart, sequence, class, state, ER, Gantt, quadrant and timeline diagrams work. The diagram is placed as one
+    block in free space (below `near`, or right of everything); nothing already on the map moves.
+
+    Args:
+        path: e.g. "maps/ch03.excalidraw" or "ch03"
+        mermaid: the Mermaid source, e.g. "flowchart TD\\n  A[Recursion] --> B{Base case?}"
+        near: an existing element id, or an lh:// link of an element on the map, to place the diagram below
+        links: Mermaid node id -> lh:// link (lh://source/…?page=N&q=…, lh://note/…, lh://map/…) for that node
+        title: the map's title (for a new map)
+    """
+    d = ctx.deps
+    path = _norm_path(path, "maps", ".excalidraw")
+    if not mermaid.strip():
+        raise ToolFailure("empty mermaid source")
+    if len(mermaid) > 20_000:
+        raise ToolFailure("the diagram source is too long (max 20000 chars)")
+    map_title, els, app_state = _read_map_for_write(d, path, title)
+    anchor = None
+    if near:
+        anchor = mapmod.find_near(els, near)
+        if anchor is None:
+            raise ToolFailure(f"unknown element {near!r}; call map_read for ids")
+    warnings: list[str] = []
+    lhs = {str(k): lh for k, v in (links or {}).items() if (lh := await _map_link(d, v, str(k), warnings))}
+    prefix = f"{mapmod.new_id('ai_mm')}_"
+    converted, by = None, None
+    for conn in _converters(d):
+        try:
+            converted = await d.tutor.st.hub.request(
+                d.project,
+                conn,
+                "map_mermaid",
+                {"mermaid": mermaid, "id_prefix": prefix},
+                timeout=d.tutor.s.tutor_tool_timeout,
+            )
+            by = conn
+            break
+        except ToolError as e:
+            if e.code in ("bad_mermaid", "unsupported_diagram"):
+                raise ToolFailure(f"{e.code}: {e.message}") from e
+            log.info("map_mermaid on %s failed: %s %s", conn, e.code, e.message)
+    link = f"lh://map/{path.removeprefix('maps/')}"
+    if converted is None:
+        all_els, box, pid = mapmod.pending_diagram(els, mermaid, lhs, anchor)
+        await d.turn.put(path, mapmod.serialize_scene(map_title, all_els, app_state).encode())
+        out = {"ok": True, "path": path, "link": link, "pending": True, "placeholder": pid, "box": box,
+               "note": "no app is connected to convert the diagram now: a placeholder holds it, and the app draws it "
+                       "the next time the map is opened (the syntax is checked then)"}  # fmt: skip
+        if warnings:
+            out["warnings"] = warnings
+        return Out(out, "diagram pending (no app connected)", f"map {path}")
+    if not isinstance(converted, dict):
+        raise ToolFailure("the app returned no diagram")
+    fresh = mapmod.check_diagram(converted.get("elements"), {e.get("id") for e in els})
+    nodes = {str(k): str(v) for k, v in (converted.get("nodes") or {}).items()}
+    for k in lhs:
+        if k not in nodes:
+            warnings.append(f"no node {k!r} in the diagram for a link")
+    all_els, box = mapmod.add_diagram(els, fresh, anchor, lhs, nodes)
+    await d.turn.put(path, mapmod.serialize_scene(map_title, all_els, app_state).encode())
+    out = {"ok": True, "path": path, "link": link, "box": box, "elements": len(fresh), "nodes": nodes}
+    if warnings:
+        out["warnings"] = warnings
+    log.debug("map_mermaid converted on %s", by)
+    return Out(out, f"diagram, {len(nodes)} nodes", f"map {path}")
 
 
 # ------------------------------------------------------------------------------------------------ collections
@@ -1121,7 +1214,7 @@ async def suggest_replies(ctx: RunContext[Deps], replies: list[str]) -> dict:
 ALL = [
     list_sources, outline, read_pages, search, list_files, read_file, locate_quote, view_page,
     get_view_state, navigate, highlight, annotate, clear_annotations,
-    create_note, edit_note, map_read, map_add, collection_upsert, collection_find, memory_update,
+    create_note, edit_note, map_read, map_add, map_add_mermaid, collection_upsert, collection_find, memory_update,
     bash, history, undo, use_skill, end_skill, walkthrough_step, walkthrough_end, suggest_replies,
 ]  # fmt: skip
 TOOLS = [Tool(f, takes_ctx=True) for f in ALL]

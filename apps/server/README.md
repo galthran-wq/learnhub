@@ -136,7 +136,7 @@ A pydantic-ai agent ([0007](../../docs/decisions/0007-harness-pydantic-ai.md)) s
 | reading | `list_sources`, `outline`, `read_pages` (≤ 10 pages, numbered lines), `search` (ripgrep, Python fallback), `list_files`, `read_file`, `locate_quote`, `view_page` (PDFium render + the page's ink PNG) |
 | client | `get_view_state`, `navigate`, `highlight`, `annotate`, `clear_annotations`. Quotes are verified first. With no reader, `highlight` writes the annotation itself (`kind: ai`). |
 | notes | `create_note`, `edit_note`: frontmatter per contract 11, optional verified `anchor`. The AI never writes ink. |
-| maps | `map_read`, `map_add`: S7 format; nothing moves; no overlaps. |
+| maps | `map_read`, `map_add`: S7 format; nothing moves; no overlaps. `map_add_mermaid`: a Mermaid diagram as editable elements (contract 11 §Maps): a connected web app converts it (client tool `map_mermaid`; the sender's app first, never the iPad's native one), the server checks, places (one block, nothing moves, no overlaps), links and normalizes. With no app connected it stores a pending diagram that the app converts on next open. Not converted here: Excalidraw's element builder needs a DOM (text measurement, SVG parsing), and a headless browser in the api image would cost hundreds of MB and a browser process per call; the app that sent the message is connected during the turn anyway. |
 | collections | `collection_upsert` (dedup on NFKC + casefold + trimmed term; merges fields), `collection_find` |
 | memory, git | `memory_update`, `history`, `undo` |
 | sandbox | `bash`: see below |

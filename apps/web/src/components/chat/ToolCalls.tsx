@@ -72,6 +72,7 @@ export function describe(c: ToolLine, title: (source: string) => string | undefi
     case "edit_note": return `Edited note ${noteName(a.path)}`;
     case "map_read": return `Opened map ${mapName(a.path)}`;
     case "map_add": { const n = countIn(s, /nodes?/) ?? len(a.nodes); return `Added ${plural(n, "node")} to map ${mapName(a.path)}`; }
+    case "map_add_mermaid": return `${/pending/.test(s ?? "") ? "Queued a diagram for" : "Drew a diagram on"} map ${mapName(a.path)}`;
     case "collection_upsert": { const n = len(a.items); return `Saved ${plural(n, "item")} to ${a.name ?? "a collection"}`; }
     case "collection_find": { const n = countIn(s, /items?/); return `${a.query ? `Looked up ${q(a.query, 30)} in` : "Opened"} ${a.name ?? "a collection"}${n !== undefined ? ` (${plural(n, "item")})` : ""}`; }
     case "memory_update": return `Updated memory: ${a.section ?? "notes"}`;
@@ -95,7 +96,7 @@ const SHORT: Record<string, string> = {
   list_sources: "listed the books", outline: "read the contents", search: "searched", list_files: "listed files", read_file: "opened a file",
   locate_quote: "found a passage", view_page: "looked at a page", get_view_state: "looked at your page", navigate: "moved the book",
   highlight: "highlighted", annotate: "marked up the page", clear_annotations: "cleared the marks", create_note: "created a note",
-  edit_note: "edited a note", map_read: "opened a map", map_add: "added to a map", collection_upsert: "saved to a collection",
+  edit_note: "edited a note", map_read: "opened a map", map_add: "added to a map", map_add_mermaid: "drew a diagram", collection_upsert: "saved to a collection",
   collection_find: "looked up a collection", memory_update: "updated memory", bash: "ran a command", history: "looked at the history",
   undo: "undid a change", use_skill: "switched mode", end_skill: "ended the mode", walkthrough_step: "walkthrough step",
   walkthrough_end: "ended the walkthrough", suggest_replies: "suggested replies",

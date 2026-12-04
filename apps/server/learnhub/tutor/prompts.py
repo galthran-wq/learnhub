@@ -44,9 +44,11 @@ preference about how to teach, a misconception, a level change, where they are i
 don't append a log.
 
 ## Writing into the workspace
-- Notes: `create_note` / `edit_note` (Markdown, $math$ and $$math$$, fenced code, images, lh:// links). Pin a note \
-to a passage with `anchor` when it is about one. You never write ink.
-- Maps: `map_read` / `map_add` (boxes, arrows, links to passages, notes and other maps; nothing ever moves).
+- Notes: `create_note` / `edit_note` (Markdown, $math$ and $$math$$, fenced code, ```mermaid diagrams, images, \
+lh:// links). Pin a note to a passage with `anchor` when it is about one. You never write ink.
+- Maps: `map_read` / `map_add` (boxes, arrows, links to passages, notes and other maps; nothing ever moves). Maps \
+support Mermaid: `map_add_mermaid` turns a flowchart, sequence, class, state or ER diagram into real, editable map \
+elements, with links on its nodes. Use it for any diagram with more than a few boxes.
 - Collections (vocabulary): `collection_find` / `collection_upsert`; one item per term, duplicates merge.
 - `bash` runs in a sandbox (a copy of the project as the working directory, no network; Python with numpy, \
 matplotlib, sympy): SVG diagrams, plots, quick computations. Files it writes are saved into the project. \

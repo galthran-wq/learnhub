@@ -352,6 +352,146 @@ def add_to_scene(elements: list[dict], nodes: list[dict], edges: list[dict]) -> 
     return out, placed
 
 
+# ------------------------------------------------------------------------------------------------ Mermaid diagrams
+# map_add_mermaid: a connected app converts the Mermaid source (apps/web/src/map/mermaid.ts, the `map_mermaid` client
+# tool) and returns new elements at their own origin; here they are checked, placed as one block (nothing existing
+# moves, no overlaps), linked and serialized. With no app connected, a placeholder box carries the source
+# (customData.kind "mermaid") and the web app converts it the next time the map is opened.
+DIAGRAM_TYPES = {"rectangle", "ellipse", "diamond", "text", "arrow", "line", "frame"}
+MAX_DIAGRAM_ELEMENTS = 1500
+
+
+def element_box(e: dict) -> tuple[float, float, float, float]:
+    """The box an element covers; arrows and lines by their points (x, y is the first point)."""
+    pts = e.get("points")
+    if e.get("type") in ("arrow", "line") and isinstance(pts, list) and pts:
+        xs = [e.get("x", 0) + p[0] for p in pts]
+        ys = [e.get("y", 0) + p[1] for p in pts]
+        return (min(xs), min(ys), max(xs) - min(xs), max(ys) - min(ys))
+    return box_of(e)
+
+
+def union_box(boxes) -> tuple[float, float, float, float]:
+    boxes = list(boxes)
+    x1, y1 = min(b[0] for b in boxes), min(b[1] for b in boxes)
+    x2, y2 = max(b[0] + b[2] for b in boxes), max(b[1] + b[3] for b in boxes)
+    return (x1, y1, x2 - x1, y2 - y1)
+
+
+def check_diagram(fresh, existing_ids: set[str]) -> list[dict]:
+    """Elements a client converted: plain shapes, text and arrows with fresh ids, no files."""
+    if not isinstance(fresh, list) or not fresh:
+        raise ValueError("the diagram has no elements")
+    if len(fresh) > MAX_DIAGRAM_ELEMENTS:
+        raise ValueError(f"the diagram is too large ({len(fresh)} elements, max {MAX_DIAGRAM_ELEMENTS})")
+    out, seen = [], set()
+    for e in fresh:
+        if not isinstance(e, dict) or not isinstance(e.get("id"), str) or e.get("isDeleted"):
+            raise ValueError("bad element in the converted diagram")
+        if e.get("type") not in DIAGRAM_TYPES:
+            raise ValueError(f"unexpected element type {e.get('type')!r} in the converted diagram")
+        if e["id"] in existing_ids or e["id"] in seen:
+            raise ValueError(f"element id {e['id']!r} exists")
+        for k in ("x", "y", "width", "height"):
+            if not isinstance(e.get(k, 0), int | float) or not math.isfinite(e.get(k, 0)):
+                raise ValueError(f"bad {k} on {e['id']!r}")
+        seen.add(e["id"])
+        e = {k: v for k, v in e.items() if k not in ("index", "fileId")}
+        out.append(e)
+    return out
+
+
+def diagram_target(live: list[dict], w: float, h: float, anchor: dict | None) -> tuple[float, float]:
+    """Centre to search around: below `anchor` (as map_add's `near`), else right of everything."""
+    if anchor is not None:
+        b = box_of(anchor)
+        return b[0] + b[2] / 2, b[1] + b[3] + 3 * GAP + h / 2
+    obstacles = [box_of(e) for e in live if is_obstacle(e)]
+    if obstacles:
+        x1, y1, bw, bh = union_box(obstacles)
+        return x1 + bw + 3 * GAP + w / 2, y1 + bh / 2
+    return 0, 0
+
+
+def add_diagram(
+    elements: list[dict], fresh: list[dict], anchor: dict | None = None, links: dict[str, dict] | None = None,
+    nodes: dict[str, str] | None = None,
+) -> tuple[list[dict], dict]:  # fmt: skip
+    """Place converted elements as one block at the nearest free spot; nothing existing moves.
+
+    links: Mermaid node id -> customData.lh, via nodes (Mermaid node id -> element id). Returns (all elements, box)."""
+    live = [e for e in elements if not e.get("isDeleted")]
+    index = BoxIndex([box_of(e) for e in live if is_obstacle(e)])
+    bx, by, bw, bh = union_box(element_box(e) for e in fresh)
+    cx, cy = diagram_target(live, bw, bh, anchor)
+    sx, sy = find_spot(index, bw, bh, cx, cy)
+    dx, dy = sx - bx, sy - by
+    by_id = {e["id"]: e for e in fresh}
+    for e in fresh:
+        e["x"] = e.get("x", 0) + dx
+        e["y"] = e.get("y", 0) + dy
+        e["customData"] = {**(e.get("customData") or {}), "by": "ai"}
+    for node, lh in (links or {}).items():
+        e = by_id.get((nodes or {}).get(node, ""))
+        if e is not None and lh:
+            e["customData"]["lh"] = lh
+            e["link"] = link_for(lh)
+    return [*elements, *fresh], {"x": sx, "y": sy, "width": round(bw, 2), "height": round(bh, 2)}
+
+
+def pending_diagram(elements: list[dict], mermaid: str, links: dict[str, dict], anchor: dict | None = None):
+    """A placeholder for a diagram no app could convert yet, sized roughly from the source. -> (all, box, id)."""
+    lines = [s for s in mermaid.strip().splitlines() if s.strip()]
+    w, h = 360, min(900, max(140, 44 * len(lines)))
+    id_ = new_id("ai_mm")
+    rect = _base(
+        "rectangle",
+        id_,
+        0,
+        0,
+        w,
+        h,
+        backgroundColor="#f8f9fa",
+        strokeStyle="dashed",
+        roundness={"type": 3},
+        customData={"by": "ai", "kind": "mermaid", "mermaid": mermaid.strip(), "links": links or {}},
+    )
+    label = "Diagram (Mermaid)\nis drawn when this map\nis next opened"
+    tw, th = text_size(label, 16)
+    t = text_element(id_ + "_t", label, (w - tw) / 2, (h - th) / 2, container=id_, size=16)
+    rect["boundElements"] = [{"id": t["id"], "type": "text"}]
+    live = [e for e in elements if not e.get("isDeleted")]
+    index = BoxIndex([box_of(e) for e in live if is_obstacle(e)])
+    cx, cy = diagram_target(live, w, h, anchor)
+    sx, sy = find_spot(index, w, h, cx, cy)
+    for e in (rect, t):
+        e["x"] += sx
+        e["y"] += sy
+    return [*elements, rect, t], {"x": sx, "y": sy, "width": w, "height": h}, id_
+
+
+def find_near(elements: list[dict], near: str) -> dict | None:
+    """`near` as an element id, or as an lh:// link: the element linked there (same passage page, note or map)."""
+    live = [e for e in elements if not e.get("isDeleted")]
+    for e in live:
+        if e.get("id") == near:
+            return e
+    want = parse_link(near)
+    if want is None:
+        return None
+
+    def key(lh):
+        if not isinstance(lh, dict):
+            return None
+        if "anchor" in lh:
+            a = lh["anchor"] or {}
+            return ("source", a.get("source"), int(a.get("page") or 1))
+        return ("note", lh["note"]) if "note" in lh else ("map", lh["map"]) if "map" in lh else None
+
+    k = key(want)
+    return next((e for e in live if is_obstacle(e) and key((e.get("customData") or {}).get("lh")) == k), None)
+
+
 def describe_scene(title: str, elements: list[dict]) -> dict:
     """A compact view of a map for the model."""
     live = [e for e in elements if not e.get("isDeleted")]
@@ -364,9 +504,13 @@ def describe_scene(title: str, elements: list[dict]) -> dict:
             edges.append({"id": e["id"], "from": sb.get("elementId"), "to": eb.get("elementId"),
                           "label": texts.get(e["id"])})  # fmt: skip
             continue
-        if t == "text" and e.get("containerId"):
-            continue
+        if (t == "text" and e.get("containerId")) or (t == "line" and not e.get("link")):
+            continue  # labels are on their shapes; plain lines are decoration (diagram dividers, lifelines)
         cd = e.get("customData") or {}
+        if cd.get("kind") == "mermaid":
+            nodes.append({"id": e["id"], "type": "pending_mermaid", "box": [round(v) for v in box_of(e)],
+                          "mermaid": cd.get("mermaid")})  # fmt: skip
+            continue
         n = {"id": e["id"], "type": t, "box": [round(v) for v in box_of(e)]}
         label = texts.get(e["id"]) or (e.get("text") if t == "text" else None) or cd.get("tex")
         if label:

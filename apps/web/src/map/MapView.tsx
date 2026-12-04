@@ -7,7 +7,7 @@ import * as Popover from "@radix-ui/react-popover";
 import { CaptureUpdateAction, Excalidraw, getCommonBounds, hashElementsVersion, newElementWith, restoreElements, sceneCoordsToViewportCoords, viewportCoordsToSceneCoords } from "@excalidraw/excalidraw";
 import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 import "@excalidraw/excalidraw/index.css";
-import { BookOpen, ChevronRight, FileText, Link2, Map as MapIcon, Sigma, Unlink } from "lucide-react";
+import { BookOpen, ChevronRight, FileText, Link2, Map as MapIcon, Sigma, Unlink, Workflow } from "lucide-react";
 import { api, Conflict } from "@/lib/api";
 import { useLive } from "@/lib/data";
 import { isIpad } from "@/lib/host";
@@ -22,6 +22,8 @@ import { PaneBar } from "@/components/PaneBar";
 import { Button, Empty, Spinner, Tip, popoverCls } from "@/components/ui";
 import { linkFor, mathImage, parseMap, serializeScene, type LhLink, type MapScene } from "./mapFile";
 import { MathEditor } from "./MathEditor";
+import { MermaidDialog } from "./MermaidDialog";
+import { applyLinks, boundsOf, isPendingMermaid, mermaidToElements, placeDiagram, type Converted } from "./mermaid";
 
 const isMath = (e: any) => e?.type === "image" && e.customData?.kind === "math";
 
@@ -31,6 +33,7 @@ export default function MapView({ pane, project, path }: { pane?: Pane; project:
   const [error, setError] = useState<string | null>(null);
   const [api_, setApi] = useState<ExcalidrawImperativeAPI | null>(null);
   const [editing, setEditing] = useState<{ id: string; tex: string } | null>(null);
+  const [mermaidOpen, setMermaidOpen] = useState(false);
   const [badges, setBadges] = useState<{ id: string; x: number; y: number; label: string; link: string }[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
   const apiRef = useRef<ExcalidrawImperativeAPI | null>(null); apiRef.current = api_;
@@ -118,6 +121,7 @@ export default function MapView({ pane, project, path }: { pane?: Pane; project:
       a.addFiles(s.files);
       a.updateScene({ elements: s.elements, captureUpdate: CaptureUpdateAction.NEVER });
       st.current = { hash: hashElementsVersion(a.getSceneElementsIncludingDeleted() as any), sha: r.sha, base: r.text };
+      await convertPendingRef.current();
     })();
   });
 
@@ -136,12 +140,57 @@ export default function MapView({ pane, project, path }: { pane?: Pane; project:
         await flush();
       }
       if (cancelled) return;
+      await convertPendingRef.current();
+      if (cancelled) return;
       api_.scrollToContent(undefined, { fitToContent: true, animate: false });
       updateBadges();
       wrap.current?.setAttribute("data-ready", "1");
     })();
     return () => { cancelled = true; };
   }, [api_, scene]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // ------------------------------------------------------------ Mermaid diagrams
+  /** Diagrams the tutor stored while no app was connected (a placeholder box): convert them here and save once. */
+  const convertPending = useCallback(async () => {
+    const a = apiRef.current;
+    if (!a) return;
+    let next = a.getSceneElementsIncludingDeleted().filter((e) => !e.isDeleted) as any[];
+    const pending = next.filter(isPendingMermaid);
+    if (!pending.length) return;
+    for (const ph of pending) {
+      try {
+        // ids derive from the placeholder's, so two devices converting the same diagram agree (saves merge by id)
+        const c = await mermaidToElements(ph.customData.mermaid, { idPrefix: `${ph.id}_` });
+        const others = next.filter((e) => e.id !== ph.id && e.containerId !== ph.id);
+        applyLinks(c.elements, c.nodes, ph.customData.links, ph.customData.by);
+        const b = boundsOf(c.elements);
+        placeDiagram(others, c.elements, { x: ph.x + b.w / 2, y: ph.y + b.h / 2 });
+        next = [...others, ...c.elements];
+      } catch (e) {
+        toast(`Could not draw a diagram on this map: ${(e as Error).message}`);
+      }
+    }
+    a.updateScene({ elements: next, captureUpdate: CaptureUpdateAction.NEVER });
+    await flush();
+  }, [flush]);
+  const convertPendingRef = useRef(convertPending); convertPendingRef.current = convertPending;
+
+  const insertMermaid = useCallback((c: Converted) => {
+    const a = apiRef.current;
+    if (!a) return;
+    const s = a.getAppState();
+    const centre = viewportCoordsToSceneCoords({ clientX: s.offsetLeft + s.width / 2, clientY: s.offsetTop + s.height / 2 }, s as any);
+    const els = a.getSceneElementsIncludingDeleted();
+    const fresh = c.elements.map((e) => ({ ...e }));
+    placeDiagram(els, fresh, centre);
+    a.updateScene({
+      elements: [...els, ...fresh],
+      appState: { selectedElementIds: Object.fromEntries(fresh.filter((e) => !e.containerId).map((e) => [e.id, true])) } as any,
+      captureUpdate: CaptureUpdateAction.IMMEDIATELY,
+    });
+    a.scrollToContent(fresh as any, { animate: false });
+    setMermaidOpen(false);
+  }, []);
 
   // ------------------------------------------------------------ links
   const open = useCallback((link: string) => {
@@ -324,6 +373,7 @@ export default function MapView({ pane, project, path }: { pane?: Pane; project:
           </Popover.Content>
         </Popover.Portal>
       </Popover.Root>
+      <Tip label="Insert a diagram (Mermaid)"><Button size="icon-sm" aria-label="Insert a diagram (Mermaid)" data-mermaid-btn onClick={() => setMermaidOpen(true)}><Workflow /></Button></Tip>
       <Tip label="Insert math (TeX)"><Button size="icon-sm" aria-label="Insert math" data-math-btn onClick={() => setEditing({ id: "", tex: "$x^2$" })}><Sigma /></Button></Tip>
     </>
   );
@@ -349,6 +399,7 @@ export default function MapView({ pane, project, path }: { pane?: Pane; project:
               ))}
             </nav>
           )}
+          {mermaidOpen && <MermaidDialog onInsert={insertMermaid} onCancel={() => setMermaidOpen(false)} />}
           {editing && <MathEditor tex={editing.tex} onApply={(t) => void applyMath(editing.id || null, t)} onCancel={() => setEditing(null)} />}
         </div>
       )}

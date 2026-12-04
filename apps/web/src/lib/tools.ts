@@ -26,6 +26,19 @@ function activeReader(): ReaderHandle | undefined {
   return [...readers.values()].find((r) => r.paneId === a.id) ?? [...readers.values()][0];
 }
 
+/** map_mermaid (the tutor's map_add_mermaid): Mermaid → Excalidraw elements here, where there is a DOM and the
+ *  map's fonts. The server places them, normalizes and writes the map in the turn's commit. Web and iPad panel. */
+async function mapMermaid(p: { mermaid: string; id_prefix?: string }) {
+  if (typeof p?.mermaid !== "string") throw new ToolError("bad_request", "map_mermaid needs mermaid");
+  const { mermaidToElements, MermaidError } = await import("@/map/mermaid");
+  try {
+    return await mermaidToElements(p.mermaid, { idPrefix: p.id_prefix });
+  } catch (e) {
+    if (e instanceof MermaidError) throw new ToolError(e.code, e.message);
+    throw e;
+  }
+}
+
 export function registerClientTools(project: string): () => void {
   const l = live(project);
   if (isIpad) {
@@ -33,10 +46,13 @@ export function registerClientTools(project: string): () => void {
       try { return await native.call(t, payload, 20_000); }
       catch (e: any) { throw new ToolError(e?.code ?? "native_error", e?.message ?? String(e)); }
     }));
+    offs.push(l.handle("map_mermaid", mapMermaid));
     return () => offs.forEach((f) => f());
   }
 
   const offs = [
+    l.handle("map_mermaid", mapMermaid),
+
     l.handle("get_view_state", () => {
       const r = activeReader();
       if (!r) {

@@ -60,9 +60,15 @@ export function NoteView({ pane, project, path, bare }: { pane?: Pane; project: 
   }, [project, path]);
   useEffect(() => { void load(); }, [load]);
 
-  // live: someone else changed this note; reload when we have nothing unsaved (otherwise the save will 412)
-  useLive(project, "file_changed", (p: { path: string; sha: string | null }) => {
-    if (p.path !== path || p.sha === sha.current) return;
+  // live: someone else changed this note; reload when we have nothing unsaved (otherwise the save will 412).
+  // Our own saves echo back as file_changed, often before the PUT's response: wait for a save in flight, then
+  // ignore any version we wrote ourselves, so saving never reloads (remounts) the editor under the caret.
+  const inflight = useRef<Promise<unknown> | null>(null);
+  const ownShas = useRef(new Set<string>());
+  useLive(project, "file_changed", async (p: { path: string; sha: string | null }) => {
+    if (p.path !== path) return;
+    while (inflight.current) await inflight.current;
+    if (p.sha === sha.current || (p.sha && ownShas.current.has(p.sha))) return;
     if (p.sha === null) { setMissing(true); return; }
     if (!dirty.current) void load();
     else remoteNewer.current = true; // handled by the pending save (no real change → reload; a change → 412)
@@ -76,6 +82,8 @@ export function NoteView({ pane, project, path, bare }: { pane?: Pane; project: 
 
   const save = useCallback(async () => {
     clearTimeout(timer.current);
+    // one save at a time: a second PUT with the old sha would 412 against our own first one (typing during a slow save)
+    while (inflight.current) await inflight.current;
     if (!dirty.current || !base.current) return;
     dirty.current = false;
     // nothing really changed (e.g. the editor normalized the document on load): don't write
@@ -87,8 +95,12 @@ export function NoteView({ pane, project, path, bare }: { pane?: Pane; project: 
     }
     setSaving("saving");
     const text = compose();
+    let release!: () => void;
+    const gate = new Promise<void>((res) => { release = res; });
+    inflight.current = gate;
     try {
       const r = await api.write(project, path, text, sha.current, "text/markdown");
+      ownShas.current.add(r.sha);
       sha.current = r.sha;
       base.current = parseNote(text, base.current.meta.title);
       loadedMd.current = md;
@@ -111,6 +123,9 @@ export function NoteView({ pane, project, path, bare }: { pane?: Pane; project: 
         setSaving("error");
       } else if (e instanceof Conflict) { setMissing(true); }
       else { dirty.current = true; setSaving("error"); timer.current = setTimeout(() => void save(), 4000); }
+    } finally {
+      if (inflight.current === gate) inflight.current = null;
+      release();
     }
   }, [compose, project, path]);
 
@@ -175,7 +190,12 @@ export function NoteView({ pane, project, path, bare }: { pane?: Pane; project: 
             <BookOpen className="size-3.5" />Pinned to p. {anchor.page}{anchorSource ? ` in ${anchorSource.title}` : ""}
           </button>
         : <span>Not pinned to a passage</span>}
-      <span className="ml-auto text-[12px] text-stone-400" data-save-state={saving}>{saving === "saving" ? "Saving…" : saving === "dirty" ? "Edited" : saving === "error" && !conflict ? "Not saved, retrying" : ""}</span>
+      {/* fixed width, always present: the state changing never reflows the meta line or moves the text below */}
+      <span className="ml-auto w-32 shrink-0 select-none whitespace-nowrap text-right text-[12px] text-stone-400" data-save-state={saving} aria-live="polite">
+        <span className={saving === "idle" ? "opacity-0 transition-opacity delay-1000 duration-700" : "opacity-100"}>
+          {saving === "saving" ? "Saving…" : saving === "dirty" ? "Edited" : saving === "error" ? (conflict ? "" : "Not saved, retrying") : "Saved"}
+        </span>
+      </span>
     </div>
   );
 

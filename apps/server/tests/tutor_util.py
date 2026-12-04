@@ -143,7 +143,9 @@ class Device:
         else:
             res = {"ok": True}
         if isinstance(res, Exception):
-            self.ws.send_json({"id": m["id"], "ok": False, "error": {"code": "client", "message": str(res)}})
+            self.ws.send_json(
+                {"id": m["id"], "ok": False, "error": {"code": getattr(res, "code", "client"), "message": str(res)}}
+            )
         else:
             self.ws.send_json({"id": m["id"], "ok": True, "result": res})
 
