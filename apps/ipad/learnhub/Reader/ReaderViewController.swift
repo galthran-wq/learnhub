@@ -620,11 +620,21 @@ final class ReaderViewController: UIViewController, PDFPageOverlayViewProvider, 
 
     func toolNavigate(_ p: [String: Any]) async throws -> [String: Any] {
         try await waitReady()
-        let (quote, prefix, suffix) = Self.quoteFields(p["quote"])
+        let (quote, prefix, suffix) = Self.quoteFields(p)
         var n = (p["page"] as? NSNumber)?.intValue ?? 0
         if n < 1, let q = quote, let found = findPage(quote: q, near: currentPageNumber) { n = found }
         guard page(n) != nil else { throw BridgeFailure(code: "bad_page", message: "page \(p["page"] ?? "nil") of \(pageCount)") }
-        let found = go(page: n, quote: quote, prefix: prefix, suffix: suffix)
+        var found = go(page: n, quote: quote, prefix: prefix, suffix: suffix)
+        if found == false, let pg = page(n) {
+            // our text search missed it: scroll to the server's rects (0005 fallback)
+            let rects = QuoteResolver.rects(fromJSON: p["rects"], on: pg)
+            if let first = rects.first {
+                let u = rects.dropFirst().reduce(first) { $0.union($1) }
+                pdfView.go(to: u.insetBy(dx: 0, dy: -120), on: pg)
+                flash(rects, on: pg)
+                found = true
+            }
+        }
         var r: [String: Any] = ["ok": true, "page": n]
         if let found { r["found"] = found }
         return r
@@ -632,16 +642,23 @@ final class ReaderViewController: UIViewController, PDFPageOverlayViewProvider, 
 
     func toolHighlight(_ p: [String: Any]) async throws -> [String: Any] {
         try await waitReady()
-        let (quote, prefix, suffix) = Self.quoteFields(p["quote"])
+        let (quote, prefix, suffix) = Self.quoteFields(p)
         guard let quote, !quote.isEmpty else { throw BridgeFailure(code: "bad_request", message: "quote missing") }
         let hint = (p["page"] as? NSNumber)?.intValue
-        guard case let (n, sel)? = locate(quote: quote, prefix: prefix, suffix: suffix, page: hint) else {
+        var n = hint ?? 0
+        var anchor: QuoteAnchor
+        if case let (fn, sel)? = locate(quote: quote, prefix: prefix, suffix: suffix, page: hint), let pg = page(fn),
+           let a = QuoteAnchor.from(selection: sel, page: pg, pageIndex: fn - 1, source: source.id) {
+            n = fn
+            anchor = a
+            if anchor.quote.count < quote.count / 2 { anchor.quote = quote }
+        } else if let h = hint, page(h) != nil, let rects = p["rects"] as? [[Any]], !rects.isEmpty {
+            // our text search missed it (different text order, private-use glyphs): keep the server's rects
+            let r = rects.map { $0.compactMap { ($0 as? NSNumber)?.doubleValue } }.filter { $0.count == 4 }
+            anchor = QuoteAnchor(source: source.id, page: h, quote: quote, prefix: prefix ?? "", suffix: suffix ?? "", rects: r)
+        } else {
             throw BridgeFailure(code: "not_found", message: "quote not found on the page")
         }
-        guard let pg = page(n), var anchor = QuoteAnchor.from(selection: sel, page: pg, pageIndex: n - 1, source: source.id) else {
-            throw BridgeFailure(code: "not_found", message: "quote not found")
-        }
-        if anchor.quote.count < quote.count / 2 { anchor.quote = quote }
         var comment: String?
         var note: String?
         if let s = p["note"] as? String, !s.isEmpty {
@@ -661,7 +678,7 @@ final class ReaderViewController: UIViewController, PDFPageOverlayViewProvider, 
         var shapes: [Int: [AIMarkAnnotation.Shape]] = [:]
         func lines(_ spec: Any?) -> (Int, [CGRect])? {
             guard let d = spec as? [String: Any] else { return nil }
-            let (q, pre, suf) = Self.quoteFields(d["quote"])
+            let (q, pre, suf) = Self.quoteFields(d)
             guard let q, !q.isEmpty else { return nil }
             let hint = (d["page"] as? NSNumber)?.intValue
             guard case let (n, sel)? = locate(quote: q, prefix: pre, suffix: suf, page: hint), let pg = page(n) else {
@@ -717,10 +734,14 @@ final class ReaderViewController: UIViewController, PDFPageOverlayViewProvider, 
 
     var aiMarkCount: Int { aiMarks.count }
 
-    static func quoteFields(_ q: Any?) -> (String?, String?, String?) {
-        if let s = q as? String { return (s, nil, nil) }
-        guard let d = q as? [String: Any] else { return (nil, nil, nil) }
-        return (d["exact"] as? String ?? d["quote"] as? String, d["prefix"] as? String, d["suffix"] as? String)
+    /// `quote` (a string or `{exact, prefix?, suffix?}`) with `prefix`/`suffix` from the quote object or the
+    /// payload itself (the server sends them next to `quote`).
+    static func quoteFields(_ d: [String: Any]) -> (String?, String?, String?) {
+        let q = d["quote"]
+        let pre = d["prefix"] as? String, suf = d["suffix"] as? String
+        if let s = q as? String { return (s, pre, suf) }
+        guard let o = q as? [String: Any] else { return (nil, pre, suf) }
+        return (o["exact"] as? String ?? o["quote"] as? String, o["prefix"] as? String ?? pre, o["suffix"] as? String ?? suf)
     }
 
     /// Hinted page first, then ±3 pages, then the whole book (0005 search order).

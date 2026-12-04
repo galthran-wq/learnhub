@@ -19,13 +19,14 @@ for test in manifest:
         src = os.path.join(raw, a["exportedFileName"])
         name = a.get("suggestedHumanReadableName") or a["exportedFileName"]
         # Xcode 26 auto-attaches UI snapshots / synthesized events on failures: noise, skip them.
-        if name.startswith(("UI Snapshot", "Synthesized Event")):
+        if name.startswith(("UI Snapshot", "Synthesized Event", "Debug description")):
             continue
         # "01-launch_0_<UUID>.png" -> "01-launch.png" (keep suffix if it would collide)
         stem, ext = os.path.splitext(name)
         short = re.sub(r"_\d+_[0-9A-Fa-f-]{36}$", "", stem) + ext
         name = short if not os.path.exists(os.path.join(out, short)) else name
-        dst = os.path.join(out, name.replace("/", "_"))
+        name = re.sub(r'[/\\"<>:|*?\r\n]', "_", name)   # characters artifact uploads refuse
+        dst = os.path.join(out, name)
         shutil.copy(src, dst)
         print(f"{test.get('testIdentifier')}: {os.path.basename(dst)}")
 PY

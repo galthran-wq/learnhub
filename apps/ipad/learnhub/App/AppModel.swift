@@ -20,6 +20,7 @@ final class AppModel: ObservableObject {
             Keychain.deleteAll()
             AppConfig.wipeLocalData()
         }
+        if UserDefaults.standard.bool(forKey: "resetLayout") { UserDefaults.standard.removeObject(forKey: "layouts") }
         let base = AppConfig.serverURL
         let a = API(base: base, token: Keychain.token(for: base.hostKey), device: AppConfig.deviceName)
         let t = APIOutboxTransport(api: a)

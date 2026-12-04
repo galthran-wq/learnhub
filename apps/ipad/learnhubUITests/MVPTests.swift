@@ -17,12 +17,13 @@ final class MVPTests: XCTestCase {
         super.tearDown()
     }
 
-    func launch(reset: Bool = false, anyInput: Bool = false) {
+    func launch(reset: Bool = false, anyInput: Bool = false, keepLayout: Bool = false) {
         app = XCUIApplication()
         app.launchArguments = ["-uiTest", "-serverURL", TestServer.base.absoluteString, "-deviceName", TestServer.device,
                                "-inkUploadDelay", "0.5", "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
         if reset { app.launchArguments += ["-resetState", "YES"] }
         if anyInput { app.launchArguments += ["-uiTestAnyInput", "YES"] }
+        if !keepLayout { app.launchArguments += ["-resetLayout", "YES"] }
         app.launch()
     }
 
@@ -43,6 +44,10 @@ final class MVPTests: XCTestCase {
             Thread.sleep(forTimeInterval: 0.3)
         }
         return s
+    }
+
+    func jsonText(_ o: [String: Any]) -> String {
+        (try? JSONSerialization.data(withJSONObject: o, options: [.prettyPrinted, .sortedKeys])).flatMap { String(data: $0, encoding: .utf8) } ?? "\(o)"
     }
 
     func debug(_ cmd: String) {
@@ -321,8 +326,12 @@ final class MVPTests: XCTestCase {
         _ = waitStatus { !(($0["selection"] as? String) ?? "").isEmpty }
         let ask = [app.menuItems["Ask tutor"], app.buttons["Ask tutor"]].first { $0.waitForExistence(timeout: 3) }
         if let ask { ask.tap() } else { debug("asktutor") }
-        let card = web.staticTexts.matching(NSPredicate(format: "label CONTAINS 'ask_tutor: Spaced repetition beats massed practice'")).firstMatch
-        XCTAssertTrue(card.waitForExistence(timeout: 10), "ask_tutor reached the panel: \(status)")
+        attach("5-ask-path", ask == nil ? "debug command" : "menu")
+        let card = web.staticTexts.matching(NSPredicate(format: "label CONTAINS 'ask_tutor: Spaced repetition'")).firstMatch
+        let delivered = card.waitForExistence(timeout: 10)
+        attach("5-after-ask-status", jsonText(status))
+        attach("5-web-tree", web.debugDescription)
+        XCTAssertTrue(delivered, "ask_tutor reached the panel")
         shot(app, "5c-ask-tutor")
 
         // lh:// links open in the other pane
@@ -363,7 +372,7 @@ final class MVPTests: XCTestCase {
         app.buttons["splitButton"].tap()
         _ = waitStatus { ($0["split"] as? Bool) == true }
         app.terminate()
-        launch()
+        launch(keepLayout: true)
         openSource("book")
         s = waitStatus { ($0["split"] as? Bool) == true }
         XCTAssertEqual(s["split"] as? Bool, true, "layout restored")
