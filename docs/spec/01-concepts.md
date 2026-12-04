@@ -2,7 +2,7 @@
 
 The building blocks. Every feature is built from these.
 
-Decisions: [0001](../decisions/0001-workspace-is-a-git-repo.md), [0016](../decisions/0016-no-database-files-and-object-store.md), [0017](../decisions/0017-artifacts-are-paged-documents.md)
+Decisions: [0001](../decisions/0001-workspace-is-a-git-repo.md), [0016](../decisions/0016-no-database-files-and-object-store.md), [0017](../decisions/0017-notes-are-block-documents-with-ink.md)
 
 | Block | What it is | Stored as |
 |---|---|---|

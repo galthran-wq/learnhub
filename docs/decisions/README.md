@@ -17,7 +17,7 @@ Each file is one decision: why we made it, what else we considered, and what wou
 | [0006](0006-ink-storage.md) | Ink stored as .pkdrawing + PNG | accepted (amended) |
 | [0007](0007-harness-pydantic-ai.md) | Harness: pydantic-ai copied from distillcourse; pluggable models | accepted |
 | [0008](0008-no-mcp-in-core.md) | No MCP in the core; plain tool list | accepted |
-| [0009](0009-single-vm-gvisor-sandbox.md) | One VM, repos on disk, agent in a gVisor container | accepted (amended by 0016; 0018 proposed) |
+| [0009](0009-single-vm-gvisor-sandbox.md) | One VM, repos on disk, agent in a gVisor container | accepted (amended by 0016, 0018) |
 | [0010](0010-no-approval-git-undo.md) | AI acts without approval; undo = git revert | accepted |
 | [0011](0011-pluggable-teaching-strategies.md) | Teaching strategies are pluggable data | accepted |
 | [0012](0012-no-vector-db.md) | No vector DB; outline + search + read tools | accepted (amended by 0016) |
@@ -25,10 +25,10 @@ Each file is one decision: why we made it, what else we considered, and what wou
 | [0014](0014-ios-builds-in-cloud.md) | iOS builds on cloud CI, distributed via TestFlight | accepted |
 | [0015](0015-licensing-and-borrowing.md) | Licence MIT; borrow ideas, not code | accepted |
 | [0016](0016-no-database-files-and-object-store.md) | No database in v1; threads and page text as files; PDFs in an S3 store (SeaweedFS) | accepted |
-| [0017](0017-artifacts-are-paged-documents.md) | Artifacts are paged documents with flow and canvas pages | accepted |
-| [0018](0018-hosting-on-existing-vps.md) | Host on the existing VPS with Docker Compose, behind its edge proxy | proposed |
-| [0019](0019-single-user-login.md) | Single-user login: password + TOTP, sessions, device tokens | proposed |
-| [0020](0020-server-api-and-sync.md) | Server API and sync: versioned writes, record ops, one WebSocket | proposed |
+| [0017](0017-notes-are-block-documents-with-ink.md) | A note is one block document; ink anywhere, stays put | accepted (rewritten 2026-12-04) |
+| [0018](0018-hosting-on-existing-vps.md) | Host on the existing VPS with Docker Compose and our own Caddy on 443 | accepted |
+| [0019](0019-single-user-login.md) | Single-user login: password + TOTP, sessions, device tokens | accepted |
+| [0020](0020-server-api-and-sync.md) | Server API and sync: versioned writes, record ops, one WebSocket | accepted |
 
 ## Template
 ```markdown

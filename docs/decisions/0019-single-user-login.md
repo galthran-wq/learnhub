@@ -1,5 +1,5 @@
 # 0019: Single-user login: password + TOTP, long-lived sessions, device tokens
-Status: proposed (not yet discussed) · Date: 2026-12-04
+Status: accepted · Date: 2026-12-04
 
 ## Context
 - The server is reachable from the public internet (the user chose a public domain over a private network).

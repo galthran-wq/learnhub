@@ -1,6 +1,6 @@
 # 02: Workspace and file formats
 
-Decisions: [0001](../decisions/0001-workspace-is-a-git-repo.md), [0005](../decisions/0005-quote-anchors.md), [0006](../decisions/0006-ink-storage.md), [0016](../decisions/0016-no-database-files-and-object-store.md), [0017](../decisions/0017-artifacts-are-paged-documents.md)
+Decisions: [0001](../decisions/0001-workspace-is-a-git-repo.md), [0005](../decisions/0005-quote-anchors.md), [0006](../decisions/0006-ink-storage.md), [0016](../decisions/0016-no-database-files-and-object-store.md), [0017](../decisions/0017-notes-are-block-documents-with-ink.md)
 
 ## Layout (one project = one git repo)
 ```
@@ -74,7 +74,7 @@ Decisions: [0001](../decisions/0001-workspace-is-a-git-repo.md), [0005](../decis
 - Removing an annotation deletes its line; git keeps the history.
 
 ## Artifact
-A folder holding an ordered set of pages ([0017](../decisions/0017-artifacts-are-paged-documents.md)).
+A folder holding an ordered set of pages ([0017](../decisions/0017-notes-are-block-documents-with-ink.md)).
 
 `artifact.yaml`:
 ```yaml

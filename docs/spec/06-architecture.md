@@ -19,7 +19,7 @@ PC browser (WEB): the same web UI + a pdf.js reader; ink shown read-only from *.
   ├─ Artifact editor: CodeMirror 6 (markdown) + KaTeX + sanitized SVG (DOMPurify)
   └─ Map: Excalidraw (pending spike S7)
         │ HTTPS + WebSocket (per project: file-changed events, client-tool calls)
-Server (Docker Compose on the existing VPS, behind its edge proxy for TLS: 0018; login: 0019; API and sync: 0020)
+Server (Docker Compose on the existing VPS, its own Caddy on 443 for TLS: 0018; login: 0019; API and sync: 0020)
   FastAPI (Python)
   ├─ Workspace service: git repos on a volume, auto-commit per turn, undo = revert AI commit
   ├─ Ingest: PDF → object store; PyMuPDF page text → sources/<id>/pages/*.txt; TOC
