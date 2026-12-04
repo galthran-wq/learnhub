@@ -69,9 +69,18 @@ function PageViewImpl({ doc, n, top, left, zoom, inkUrl, children, onClick, onMo
       try { await tl.render(); } catch { return; }
       if (cancelled) return;
       tl.textDivs.forEach((d, i) => { (d as HTMLElement).dataset.i = String(i); });
+      // as pdf.js' viewer does: while dragging, a full-size block behind the spans keeps the selection from
+      // jumping to everything between the spans
+      const end = document.createElement("div");
+      end.className = "endOfContent";
+      el.append(end);
       el.dataset.ready = "1";
     })();
-    return () => { cancelled = true; tl?.cancel(); };
+    const down = () => el.classList.add("selecting");
+    const up = () => el.classList.remove("selecting");
+    el.addEventListener("pointerdown", down);
+    document.addEventListener("pointerup", up);
+    return () => { cancelled = true; tl?.cancel(); el.removeEventListener("pointerdown", down); document.removeEventListener("pointerup", up); };
   }, [doc, n, zoom]);
 
   return (

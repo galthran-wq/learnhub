@@ -78,6 +78,31 @@ test("highlight + comment survive a reload; list, bookmark, live updates and ink
   await expect.poll(async () => (await (await a.get(`/api/p/${project}/file/annotations/${source}.jsonl`)).text())).not.toContain("Recursion in one sentence");
 });
 
+test("selection is a soft tint on the text only (no dark highlight over the canvas)", async ({ page }) => {
+  await page.goto(`/p/${project}/read/${source}?page=1`);
+  const pg = page.locator('.page[data-page="1"]');
+  await expect(pg.locator(".textLayer[data-ready='1']")).toBeVisible();
+  // drag across several lines
+  const b = (await pg.boundingBox())!;
+  await page.mouse.move(b.x + 90, b.y + 115);
+  await page.mouse.down();
+  await page.mouse.move(b.x + 300, b.y + 200, { steps: 5 });
+  await page.mouse.move(b.x + 500, b.y + 260, { steps: 5 });
+  await page.mouse.up();
+  await expect(page.locator("#sel-menu")).toBeVisible();
+  const look = await page.evaluate(() => {
+    const span = document.querySelector('.page[data-page="1"] .textLayer span[data-i]')!;
+    const alpha = (c: string) => { const m = /rgba?\(([^)]+)\)/.exec(c); const p = m ? m[1].split(/[ ,/]+/).filter(Boolean) : []; return p.length > 3 ? Number(p[3]) : 1; };
+    const sel = getComputedStyle(span, "::selection").backgroundColor;
+    const canvas = document.querySelector('.page[data-page="1"] canvas')!;
+    return { spanAlpha: alpha(sel), canvasSel: getComputedStyle(canvas).userSelect || (getComputedStyle(canvas) as any).webkitUserSelect, inSel: getSelection()!.containsNode(canvas, true) };
+  });
+  expect(look.spanAlpha).toBeGreaterThan(0);
+  expect(look.spanAlpha).toBeLessThanOrEqual(0.3);
+  expect(look.canvasSel).toBe("none");
+  expect(look.inSel).toBe(false);
+});
+
 test("margin: 'Note here' creates a pinned note shown as a margin card", async ({ page }, info) => {
   await page.goto(`/p/${project}/read/${source}?page=2`);
   const pg = page.locator('.page[data-page="2"]');
