@@ -18,6 +18,7 @@ protocol ReaderHost: AnyObject {
     var inputMode: InputMode { get }
     var canQuoteToNote: Bool { get }
     func readerViewChanged(_ r: ReaderViewController)
+    func readerTouched(_ r: ReaderViewController)
     func readerSelectionChanged(_ r: ReaderViewController, anchor: QuoteAnchor?)
     func reader(_ r: ReaderViewController, perform action: ReaderAction, anchors: [QuoteAnchor])
     func readerOpenNote(_ r: ReaderViewController, path: String)
@@ -372,6 +373,7 @@ final class ReaderViewController: UIViewController, PDFPageOverlayViewProvider, 
         let pp = pdfView.convert(p, to: page)
         switch state {
         case .began:
+            host?.readerTouched(self)
             editMenu.dismissMenu()
             selStart = (page, pp)
             pdfView.currentSelection = wordOnBegin ? page.selectionForWord(at: pp) : nil
@@ -595,6 +597,7 @@ final class ReaderViewController: UIViewController, PDFPageOverlayViewProvider, 
     }
 
     @objc private func tapped(_ g: UITapGestureRecognizer) {
+        host?.readerTouched(self)
         let p = g.location(in: pdfView)
         guard let page = pdfView.page(for: p, nearest: false) else { return }
         let pp = pdfView.convert(p, to: page)

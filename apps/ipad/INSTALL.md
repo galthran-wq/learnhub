@@ -11,7 +11,7 @@ These are Apple's limits, so they apply to every tool.
 - **7-day expiry:** the app stops launching 7 days after signing. Re-install or refresh it; your data is kept if the bundle ID stays the same.
 - **3 sideloaded apps per device at once.** With AltStore, AltStore itself takes one of the three.
 - **10 App IDs per rolling 7 days.** Every *new* bundle ID uses one, so don't change the bundle ID needlessly. Re-installing `dev.learnhub.app` reuses its ID.
-- **Capabilities:** no iCloud, push, App Groups and so on. The spike app doesn't use any.
+- **Capabilities:** no iCloud, push, App Groups and so on. The app doesn't use any.
 - Your Apple ID password goes to Apple through the tool. Consider a secondary Apple ID used only for sideloading.
 
 ## One-time setup on the iPad
@@ -38,7 +38,7 @@ These are Apple's limits, so they apply to every tool.
    5. Leave *Advanced options* at their defaults. Don't change the bundle ID, or each install uses a new App ID.
 4. On the iPad: Settings → General → **VPN & Device Management** → under *Developer App*, tap your Apple ID → **Trust**.
 5. Enable Developer Mode now if you haven't yet (see above). The iPad restarts. Then launch **learnhub**.
-   - You should see the "learnhub test PDF" pages, which you can scroll.
+   - You should see the login screen. What to try next: [MVP-DEVICE-CHECKLIST.md](MVP-DEVICE-CHECKLIST.md).
 
 **Updating to a new CI build:** download the new IPA and repeat step 3. It replaces the app in place.
 

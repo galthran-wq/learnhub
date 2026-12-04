@@ -21,11 +21,13 @@ final class AppModel: ObservableObject {
             AppConfig.wipeLocalData()
         }
         let base = AppConfig.serverURL
-        api = API(base: base, token: Keychain.token(for: base.hostKey), device: AppConfig.deviceName)
+        let a = API(base: base, token: Keychain.token(for: base.hostKey), device: AppConfig.deviceName)
+        let t = APIOutboxTransport(api: a)
+        api = a
+        transport = t
         outbox = Outbox(dir: AppConfig.dataDir.appendingPathComponent("outbox", isDirectory: true))
-        transport = APIOutboxTransport(api: api)
-        outbox.transport = transport
-        if api.token != nil { phase = .projects }
+        outbox.transport = t
+        if a.token != nil { phase = .projects }
         NotificationCenter.default.addObserver(forName: Outbox.changed, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in
                 guard let self, self.outbox.blocked, self.phase != .login else { return }

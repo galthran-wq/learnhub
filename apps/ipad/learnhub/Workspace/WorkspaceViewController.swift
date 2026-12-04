@@ -393,7 +393,7 @@ final class WorkspaceViewController: UIViewController, ReaderHost, UIGestureReco
         }
         let lists = UIDeferredMenuElement { [weak self] done in
             guard let self else { done([]); return }
-            Task {
+            Task { @MainActor in
                 let tree = (try? await self.ctx.api.tree(p)) ?? []
                 func items(_ prefix: String, _ ext: String, _ route: String, _ icon: String) -> [UIMenuElement] {
                     tree.filter { $0.path.hasPrefix(prefix) && $0.path.hasSuffix(ext) }.prefix(60).map { e -> UIMenuElement in
@@ -703,6 +703,13 @@ final class WorkspaceViewController: UIViewController, ReaderHost, UIGestureReco
         emitToPanels("view_changed", vs)
         if ctx.live.connected { ctx.live.emit("view_state", vs) }
         saveLayoutSoon()
+    }
+
+    func readerTouched(_ r: ReaderViewController) {
+        guard activeReader !== r else { return }
+        activeReader = r
+        updateBar()
+        view.setNeedsLayout()
     }
 
     func readerSelectionChanged(_ r: ReaderViewController, anchor: QuoteAnchor?) {
