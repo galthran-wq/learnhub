@@ -67,7 +67,7 @@ final class InkTests: InkTestCase {
     /// the screenshot after each case shows the committed stroke. Expected positions go to the measurements.
     func test0_WriteWhileZoomedVideo() throws {
         launch(reset: true)
-        cmd("refresh drawing")
+        cmd("refresh none")
         let cases: [(String, Int, String)] = [("off", 1, "#FF8000"), ("off", 4, "#00B000"), ("on", 1, "#0050FF"), ("on", 4, "#FF0000")]
         var res: [String: Any] = [:]
         for (i, c) in cases.enumerated() {

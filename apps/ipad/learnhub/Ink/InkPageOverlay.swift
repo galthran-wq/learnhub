@@ -93,7 +93,12 @@ final class InkPageOverlay: UIView {
 
     /// k = on-screen points per page point (1 disables the sharpness fix).
     func setRenderMagnification(_ k: CGFloat) {
-        let k = min(max(k, 1), 12)
+        // PencilKit's live-stroke layer spans the whole canvas: above the 8192 px Metal texture limit it gets
+        // clamped, and the in-progress stroke is drawn scaled/displaced (S1: 1.29x at 4x zoom, = 10546/8192 px).
+        // Cap the canvas at ~8000 px on its long side; beyond that, ink is mildly upscaled instead.
+        let screen = window?.screen.scale ?? traitCollection.displayScale
+        let maxK = 8000 / (max(screen, 1) * max(pageSize.width, pageSize.height, 1))
+        let k = min(max(k, 1), max(1, maxK))
         guard abs(k - renderMag) > 0.01 else { return }
         renderMag = k
         layoutCanvas()

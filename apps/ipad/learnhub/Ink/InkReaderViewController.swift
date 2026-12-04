@@ -31,7 +31,7 @@ final class InkReaderViewController: UIViewController, PDFPageOverlayViewProvide
     var anyInput = LaunchFlags.anyInput
     var scaleFix = LaunchFlags.scaleFix
     /// How to make PencilKit show strokes committed while zoomed: "drawing" | "zoom" | "none".
-    var refreshMode = UserDefaults.standard.string(forKey: "inkRefresh") ?? "drawing"
+    var refreshMode = UserDefaults.standard.string(forKey: "inkRefresh") ?? "none"
     private var pngWork: [Int: DispatchWorkItem] = [:]
     private var pool: [InkPageOverlay] = []
     var overlaysReused = 0
