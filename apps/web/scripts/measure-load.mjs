@@ -3,6 +3,7 @@
 // Serves dist/ with `vite preview` (workspace middleware included). Bytes are decoded sizes per resource type.
 import { spawn } from "node:child_process";
 import fs from "node:fs";
+import zlib from "node:zlib";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium, webkit, devices } from "@playwright/test";
@@ -42,8 +43,12 @@ for (const [name, type] of [["chromium", chromium], ["webkit", webkit]].filter((
           const k = /\.woff2/.test(e.name) ? "fonts" : /\.pdf/.test(e.name) ? "pdf" : /\.m?js/.test(e.name) ? "js" : /\.css/.test(e.name) ? "css" : "other";
           acc[k] = (acc[k] ?? 0) + (e.decodedBodySize || 0);
         }
+        acc.assets = performance.getEntriesByType("resource").map((e) => new URL(e.name).pathname).filter((p) => p.startsWith("/assets/"));
         return acc;
       });
+      // gzip size of the JS/CSS actually loaded (what a server with compression would send)
+      bytes.jsCssGzip = bytes.assets.reduce((s, p) => s + zlib.gzipSync(fs.readFileSync(path.join(app, "dist", p))).length, 0);
+      delete bytes.assets;
       runs.push({ ms, bytes });
       await ctx.close();
     }

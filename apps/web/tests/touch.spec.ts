@@ -15,14 +15,16 @@ async function open(page: Page, map: string, view = "split") {
 }
 const appState = (page: Page) => page.evaluate(() => { const s = (window as any).lh.map.api().getAppState(); return { zoom: s.zoom.value, scrollX: s.scrollX, scrollY: s.scrollY, penMode: s.penMode }; });
 const center = (page: Page, id: string) => page.evaluate((id) => { const m = (window as any).lh.map; const [a, b, c, d] = m.bounds(id); return m.toClient((a + c) / 2, (b + d) / 2); }, id);
+const nextFrames = (page: Page, n: number) => page.evaluate(async (n) => { for (let i = 0; i < n; i++) await new Promise((r) => requestAnimationFrame(() => r(null))); }, n);
 const canvasBox = async (page: Page) => (await page.locator(".excalidraw canvas.interactive").boundingBox())!;
 
 async function drag(page: Page, from: { x: number; y: number }, dx: number, dy: number, kind: "touch" | "pen", steps = 10, id = 1) {
   await pointers(page, "pointerdown", [{ id, ...from }], kind);
   for (let i = 1; i <= steps; i++) {
     await pointers(page, "pointermove", [{ id, x: from.x + (dx * i) / steps, y: from.y + (dy * i) / steps }], kind);
-    await page.waitForTimeout(16);
+    await nextFrames(page, 2);
   }
+  await nextFrames(page, 4); // Excalidraw batches pointermove per animation frame: let the last move land before lifting
   await pointers(page, "pointerup", [{ id, x: from.x + dx, y: from.y + dy }], kind);
   await page.waitForTimeout(100);
 }
@@ -53,14 +55,18 @@ test("touch: one-finger node drag, pinch zoom, two-finger pan", async ({ page },
   res.drag = { dx: (after[0] - before[0]) * s0.zoom, dy: (after[1] - before[1]) * s0.zoom };
   // pinch: two fingers apart from 80 px to 240 px
   const box = await canvasBox(page);
-  const cx = box.x + box.width / 2, cy = box.y + box.height / 2;
+  // put the content top-left at zoom 1 so the gestures start on empty canvas
+  await page.evaluate(() => (window as any).lh.map.api().updateScene({ appState: { zoom: { value: 1 }, scrollX: 40, scrollY: 40, selectedElementIds: {} } }));
+  await nextFrames(page, 3);
+  const cx = box.x + box.width * 0.75, cy = box.y + box.height * 0.75;
   const z0 = (await appState(page)).zoom;
   await pointers(page, "pointerdown", [{ id: 11, x: cx - 40, y: cy }], "touch");
   await pointers(page, "pointerdown", [{ id: 12, x: cx + 40, y: cy }], "touch");
   for (let i = 1; i <= 10; i++) {
     await pointers(page, "pointermove", [{ id: 11, x: cx - 40 - 8 * i, y: cy }, { id: 12, x: cx + 40 + 8 * i, y: cy }], "touch");
-    await page.waitForTimeout(16);
+    await nextFrames(page, 2);
   }
+  await nextFrames(page, 4);
   await pointers(page, "pointerup", [{ id: 11, x: cx - 120, y: cy }, { id: 12, x: cx + 120, y: cy }], "touch");
   const z1 = (await appState(page)).zoom;
   res.pinch = { z0, z1, ratio: z1 / z0 };
@@ -70,8 +76,9 @@ test("touch: one-finger node drag, pinch zoom, two-finger pan", async ({ page },
   await pointers(page, "pointerdown", [{ id: 22, x: cx + 40, y: cy }], "touch");
   for (let i = 1; i <= 10; i++) {
     await pointers(page, "pointermove", [{ id: 21, x: cx - 40 + 10 * i, y: cy + 6 * i }, { id: 22, x: cx + 40 + 10 * i, y: cy + 6 * i }], "touch");
-    await page.waitForTimeout(16);
+    await nextFrames(page, 2);
   }
+  await nextFrames(page, 4);
   await pointers(page, "pointerup", [{ id: 21, x: cx + 60, y: cy + 60 }, { id: 22, x: cx + 140, y: cy + 60 }], "touch");
   const p1 = await appState(page);
   res.pan = { dxPx: (p1.scrollX - p0.scrollX) * p1.zoom, dyPx: (p1.scrollY - p0.scrollY) * p1.zoom };

@@ -48,15 +48,25 @@ export function Reader({ initialSource }: { initialSource?: string }) {
     })();
   }, [initialSource]);
 
-  const openSource = useCallback(async (id: string): Promise<SourceDoc> => {
-    if (docRef.current?.id === id) return docRef.current;
-    const info = sources.find((s) => s.id === id) ?? { id, blob: (await readJSON<SourceInfo>(`sources/${id}/source.json`))?.blob };
-    if (!info?.blob) throw Object.assign(new Error(`unknown source ${id}`), { code: "unknown_source" });
-    const d = await SourceDoc.open(id, fileURL(info.blob));
-    docRef.current = d;
-    setDoc(d);
-    setSourceId(id);
-    return d;
+  // one load per source id at a time (effects and bridge messages may ask for the same source concurrently)
+  const opening = useRef<{ id: string; p: Promise<SourceDoc> } | null>(null);
+  const openSource = useCallback((id: string): Promise<SourceDoc> => {
+    if (docRef.current?.id === id) return Promise.resolve(docRef.current);
+    if (opening.current?.id === id) return opening.current.p;
+    let p!: Promise<SourceDoc>;
+    p = (async () => {
+      const info = sources.find((s) => s.id === id) ?? { id, blob: (await readJSON<SourceInfo>(`sources/${id}/source.json`))?.blob };
+      if (!info?.blob) throw Object.assign(new Error(`unknown source ${id}`), { code: "unknown_source" });
+      const d = await SourceDoc.open(id, fileURL(info.blob));
+      if (opening.current?.p === p) opening.current = null;
+      docRef.current = d;
+      setDoc(d);
+      setSourceId(id);
+      return d;
+    })();
+    opening.current = { id, p };
+    p.catch(() => { if (opening.current?.p === p) opening.current = null; });
+    return p;
   }, [sources]);
 
   useEffect(() => {
