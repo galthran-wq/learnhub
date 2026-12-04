@@ -1,0 +1,13 @@
+{
+  "name": "s6-canvas-pc",
+  "private": true,
+  "type": "module",
+  "description": "S6: headless PC render of a canvas page (pdf.js for snippets, Playwright/Chromium for the screenshot)",
+  "scripts": {
+    "render": "node render.mjs"
+  },
+  "dependencies": {
+    "pdfjs-dist": "6.5.438",
+    "playwright": "1.65.2"
+  }
+}

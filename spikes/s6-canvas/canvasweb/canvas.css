@@ -1,0 +1,40 @@
+/* learnhub canvas page (spike S6). Shared by the iPad web layer and the PC viewer. */
+
+/* Text font is bundled with the renderer (KaTeX's own Latin text face, SIL OFL) so iPad and PC wrap
+   lines identically. The product would ship a fuller open font (e.g. Noto Serif/Sans) the same way. */
+@font-face { font-family: LHText; font-weight: 400; font-style: normal; src: url(vendor/katex/fonts/KaTeX_Main-Regular.woff2) format("woff2"); font-display: block; }
+@font-face { font-family: LHText; font-weight: 700; font-style: normal; src: url(vendor/katex/fonts/KaTeX_Main-Bold.woff2) format("woff2"); font-display: block; }
+@font-face { font-family: LHText; font-weight: 400; font-style: italic; src: url(vendor/katex/fonts/KaTeX_Main-Italic.woff2) format("woff2"); font-display: block; }
+@font-face { font-family: LHText; font-weight: 700; font-style: italic; src: url(vendor/katex/fonts/KaTeX_Main-BoldItalic.woff2) format("woff2"); font-display: block; }
+@font-face { font-family: LHMono; src: url(vendor/katex/fonts/KaTeX_Typewriter-Regular.woff2) format("woff2"); font-display: block; }
+
+#lh-page {
+  position: relative;
+  background: #fff;
+  overflow: hidden;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+.lh-el { position: absolute; box-sizing: border-box; overflow: hidden; }
+
+.lh-text-inner {
+  box-sizing: border-box;
+  padding: 6px 8px;
+  /* Integer line height: WebKit rounds fractional line-heights (21.6 px -> 21), Blink does not (S6). */
+  font: 16px/22px LHText, serif;
+  color: #111;
+  -webkit-font-smoothing: antialiased;
+}
+.lh-text-inner.lh-font-system { font-family: -apple-system, system-ui, "Helvetica Neue", Arial, sans-serif; }
+.lh-text-inner p, .lh-text-inner ul { margin: 0 0 0.5em 0; }
+.lh-text-inner ul { padding-left: 1.2em; }
+.lh-text-inner code { font-family: LHMono, monospace; font-size: 0.92em; background: #f1f1f4; padding: 0 2px; }
+.lh-text-inner .katex { font-size: 1.05em; }
+.lh-overflow { box-shadow: inset 0 -2px 0 #e0443e; }
+
+.lh-el img { display: block; width: 100%; height: 100%; object-fit: contain; object-position: center; user-select: none; -webkit-user-select: none; }
+.lh-snippet { outline: 1px solid #9aa5b1; outline-offset: -1px; background: #fff; }
+.lh-unknown { border: 1px dashed #999; font: 12px sans-serif; color: #666; padding: 4px; }
+
+#lh-ink { position: absolute; left: 0; top: 0; width: 100%; height: 100%; z-index: 100000; pointer-events: none; }

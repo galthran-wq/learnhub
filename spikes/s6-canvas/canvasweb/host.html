@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<!-- iPad web layer: sits under the PencilKit ink layer; native drives it (no user interaction). -->
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<link rel="stylesheet" href="vendor/katex/katex.min.css">
+<link rel="stylesheet" href="canvas.css">
+<style>html, body { margin: 0; padding: 0; background: transparent; overflow: hidden; }</style>
+<script src="vendor/katex/katex.min.js"></script>
+<script src="md.js"></script>
+<script src="canvas.js"></script>
+</head>
+<body>
+<div id="root"></div>
+<script>
+"use strict";
+// Served by the app's lh:// scheme handler: lh://app/ = this folder, lh://artifact/ = the artifact
+// folder in Documents, lh://snippet/<source>/<page>?rect=x1,y1,x2,y2&scale=3 = a PDFKit render.
+window.lhHostRender = (doc) => LHCanvas.render(document.getElementById("root"), doc, {
+  assetBase: "lh://artifact/",
+  snippetURL: (a) => `lh://snippet/${encodeURIComponent(a.source)}/${a.page}?rect=${a.rect.join(",")}&scale=3`,
+});
+</script>
+</body>
+</html>

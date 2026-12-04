@@ -1,0 +1,5 @@
+title: S6 canvas spike
+pages: [02.canvas.json]
+anchors:
+  - {source: book, page: 3, quote: {exact: "Page 3 of 12"}}
+tags: [spike]
