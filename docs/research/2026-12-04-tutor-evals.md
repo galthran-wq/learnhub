@@ -159,6 +159,12 @@ Rounds in between:
   - the walkthrough pill can cover a highlight at the bottom of the viewport.
 - **Cost of failed turns** isn't recorded. The harness writes the ledger only when a run returns, so a timed-out or errored turn costs money without a ledger line.
 
+### Fixed since
+- History: earlier turns' tool calls are replayed compactly (calls with clipped arguments, one-line results with the id or path they made). "undo that" and follow-ups ran without errors on both models (`followups` run).
+- On-screen grounding: the prompt says that with no selection and no active highlight, "this part" is the top lines of the view (and that merely visible highlights aren't the active one); the context labels the lines "from the top of the screen down". In on-screen-part, both models now explain only the top paragraph (load generation), with no question (`followups-2`: Kimi low, DeepSeek; $0.11 for both runs).
+- Web: annotation labels are measured and placed where they fit (wrapped, or on the other side with their brace); Mermaid labels are measured after the map fonts load (with no map open they were measured in a fallback font, too narrow, so the canvas cropped them), and too-narrow labels are re-measured when a map opens; the step pill keeps clear of the step's passage (scroll margin, or it moves to the top).
+- Costs: every response is recorded, also for errored, timed-out and stopped turns (`partial: true`); a reported 0 with tokens is priced from the catalog.
+
 ## Recommendation
 - **Default: Kimi K3.1 Pro with `LEARNHUB_TUTOR_REASONING=moonshotai/kimi-k3.1-pro=low`** (the new code default).
   - Kimi had the best judged quality in every round, with the most precise, shortest answers.

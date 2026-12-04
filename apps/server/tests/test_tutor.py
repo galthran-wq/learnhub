@@ -628,6 +628,12 @@ def test_view_context_on_screen_lines_and_highlights(client, project):
     # 12 pt text, 14 pt leading from y=720: line k sits about 72 + 14k pt from the top; 396..594 pt = lines 23..37
     assert "Line 24 of the long page." in screen and "Line 36 of the long page." in screen
     assert "Line 10 of" not in screen and "Line 44 of" not in screen and "Line 02 of" not in screen
+    # top of the screen first, and said so: with nothing selected, "this part" is the top lines (the system prompt)
+    assert rest.startswith(" (the part of that page in view, from the top of the screen down)")
+    assert screen.index("Line 24 of") < screen.index("Line 36 of")
+    from learnhub.tutor.prompts import SYSTEM
+
+    assert '"this part" / "I don\'t get this" means the top of the lines on screen' in SYSTEM
     # the full page text is still there
     assert "Line 02 of the long page." in prompt and "Line 44 of the long page." in prompt
     # the active highlight, fenced

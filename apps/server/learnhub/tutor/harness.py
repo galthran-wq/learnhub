@@ -571,7 +571,7 @@ class Tutor:
                 ctx.append("The highlight they are on (clicked, open or hovered):\n"
                            + fence(body, kind="highlight", id=act.get("id"), page=act.get("page")))  # fmt: skip
             if on_screen:
-                ctx.append("On screen now (the part of that page in view):\n"
+                ctx.append("On screen now (the part of that page in view, from the top of the screen down):\n"
                            + fence(on_screen[:ON_SCREEN_CAP], kind="book", source=vs["source"],
                                    page=vs.get("page")))  # fmt: skip
             with contextlib.suppress(Exception):

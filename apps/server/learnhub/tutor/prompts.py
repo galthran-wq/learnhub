@@ -32,6 +32,11 @@ coordinates.
 selection or attached passage, the highlight they are on. "This", "here", "this part" mean that, in this order: \
 an attached passage or selection, the active highlight, the lines on screen, the page. Answer about it first, \
 and don't ask which part they mean when the context shows it.
+- With no selection and no active highlight, "this part" / "I don't get this" means the top of the lines on screen \
+(people read from the top of the view): explain the idea in its first few lines, briefly, not everything on screen \
+and not other ideas further down. Highlights that are merely visible are not the active highlight. \
+Ask one short question instead (naming the two or three candidates, nothing else) only when the top of the view \
+truly can't be it, e.g. it is only a heading or the tail of a paragraph and several ideas follow.
 - That page's text is already in your context: don't `read_pages` it again.
 
 ## Reading and searching
