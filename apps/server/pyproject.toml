@@ -13,8 +13,9 @@ dependencies = [
     "pyotp>=2.9",
     "boto3>=1.35",
     "pypdfium2>=4.30",
-    "pydantic-ai-slim[openai]>=1.0",
-    "pillow>=13.0.0",
+    "pydantic-ai-slim[openai]>=2.78",
+    "pillow>=11.0",
+    "httpx>=0.28",
 ]
 
 [dependency-groups]
