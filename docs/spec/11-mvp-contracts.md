@@ -43,7 +43,12 @@ Message shapes (added 2026-12-04 by the server build; everything beyond the orig
 
 ## Client tools (server → the device that sent the chat message)
 Sent as server→client WebSocket requests (`hub.request`). The web app answers them on PC; on iPad the web panel forwards them over the bridge to the native reader and returns the result.
-- `get_view_state {}` → `{source, page, visible_pages, selection?}`
+- `get_view_state {}` → `{source, page, visible_pages, visible?, selection?, active_annotation?}`
+  - `selection`: `{page, quote, prefix?, suffix?}`.
+  - `visible` (optional, added 2026-12-04): `[{page, top, bottom}]`, one entry per page on screen. `top` and `bottom` are the on-screen part of the page, **page-normalized 0..1** from the top edge of the displayed page (display orientation, `/Rotate` applied; 0 = top, 1 = bottom), rounded to 3 decimals. A fully visible page is `{top: 0, bottom: 1}`. The server multiplies by the page's display height (`sizes` in `source.json`) to find the lines in view.
+  - `active_annotation` (optional, added 2026-12-04): `{id, quote, comment?, page}`, the highlight (annotation record, §Annotations) the user is on: the one hovered with its comment shown, else the one whose box is open, else the one last clicked or opened. Omitted after a click anywhere else in the reader, or when the highlight is deleted.
+  - The same reader fields (`source, page, visible_pages, visible?, active_annotation?`) are what a client sends as `view_state` (client → server request, `{…} → {}`), kept current while reading (web: every few seconds). The tutor uses the reply of `get_view_state`, else the last `view_state`.
+  - In the tutor's prompt: the lines of the current page inside its `visible` range ("On screen now"), the active highlight, and up to 12 of the user's annotations on `visible_pages` (quotes cut to 120 chars), all fenced as untrusted, next to the page text.
 - `navigate {source, page, quote?}` → `{ok}`
 - `highlight {source, quote, page?, color?, note?}` → `{ok, annotation_id}` (creates an annotation record, kind `ai`)
 - `annotate {source, items: [...]}` → `{ok}`, transient page annotations, items:
@@ -84,7 +89,7 @@ Envelope as on the WebSocket: `{id, type, payload}` → `{id, ok: true, result}`
   - `insert_quote {source, page, quote, prefix?, suffix?}` (note panel): insert a quote block with an `lh://source` citation at the cursor.
   - `walkthrough_step {action: "next" | "prev" | "exit"}` (chat panel).
   - `focus_input {}` / `blur_input {}` (⌘L toggles between the chat input and the reader).
-  - Events: `view_changed {source, page, visible_pages}`, `selection_changed {source, page, quote, prefix, suffix}` or `null`.
+  - Events: `view_changed {source, page, visible_pages, visible?, active_annotation?}` (fields as in `get_view_state`), `selection_changed {source, page, quote, prefix, suffix}` or `null`.
 - "New note" from a selection is created by the shell (a note file per §Notes with `anchor`, body = a quote block) and opened in the second pane at `/p/:project/notes/<path>?host=ipad`.
 
 ## Bookmarks

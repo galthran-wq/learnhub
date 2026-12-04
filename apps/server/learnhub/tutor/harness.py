@@ -38,6 +38,7 @@ from . import chats as chatmod
 from .ledger import CostCapReached, Ledger, run_cost
 from .pdf import Pdfs
 from .prompts import CONSOLIDATE, SYSTEM
+from .quotes import display_text
 from .sandbox import Sandbox
 from .skills import load_skills, slash_command
 from .tools import TOOLS, Deps, fence
@@ -45,6 +46,10 @@ from .tools import TOOLS, Deps, fence
 log = logging.getLogger("learnhub.tutor")
 NOT_CONFIGURED = "Tutor not configured: add OPENROUTER_API_KEY"
 PAGE_TEXT_CAP = 6000
+ON_SCREEN_CAP = 3000
+ANN_LIST_MAX = 12
+ANN_QUOTE_CHARS = 120
+ANN_COMMENT_CHARS = 300
 
 
 class NotConfigured(Exception):
@@ -244,7 +249,8 @@ class Tutor:
                     deps.view_state = await self._view_state(project, device)
                     if deps.view_state:
                         user["view_state"] = deps.view_state
-                    prompt = self._user_prompt(ws, user, deps)
+                    on_screen = await self._on_screen(ws, deps.view_state)
+                    prompt = self._user_prompt(ws, user, deps, on_screen)
                     history = self._history(chat, exclude=user["id"])
                     instructions = self._instructions(ws, deps, skills)
                     model = self.model()
@@ -363,7 +369,31 @@ class Tutor:
                 parts.append(f"## {name}\n{t}")
         return parts
 
-    def _user_prompt(self, ws, user: dict, deps: Deps) -> str:
+    async def _on_screen(self, ws, vs: dict | None) -> str | None:
+        """The lines of the current page inside its `visible` y-range (contract 11, get_view_state), or None."""
+        if not vs or not vs.get("source") or not vs.get("page"):
+            return None
+        try:
+            page = int(vs["page"])
+            region = next((r for r in vs.get("visible") or []
+                           if isinstance(r, dict) and int(r.get("page") or 0) == page), None)  # fmt: skip
+            if region is None:
+                return None
+            top, bottom = float(region.get("top", 0)), float(region.get("bottom", 1))
+            dt, meta = await self.pdfs.doc_text(ws, str(vs["source"]))
+            sizes = meta.get("sizes") or []
+            if not 1 <= page <= min(len(dt.pages), len(sizes)):
+                return None
+            h = float(sizes[page - 1][1])
+            pt = await asyncio.to_thread(dt.page, page - 1)
+        except (LookupError, ValueError, TypeError, IndexError, OSError):
+            return None
+        if not pt.has_geom or not any(pt.boxes):
+            return None
+        lines = visible_lines(pt.raw, pt.boxes, top * h, bottom * h)
+        return display_text("\n".join(lines)) if lines else None
+
+    def _user_prompt(self, ws, user: dict, deps: Deps, on_screen: str | None = None) -> str:
         ctx = []
         vs = deps.view_state
         if vs and vs.get("source"):
@@ -372,9 +402,26 @@ class Tutor:
                 desc += f" (visible pages: {vs['visible_pages']})"
             ctx.append(desc + ".")
             sel = vs.get("selection")
-            if isinstance(sel, dict) and sel.get("text"):
-                ctx.append("Their selection:\n" + fence(str(sel["text"])[:2000], kind="selection",
+            sel_text = (sel.get("text") or sel.get("quote")) if isinstance(sel, dict) else None
+            if sel_text:
+                ctx.append("Their selection:\n" + fence(str(sel_text)[:2000], kind="selection",
                                                          page=sel.get("page")))  # fmt: skip
+            act = vs.get("active_annotation")
+            if isinstance(act, dict) and act.get("quote"):
+                body = "Quote: " + " ".join(str(act["quote"]).split())[:1000]
+                if act.get("comment"):
+                    body += "\nTheir comment: " + str(act["comment"])[:1000]
+                ctx.append("The highlight they are on (clicked, open or hovered):\n"
+                           + fence(body, kind="highlight", id=act.get("id"), page=act.get("page")))  # fmt: skip
+            if on_screen:
+                ctx.append("On screen now (the part of that page in view):\n"
+                           + fence(on_screen[:ON_SCREEN_CAP], kind="book", source=vs["source"],
+                                   page=vs.get("page")))  # fmt: skip
+            with contextlib.suppress(Exception):
+                anns = self._visible_annotations(ws, vs)
+                if anns:
+                    ctx.append("Their highlights on the visible pages:\n"
+                               + fence(anns, kind="annotations", source=vs["source"]))  # fmt: skip
             with contextlib.suppress(Exception):
                 from .tools import _page_text, _source_meta
 
@@ -396,6 +443,37 @@ class Tutor:
         if ctx:
             return "<context>\n" + "\n\n".join(ctx) + "\n</context>\n\n" + text
         return text
+
+    def _visible_annotations(self, ws, vs: dict) -> str:
+        """A compact list of the user's annotations on the visible pages, from annotations/<source>.jsonl."""
+        from .tools import _source_meta
+
+        _source_meta(ws, vs["source"])  # validates the id
+        pages = {int(p) for p in vs.get("visible_pages") or []} or ({int(vs["page"])} if vs.get("page") else set())
+        got = ws.read(f"annotations/{vs['source']}.jsonl")
+        if not got or not pages:
+            return ""
+        out: list[str] = []
+        more = 0
+        for ln in got[0].decode("utf-8", "replace").splitlines():
+            try:
+                r = json.loads(ln)
+                pg = int(r["anchor"]["page"])
+                quote = " ".join(str(r["anchor"]["quote"]).split())
+            except (ValueError, KeyError, TypeError, AttributeError):
+                continue
+            if pg not in pages:
+                continue
+            if len(out) >= ANN_LIST_MAX:
+                more += 1
+                continue
+            item = f'- [{r.get("id")}] p. {pg}, {r.get("kind") or "highlight"}: "{_clip(quote, ANN_QUOTE_CHARS)}"'
+            if r.get("comment"):
+                item += " | comment: " + _clip(" ".join(str(r["comment"]).split()), ANN_COMMENT_CHARS)
+            out.append(item)
+        if more:
+            out.append(f"- … {more} more")
+        return "\n".join(out)
 
     def _history(self, chat: chatmod.Chat, exclude: str | None = None) -> list[ModelMessage]:
         msgs = [m for m in chat.messages if m.get("id") != exclude and m.get("text")]
@@ -488,6 +566,48 @@ class Tutor:
 
 
 # ---------------------------------------------------------------------------------------------------------- helpers
+def _clip(s: str, n: int) -> str:
+    return s if len(s) <= n else s[: n - 1] + "…"
+
+
+def visible_lines(raw: str, boxes: list, y0: float, y1: float) -> list[str]:
+    """The visual lines of a page's text whose vertical middle is within [y0, y1] (display pt, top-left origin).
+
+    A line ends at a newline or where a char doesn't overlap the previous one vertically (the canonical text can
+    join two visual lines). A line without boxes takes the position of the line before it."""
+    lines: list[tuple[str, float | None]] = []
+    cur: list[str] = []
+    ys: list[float] = []
+    last = None
+
+    def flush():
+        t = " ".join("".join(cur).split())
+        if t:
+            lines.append((t, sorted(ys)[len(ys) // 2] if ys else None))
+        cur.clear()
+        ys.clear()
+
+    for c, b in zip(raw, boxes, strict=False):
+        if c == "\n":
+            flush()
+            last = None
+            continue
+        if b is not None:
+            if last is not None and (b[1] >= last[3] or b[3] <= last[1]):
+                flush()
+            ys.append((b[1] + b[3]) / 2)
+            last = b
+        cur.append(c)
+    flush()
+    out, prev = [], None
+    for t, y in lines:
+        y = y if y is not None else prev
+        prev = y
+        if y is not None and y0 <= y <= y1:
+            out.append(t)
+    return out
+
+
 def _valid_chat_id(s: str) -> bool:
     import re
 

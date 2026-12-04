@@ -1,7 +1,7 @@
 // The chat contract (11 §Chat, §Client tools) against a tiny fake responder: the page's WebSocket is routed
 // through Playwright; chat_send is answered here, everything else goes to the real server.
 import { expect, test, type WebSocketRoute } from "@playwright/test";
-import { getFile, newProject, SCREENS, selectText, uploadBook } from "./env";
+import { api, getFile, newProject, SCREENS, selectText, uploadBook } from "./env";
 
 let project = "";
 let source = "";
@@ -148,6 +148,41 @@ test("chat: send with quotes, streamed reply with page chips, walkthrough pill, 
   await page.click('[data-say="Quiz me"]');
   await expect.poll(() => t.sent.length).toBe(5);
   expect(t.sent[4].payload.text).toBe("Quiz me");
+});
+
+test("get_view_state: visible regions and the clicked highlight (active_annotation)", async ({ page }) => {
+  const quote = "it is also legal for a function to call itself";
+  const a = await api();
+  await a.post(`/api/p/${project}/records/annotations/${source}.jsonl`, { data: { op: "add", id: "ann_view1", record: { kind: "highlight", color: "green", anchor: { page: 1, quote }, comment: "the key idea", created: new Date().toISOString(), author: "you" } } });
+  const t = await fakeTutor(page);
+  await page.goto(`/p/${project}/read/${source}?page=1`);
+  await expect(page.locator(".textLayer[data-page='1'][data-ready='1']")).toBeVisible();
+  await page.locator("[data-page-input]").fill("1");
+  await page.keyboard.press("Enter");
+  const hl = page.locator('[data-hl="ann_view1"]').first();
+  await expect(hl).toBeVisible();
+
+  let vs = (await t.call("get_view_state", {})).result;
+  expect(vs.active_annotation).toBeUndefined();
+  const first = vs.visible.find((v: any) => v.page === vs.page);
+  expect(first.top).toBeGreaterThanOrEqual(0);
+  expect(first.bottom).toBeGreaterThan(first.top);
+  expect(first.bottom).toBeLessThanOrEqual(1);
+
+  // click the highlight: it becomes the active one (also after its box closes)
+  const box = (await hl.boundingBox())!;
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+  await expect(page.locator("#note-box")).toBeVisible();
+  vs = (await t.call("get_view_state", {})).result;
+  expect(vs.active_annotation).toEqual({ id: "ann_view1", quote, comment: "the key idea", page: 1 });
+  await page.keyboard.press("Escape");
+  await expect(page.locator("#note-box")).toHaveCount(0);
+  expect((await t.call("get_view_state", {})).result.active_annotation?.id).toBe("ann_view1");
+
+  // a click elsewhere clears it
+  await page.locator("[data-viewer]").click({ position: { x: 5, y: 5 } });
+  await page.mouse.move(0, 0);
+  expect((await t.call("get_view_state", {})).result.active_annotation).toBeUndefined();
 });
 
 test("chat against the real server without an API key: not configured", async ({ page }) => {

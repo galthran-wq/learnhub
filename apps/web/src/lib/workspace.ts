@@ -136,6 +136,10 @@ export interface ReaderHandle {
   source: string;
   currentPage(): number;
   visiblePages(): number[];
+  /** The on-screen part of each visible page, page-normalized 0..1 from the page's top (contract 11, `visible`). */
+  visibleRegions(): { page: number; top: number; bottom: number }[];
+  /** The highlight the user is on: hovered with its comment shown, open, or last clicked (contract 11). */
+  activeAnnotation(): { id: string; quote: string; comment?: string; page: number } | null;
   selection(): { page: number; quote: string; prefix?: string; suffix?: string } | null;
   /** Scroll to a page/quote; resolves the quote (rects or null if not found). */
   navigate(page: number, quote?: string, opts?: { spot?: boolean } & QuoteHints): Promise<{ page: number; rects: Rect[] | null; status: string }>;

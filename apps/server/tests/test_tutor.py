@@ -493,3 +493,49 @@ def test_memory_update_and_consolidation(client, project):
     assert json.loads(raw[-1])["type"] == "memory"
     # nothing new since: no second consolidation
     assert client.portal.call(st.tutor.consolidate, ws, chat_id) is None
+
+
+def test_view_context_on_screen_lines_and_highlights(client, project):
+    """`visible` picks the on-screen lines of the current page; the active highlight and the page's highlights go in."""
+    lines = [f"Line {k:02d} of the long page." for k in range(45)]
+    upload_book(client, project, pages=[lines, ["Second page."], ["3"], ["4"], ["5"]], source_id="long")
+    hl = {"kind": "highlight", "color": "yellow", "created": "2026-12-04T00:00:00Z", "author": "you"}
+    r = client.post(f"/api/p/{project}/records/annotations/long.jsonl", json={"ops": [
+        {"op": "add", "id": "ann_one", "record": {**hl, "anchor": {"page": 1, "quote": "Line 30 of the long page."},
+                                                  "comment": "why thirty?"}},
+        {"op": "add", "id": "ann_two", "record": {**hl, "anchor": {"page": 2, "quote": "Second page."}}},
+    ]})  # fmt: skip
+    assert r.status_code == 200, r.text
+    view = {
+        "source": "long", "page": 1, "visible_pages": [1],
+        "visible": [{"page": 1, "top": 0.5, "bottom": 0.75}],
+        "active_annotation": {"id": "ann_one", "quote": "Line 30 of the long page.", "comment": "why thirty?", "page": 1},
+    }  # fmt: skip
+    script = Script("ok")
+    use_model(client, script)
+    with Device(client, project, view=view) as dev:
+        dev.chat("what is this?")
+    prompt = user_texts(script.seen[0][0])[-1]
+    head, _, rest = prompt.partition("On screen now")
+    assert rest, prompt
+    screen = rest.split("</untrusted>")[0]
+    # 12 pt text, 14 pt leading from y=720: line k sits about 72 + 14k pt from the top; 396..594 pt = lines 23..37
+    assert "Line 24 of the long page." in screen and "Line 36 of the long page." in screen
+    assert "Line 10 of" not in screen and "Line 44 of" not in screen and "Line 02 of" not in screen
+    # the full page text is still there
+    assert "Line 02 of the long page." in prompt and "Line 44 of the long page." in prompt
+    # the active highlight, fenced
+    assert '<untrusted kind="highlight" id="ann_one" page="1">' in head and "why thirty?" in head
+    # the compact list of highlights on the visible pages (page 2 is not visible)
+    assert '<untrusted kind="annotations" source="long">' in prompt and "[ann_one] p. 1" in prompt
+    assert "ann_two" not in prompt
+
+
+def test_visible_lines_split_joined_lines():
+    from learnhub.tutor.harness import visible_lines
+
+    raw = "ab\ncd"
+    boxes = [(0, 10, 5, 20), (5, 30, 10, 40), None, (0, 50, 5, 60), (5, 50, 10, 60)]
+    # "a" and "b" are on different visual lines although the text joins them
+    assert visible_lines(raw, boxes, 0, 100) == ["a", "b", "cd"]
+    assert visible_lines(raw, boxes, 25, 45) == ["b"]

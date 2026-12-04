@@ -44,7 +44,9 @@ export function Reader({ pane, project, source }: Props) {
   const [side, setSide] = useState<null | "toc" | "highlights">(null);
   const [sel, setSel] = useState<Sel | null>(null);
   const [openHl, setOpenHl] = useState<string | null>(null);
-  const [hover, setHover] = useState<null | { text: string; x: number; y: number }>(null);
+  const [hover, setHover] = useState<null | { id: string; text: string; x: number; y: number }>(null);
+  // the highlight the user last clicked or opened (cleared by a click elsewhere); a hovered comment box wins over it
+  const [activeHl, setActiveHl] = useState<string | null>(null);
   const [ghost, setGhost] = useState<null | { page: number; y: number; top: number }>(null);
   const [annRects, setAnnRects] = useState<Record<string, { page: number; rects: Rect[] }>>({});
   const [noteRects, setNoteRects] = useState<Record<string, { page: number; rects: Rect[] }>>({});
@@ -350,7 +352,7 @@ export function Reader({ pane, project, source }: Props) {
     };
     clearSel();
     setAnnRects((m) => ({ ...m, [hid]: { page, rects: r.rects } }));
-    try { await apply([{ op: "add", id: hid, record }]); setOpenHl(hid); } catch (e) { toast(`Could not save the highlight: ${(e as Error).message}`); }
+    try { await apply([{ op: "add", id: hid, record }]); setOpenHl(hid); setActiveHl(hid); } catch (e) { toast(`Could not save the highlight: ${(e as Error).message}`); }
   };
 
   const quoteBody = (page: number, quote: string, extra = "") => `> ${quote.replace(/\n/g, " ")} [p. ${page}](${lhSource(id, page, quote)})\n\n${extra ? extra + "\n\n" : ""}`;
@@ -413,6 +415,24 @@ export function Reader({ pane, project, source }: Props) {
       for (let p = pageAt(el.scrollTop); p <= pages && tops[p - 1] < el.scrollTop + el.clientHeight; p++) out.push(p);
       return out;
     },
+    visibleRegions: () => {
+      const el = scroller.current, dd = docRef.current;
+      if (!el || !dd) return [];
+      const z = zoomRef.current, r3 = (v: number) => Math.round(Math.min(1, Math.max(0, v)) * 1000) / 1000;
+      const out: { page: number; top: number; bottom: number }[] = [];
+      for (const page of handle.current!.visiblePages()) {
+        const h = dd.sizes[page - 1].h * z;
+        const top = r3((el.scrollTop - tops[page - 1]) / h), bottom = r3((el.scrollTop + el.clientHeight - tops[page - 1]) / h);
+        if (bottom > top) out.push({ page, top, bottom });
+      }
+      return out;
+    },
+    activeAnnotation: () => {
+      const aid = hover?.id ?? openHl ?? activeHl;
+      const a = aid ? annotations?.find((x) => x.id === aid) : undefined;
+      if (!a?.anchor) return null;
+      return { id: a.id, quote: a.anchor.quote, ...(a.comment ? { comment: a.comment } : {}), page: annRects[a.id]?.page ?? a.anchor.page };
+    },
     selection: () => (sel ? { page: sel.page, quote: sel.quote.exact, prefix: sel.quote.prefix, suffix: sel.quote.suffix } : null),
     navigate: (page, quote, opts) => navigate(page, quote, { ...opts }),
     resolve: async (page, quote, hints) => {
@@ -427,7 +447,7 @@ export function Reader({ pane, project, source }: Props) {
   useEffect(() => {
     if (!doc) return;
     const key = pane.id;
-    readers.set(key, { ...handle.current!, currentPage: () => handle.current!.currentPage(), visiblePages: () => handle.current!.visiblePages(), selection: () => handle.current!.selection(), navigate: (...a) => handle.current!.navigate(...a), resolve: (...a) => handle.current!.resolve(...a), reveal: (t) => handle.current!.reveal(t) });
+    readers.set(key, { ...handle.current!, currentPage: () => handle.current!.currentPage(), visiblePages: () => handle.current!.visiblePages(), visibleRegions: () => handle.current!.visibleRegions(), activeAnnotation: () => handle.current!.activeAnnotation(), selection: () => handle.current!.selection(), navigate: (...a) => handle.current!.navigate(...a), resolve: (...a) => handle.current!.resolve(...a), reveal: (t) => handle.current!.reveal(t) });
     return () => { readers.delete(key); };
   }, [doc, pane.id]);
 
@@ -453,12 +473,12 @@ export function Reader({ pane, project, source }: Props) {
   const onPageClick = useCallback((e: React.MouseEvent, n: number) => {
     if (!window.getSelection()?.isCollapsed || (e.target as HTMLElement).closest("button")) return;
     const hit = hitAt(e, n);
-    if (hit) { e.stopPropagation(); setHover(null); setOpenHl(hit.id); }
+    if (hit) { e.stopPropagation(); setHover(null); setOpenHl(hit.id); setActiveHl(hit.id); }
   }, [annotations, annRects, zoom]); // eslint-disable-line react-hooks/exhaustive-deps
   const onPageMove = useCallback((e: React.MouseEvent, n: number) => {
     const hit = hitAt(e, n);
     (e.currentTarget as HTMLElement).style.cursor = hit ? "pointer" : "";
-    if (hit?.comment) setHover({ text: hit.comment, x: e.clientX, y: e.clientY }); else setHover((h) => (h ? null : h));
+    if (hit?.comment) setHover({ id: hit.id, text: hit.comment, x: e.clientX, y: e.clientY }); else setHover((h) => (h ? null : h));
   }, [annotations, annRects, zoom]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // "+ Note here" hint in the margin column; clicking it creates the note there
@@ -550,11 +570,11 @@ export function Reader({ pane, project, source }: Props) {
             <div className="min-h-0 flex-1 overflow-auto px-2 pb-6">
               {side === "toc"
                 ? <Toc items={source.toc ?? []} current={curPage} onGo={(n) => { jump(n); if (coarse || scroll.width < 900) setSide(null); }} />
-                : <HighlightList annotations={annotations ?? []} chapters={chapters} onGo={(a) => { const r = annRects[a.id]; jump(r?.page ?? a.anchor.page, r?.rects[0]?.[1]); setFlash(a.id); setTimeout(() => setFlash(null), 2400); if (coarse || scroll.width < 900) setSide(null); }} />}
+                : <HighlightList annotations={annotations ?? []} chapters={chapters} onGo={(a) => { setActiveHl(a.id); const r = annRects[a.id]; jump(r?.page ?? a.anchor.page, r?.rects[0]?.[1]); setFlash(a.id); setTimeout(() => setFlash(null), 2400); if (coarse || scroll.width < 900) setSide(null); }} />}
             </div>
           </aside>
         )}
-        <div ref={scroller} onScroll={onScroll} id={`viewer-${pane.id}`} data-viewer className="min-w-0 flex-1 overflow-auto bg-stone-200/60 [-webkit-overflow-scrolling:touch]" style={{ overscrollBehavior: "contain" }}>
+        <div ref={scroller} onScroll={onScroll} onClick={() => setActiveHl(null)} id={`viewer-${pane.id}`} data-viewer className="min-w-0 flex-1 overflow-auto bg-stone-200/60 [-webkit-overflow-scrolling:touch]" style={{ overscrollBehavior: "contain" }}>
           {error ? <div className="p-8 text-center text-[13.5px] text-red-600">Could not open the PDF: {error}</div> : !doc ? <div className="flex h-full items-center justify-center"><Spinner /></div> : (
             <div className="relative" style={{ height: total, width: contentW }} onMouseMove={onGutterMove} onMouseLeave={() => setGhost(null)}>
               {visible.map((n) => (
@@ -595,7 +615,7 @@ export function Reader({ pane, project, source }: Props) {
         <NoteBox key={hlOpen.id} a={hlOpen} focus={!coarse && !hlOpen.comment}
           onColor={(c) => { lastColor.current = c; void apply([{ op: "update", id: hlOpen.id, record: { color: c } }]); }}
           onClose={(comment) => { if (comment !== (hlOpen.comment ?? "")) void apply([{ op: "update", id: hlOpen.id, record: { comment } }]); setOpenHl(null); }}
-          onDelete={() => { void apply([{ op: "delete", id: hlOpen.id }]); setOpenHl(null); }}
+          onDelete={() => { void apply([{ op: "delete", id: hlOpen.id }]); setOpenHl(null); setActiveHl(null); }}
           onExpand={(comment) => { setOpenHl(null); if (hlOpen.note && d.notePaths.has(hlOpen.note)) openNoteFromHere(hlOpen.note); else void expand(hlOpen, comment); }}
           onAsk={(comment) => { if (comment !== (hlOpen.comment ?? "")) void apply([{ op: "update", id: hlOpen.id, record: { comment } }]); setOpenHl(null); addQuote({ source: id, page: hlOpen.anchor.page, quote: hlOpen.anchor.quote }); }} />
       )}

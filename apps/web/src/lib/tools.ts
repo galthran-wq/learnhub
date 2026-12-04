@@ -44,7 +44,7 @@ export function registerClientTools(project: string): () => void {
         return { source: null, page: null, visible_pages: [], view: v.kind, ...(v.kind === "note" || v.kind === "map" ? { path: v.path } : {}) };
       }
       const sel = r.selection();
-      return { source: r.source, page: r.currentPage(), visible_pages: r.visiblePages(), ...(sel ? { selection: sel } : {}) };
+      return { ...readerView(r), ...(sel ? { selection: sel } : {}) };
     }),
 
     l.handle("navigate", async (p: { source: string; page: number; quote?: string } & QuoteHints) => {
@@ -105,5 +105,14 @@ export function reportViewState() {
   const r = activeReader();
   const project = ws.get().project;
   if (!project) return;
-  live(project).setViewState(r ? { source: r.source, page: r.currentPage(), visible_pages: r.visiblePages() } : { view: activePane().view.kind });
+  live(project).setViewState(r ? readerView(r) : { view: activePane().view.kind });
+}
+
+/** The reader part of get_view_state / view_state (contract 11): page, visible pages and regions, active highlight. */
+function readerView(r: ReaderHandle) {
+  const act = r.activeAnnotation();
+  return {
+    source: r.source, page: r.currentPage(), visible_pages: r.visiblePages(), visible: r.visibleRegions(),
+    ...(act ? { active_annotation: { ...act, quote: act.quote.slice(0, 2000) } } : {}),
+  };
 }
