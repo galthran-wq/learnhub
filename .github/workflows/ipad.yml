@@ -23,7 +23,7 @@ on:
   workflow_dispatch:
     inputs:
       only:
-        description: "Run only these tests (xcodebuild -only-testing value, e.g. learnhubUITests/S8OverlayTests)"
+        description: "Run only these tests (space-separated -only-testing values, e.g. learnhubTests learnhubUITests/S8OverlayTests)"
         required: false
         default: ""
 
@@ -48,7 +48,7 @@ jobs:
   test:
     name: UI tests (iPad simulator)
     runs-on: macos-15   # standard runner only: free on public repos. Never use -large/-xlarge.
-    timeout-minutes: 60
+    timeout-minutes: 100
     steps:
       - uses: actions/checkout@v4
 
@@ -129,7 +129,8 @@ jobs:
             -derivedDataPath build/DerivedData \
             -resultBundlePath build/TestResults.xcresult \
             -skip-testing:learnhubUITests/InkTests/test0_WriteWhileZoomedVideo \
-            ${ONLY:+-only-testing:$ONLY} \
+            -test-timeouts-enabled YES -default-test-execution-time-allowance 900 -maximum-test-execution-time-allowance 1200 \
+            $(for t in $ONLY; do printf -- '-only-testing:%s ' "$t"; done) \
             | xcbeautify --renderer github-actions
         env:
           ONLY: ${{ inputs.only }}

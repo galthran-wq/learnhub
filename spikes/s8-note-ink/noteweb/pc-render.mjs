@@ -174,6 +174,7 @@ async function renderIn(name, srv) {
 const srv = await serve();
 if (flag("synthetic")) await synthesize(srv);
 if (!noteDir || !existsSync(join(noteDir, `${SLUG}.ink.json`))) throw new Error(`no saved note in ${noteDir}`);
+if (!ref || !(ref.strokes || []).length) throw new Error("no iPad reference (s8-pc-ref.json with strokes)");
 const all = [];
 for (const name of browsers) all.push(await renderIn(name, srv));
 srv.close();
