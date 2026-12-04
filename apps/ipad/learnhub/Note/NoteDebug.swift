@@ -81,10 +81,27 @@ final class NoteDebug: NSObject, UITextFieldDelegate {
         }
     }
 
+    static func badPaths(_ v: Any, _ path: String) -> [String] {
+        switch v {
+        case let d as [String: Any]:
+            return d.flatMap { badPaths($0.value, path + "." + $0.key) }
+        case let a as [Any]:
+            return a.enumerated().flatMap { badPaths($0.element, path + "[\($0.offset)]") }
+        case let n as NSNumber:
+            return n.doubleValue.isFinite ? [] : [path + ":nonfinite"]
+        case is String, is NSNull:
+            return []
+        default:
+            return [path + ":" + String(describing: type(of: v))]
+        }
+    }
+
     private func publish(seq: String, _ obj: Any) {
-        let o = Self.clean(obj)
-        let data = (JSONSerialization.isValidJSONObject(o) ? try? JSONSerialization.data(withJSONObject: o, options: [.sortedKeys]) : nil)
-            ?? Data("{\"error\":\"json\"}".utf8)
+        var o = Self.clean(obj)
+        if !JSONSerialization.isValidJSONObject(o) {
+            o = ["error": "json: " + Self.badPaths(o, "").prefix(8).joined(separator: ", ")]
+        }
+        let data = (try? JSONSerialization.data(withJSONObject: o, options: [.sortedKeys])) ?? Data("{\"error\":\"json\"}".utf8)
         let s = "\(seq)|" + String(decoding: data, as: UTF8.self)
         out.text = s
         out.accessibilityLabel = s

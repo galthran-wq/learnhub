@@ -176,6 +176,7 @@ class S8NoteInkBase: InkTestCase {
         guard let px = pixels(shot, d) else { XCTFail("no pixels", file: file, line: line); return [:] }
         let m = nmap(d)
         let view = rect(d["webFrameWin"])
+        guard m.z.isFinite, m.z > 0, !view.isNull else { XCTFail("\(label): no geometry in dump", file: file, line: line); return [:] }
         let ps = pairs(px, z: m.z, noteX: m.frame.minX, view: view)
         var worst: CGFloat = 0, worstScreen: CGFloat = 0
         var rows: [[String: Any]] = []
@@ -571,15 +572,20 @@ final class S8OverlayTests: S8NoteInkBase {
         XCTAssertEqual(s0.count, 2)
         guard s0.count == 2 else { return }
         _ = cmd("flush", timeout: 60)
+        cmd("scroll bottom")
+        d = cmd("dump")
+        shot("s8-overlay-5-before-lasso")
         let m = nmap(d)
         let loop = [CGPoint(x: 70, y: y - 30), CGPoint(x: 240, y: y - 30), CGPoint(x: 240, y: y + 60), CGPoint(x: 70, y: y + 60), CGPoint(x: 70, y: y - 28)]
         let delta = CGPoint(x: 60, y: 40)
 
         func attempt(_ label: String) -> CGFloat {
             cmd("tool lasso")
+            let off0 = cmd("dump")["contentOffset"] ?? []
             let ok = EventPath.drag(loop.map { m.win($0) }, duration: 1.2)
             usleep(800_000)
             shot("s8-overlay-5-\(label)-selected")
+            let off1 = cmd("dump")["contentOffset"] ?? []
             let from = m.win(CGPoint(x: s0[0].midX, y: s0[0].midY)), to = m.win(CGPoint(x: s0[0].midX + delta.x, y: s0[0].midY + delta.y))
             let o = app.coordinate(withNormalizedOffset: .zero)
             o.withOffset(CGVector(dx: from.x, dy: from.y)).press(forDuration: 0.4, thenDragTo: o.withOffset(CGVector(dx: to.x, dy: to.y)),
@@ -589,7 +595,7 @@ final class S8OverlayTests: S8NoteInkBase {
             let s1 = strokeRects(dd, "path")
             let moved = s1.count == 2 ? CGPoint(x: s1[0].minX - s0[0].minX, y: s1[0].minY - s0[0].minY) : .zero
             let other = s1.count == 2 ? edgeDelta(s1[1], s0[1]) : 999
-            measurements["5-\(label)"] = ["synthesized": ok, "moved": [Double(moved.x), Double(moved.y)], "otherStrokeMoved": Double(other),
+            measurements["5-\(label)"] = ["synthesized": ok, "offsetBeforeLasso": off0, "offsetAfterLasso": off1, "offsetAfterMove": dd["contentOffset"] ?? [], "moved": [Double(moved.x), Double(moved.y)], "otherStrokeMoved": Double(other),
                                           "canvasInteractive": (dd["canvas"] as? [String: Any])?["interactive"] ?? NSNull(),
                                           "after": s1.map { arr($0) }] as [String: Any]
             return hypot(moved.x - delta.x, moved.y - delta.y)
