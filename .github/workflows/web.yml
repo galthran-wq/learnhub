@@ -1,0 +1,102 @@
+name: web
+
+# Spike S7: web reader (pdf.js) + map (Excalidraw) in apps/web.
+# Playwright in Chromium, WebKit (desktop) and WebKit with touch at iPad size, on ubuntu-latest.
+
+on:
+  push:
+    branches: [main, "spike/**"]
+    paths:
+      - "apps/web/**"
+      - ".github/workflows/web.yml"
+  pull_request:
+    paths:
+      - "apps/web/**"
+      - ".github/workflows/web.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: web-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: apps/web
+
+jobs:
+  test:
+    name: playwright (${{ matrix.project }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { project: chromium, browser: chromium }
+          - { project: webkit, browser: webkit }
+          - { project: webkit-ipad, browser: webkit }
+    env:
+      LH_BOOKS: ${{ github.workspace }}/.data/books
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+
+      - name: Cache test books
+        uses: actions/cache@v4
+        with:
+          path: .data/books
+          key: s2-books-v1
+
+      - name: Download test books (openly available PDFs, never committed)
+        working-directory: .
+        run: |
+          while read -r b url; do
+            f=".data/books/$b/book.pdf"
+            mkdir -p ".data/books/$b"
+            if [ ! -s "$f" ]; then
+              curl -fsSL --retry 3 -A "Mozilla/5.0 (learnhub-s7-spike)" -o "$f" "$url" || rm -f "$f"
+            fi
+            if [ -s "$f" ] && head -c 5 "$f" | grep -q '%PDF'; then echo "ok $b"; else rm -f "$f"; echo "::warning::could not download $b"; fi
+          done <<'LIST'
+          sicp https://github.com/sarabander/sicp-pdf/raw/master/sicp.pdf
+          thinkpython https://greenteapress.com/thinkpython2/thinkpython2.pdf
+          mcs https://courses.csail.mit.edu/6.042/spring18/mcs.pdf
+          attention https://arxiv.org/pdf/1706.03762
+          openstax-calc1 https://assets.openstax.org/oscms-prodcms/media/documents/CalculusVolume1-OP.pdf
+          LIST
+
+      - run: npm ci
+
+      - name: Install browser
+        run: npx playwright install --with-deps ${{ matrix.browser }}
+
+      - name: Typecheck and build
+        run: npm run build && node scripts/bundle-report.mjs
+
+      - name: Playwright
+        run: npx playwright test --project=${{ matrix.project }}
+        env:
+          CI: "1"
+
+      - name: Load time of the production build (iPad viewport)
+        if: matrix.project != 'webkit'
+        run: BROWSERS=${{ matrix.browser }} node scripts/measure-load.mjs
+
+      - name: Upload screenshots and numbers
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: s7-${{ matrix.project }}
+          path: |
+            apps/web/out
+            apps/web/playwright-report
+            apps/web/test-results
+          if-no-files-found: warn
