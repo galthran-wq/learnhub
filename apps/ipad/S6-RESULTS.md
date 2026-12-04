@@ -16,7 +16,7 @@ Without these, the iPad and the PC wrap text differently (see check 4).
 | 4 | PC: a static web renderer draws the same `canvas.json` + assets + `ink.png` headlessly. Compared numerically and visually with the iPad screenshot. | **PASS** (bundled font) | Painted bboxes, iPad vs PC: image, SVG, snippet and every bundled-font text box ≤ 0.5 pt (that is 1 px at 2 px/pt). Ink bbox 0.5 pt; 100% of ink pixels are within 1 pt of the other side's ink. Global shift 0 px, and 1.6% of pixels differ by more than 64/255 (anti-aliasing). **The system-font box is off by 23.5 pt** and wraps into one extra line, so it overflows on the PC only. |
 | 5 | Format awkwardness and the final format | done | See [Issues](#issues-and-format-awkwardness) and [Proposed format](#proposed-final-canvasjson-format) |
 
-**Green run:** https://github.com/galthran-wq/learnhub/actions/runs/RUN_ID (all three jobs: UI tests, unsigned IPA, PC compare). The previous green run, https://github.com/galthran-wq/learnhub/actions/runs/47258800744, gave the same iPad numbers.
+**Green run:** https://github.com/galthran-wq/learnhub/actions/runs/47265612494 (commit 54b126b; all three jobs green: UI tests, unsigned IPA, PC compare). The previous green run, https://github.com/galthran-wq/learnhub/actions/runs/47258800744, gave the same iPad numbers.
 
 Artifacts:
 - `ipad-screenshots`: the `s6-*.png` screenshots, `s6-*-dump.json`, `test*_…-measurements.json`, and `app-artifacts/s6-demo/`, the saved page as the app left it.
