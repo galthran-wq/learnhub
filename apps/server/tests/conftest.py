@@ -1,3 +1,4 @@
+import os
 import sys
 import time
 from pathlib import Path
@@ -7,6 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 sys.path.insert(0, str(Path(__file__).parent))
+os.environ.setdefault("PYDANTIC_AI_NO_BANNER", "1")
 
 from learnhub.config import Settings  # noqa: E402
 from learnhub.main import create_app  # noqa: E402
@@ -49,6 +51,8 @@ def settings(tmp_path) -> Settings:
         bootstrap_totp_secret=TOTP_SECRET,
         login_max_failures_per_ip=3,
         login_max_failures_total=6,
+        memory_idle_seconds=0,
+        openrouter_api_key="",
     )
 
 

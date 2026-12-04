@@ -1,0 +1,519 @@
+"""The tutor harness (decision 0007): a pydantic-ai agent, streamed over the project WebSocket (contract 11).
+
+Client -> server: `chat_send {chat_id?, text, quotes, source?, device, walkthrough?}` -> `{chat_id, turn_id}`,
+`chat_stop {chat_id, turn_id}`. Server -> clients (broadcast): `chat_delta`, `chat_tool`, `chat_done`, `chat_error`,
+all with `{chat_id, turn_id}`.
+
+A turn: the user message and the assistant message are written to `chats/<id>.jsonl` inside `Workspace.ai_turn`, so
+the turn, and everything its tools changed, is one `ai: …` commit. Costs go to the ledger; caps are checked before
+each turn. After a chat has been idle for `memory_idle_seconds`, MEMORY.md is consolidated from it (and long chats
+get a summary for the model), see `consolidate`.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import logging
+import secrets
+
+from pydantic import BaseModel
+from pydantic_ai import Agent, AgentRunResultEvent
+from pydantic_ai.messages import (
+    ModelMessage,
+    ModelRequest,
+    ModelResponse,
+    PartDeltaEvent,
+    PartStartEvent,
+    TextPart,
+    TextPartDelta,
+    UserPromptPart,
+)
+from pydantic_ai.usage import UsageLimits
+
+from ..hub import Conn, ToolError
+from ..util import now_iso
+from . import chats as chatmod
+from .ledger import CostCapReached, Ledger, run_cost
+from .pdf import Pdfs
+from .prompts import CONSOLIDATE, SYSTEM
+from .sandbox import Sandbox
+from .skills import load_skills, slash_command
+from .tools import TOOLS, Deps, fence
+
+log = logging.getLogger("learnhub.tutor")
+NOT_CONFIGURED = "Tutor not configured: add OPENROUTER_API_KEY"
+PAGE_TEXT_CAP = 6000
+
+
+class NotConfigured(Exception):
+    pass
+
+
+class Consolidated(BaseModel):
+    memory: str
+    summary: str | None = None
+
+
+class Tutor:
+    def __init__(self, state):
+        self.st = state
+        self.s = state.s
+        self.ledger = Ledger(self.s.data_dir / "costs.jsonl", self.s.cost_cap_daily_usd, self.s.cost_cap_monthly_usd)
+        self.pdfs = Pdfs(state)
+        self.sandbox = Sandbox(self.s)
+        self.agent: Agent[Deps, str] = Agent(deps_type=Deps, tools=TOOLS, name="tutor")
+        self.model_override = None  # tests: a pydantic-ai TestModel / FunctionModel
+        self.memory_model_override = None
+        self.running: dict[tuple[str, str], tuple[str, asyncio.Task]] = {}
+        self.idle: dict[tuple[str, str], asyncio.TimerHandle | asyncio.Task] = {}
+        state.hub.on("chat_send", self.on_chat_send)
+        state.hub.on("chat_stop", self.on_chat_stop)
+
+    # ---------------------------------------------------------------------------------------------- config
+    @property
+    def configured(self) -> bool:
+        return self.model_override is not None or bool((self.s.openrouter_api_key or "").strip())
+
+    def model(self, name: str | None = None, memory: bool = False):
+        if memory and self.memory_model_override is not None:
+            return self.memory_model_override
+        if self.model_override is not None:
+            return self.model_override
+        key = (self.s.openrouter_api_key or "").strip()
+        if not key:
+            raise NotConfigured(NOT_CONFIGURED)
+        name = name or self.s.tutor_model
+        if "openrouter.ai" in self.s.tutor_base_url:
+            from pydantic_ai.models.openrouter import OpenRouterModel
+            from pydantic_ai.providers.openrouter import OpenRouterProvider
+
+            return OpenRouterModel(name, provider=OpenRouterProvider(api_key=key, app_title="learnhub"))
+        from pydantic_ai.models.openai import OpenAIChatModel
+        from pydantic_ai.providers.openai import OpenAIProvider
+
+        return OpenAIChatModel(name, provider=OpenAIProvider(base_url=self.s.tutor_base_url, api_key=key))
+
+    def model_settings(self) -> dict:
+        if self.model_override is not None or "openrouter.ai" not in self.s.tutor_base_url:
+            return {"max_tokens": 8000}
+        return {
+            "max_tokens": 8000,
+            "openrouter_usage": {"include": True},
+            "openrouter_cache_instructions": True,
+            "openrouter_cache_tool_definitions": True,
+            "openrouter_cache_messages": True,
+        }
+
+    def skills(self, ws):
+        return load_skills(ws.root)
+
+    def status(self) -> dict:
+        return {
+            "configured": self.configured,
+            "model": self.s.tutor_model,
+            "memory_model": self.s.tutor_memory_model,
+            "costs": self.ledger.totals(),
+            "message": None if self.configured else NOT_CONFIGURED,
+        }
+
+    async def emit(self, project: str, type_: str, payload: dict) -> None:
+        await self.st.hub.broadcast(project, type_, payload)
+
+    # ---------------------------------------------------------------------------------------------- chats (REST)
+    async def create_chat(self, ws, source: str | None = None) -> chatmod.Chat:
+        title = "New chat"
+        if source:
+            got = ws.read(f"sources/{source}/source.json")
+            if got is None:
+                raise LookupError(f"no source {source!r}")
+            title = f"Chat: {json.loads(got[0]).get('title') or source}"[:80]
+        chat = chatmod.Chat(id=chatmod.new_id(), title=title, source=source)
+        await ws.put(chatmod.chat_path(chat.id), chat.dumps(), if_none_match="*")
+        # starting a new chat is a good moment to consolidate the idle ones
+        for (project, cid), h in list(self.idle.items()):
+            if project == ws.project:
+                h.cancel()
+                self.idle.pop((project, cid), None)
+                self.st.spawn(self.consolidate(ws, cid))
+        return chat
+
+    # ---------------------------------------------------------------------------------------------- WebSocket
+    async def on_chat_send(self, conn: Conn, p: dict) -> dict:
+        ws = self.st.workspace(conn.project)
+        text = str(p.get("text") or "").strip()
+        quotes = p.get("quotes") if isinstance(p.get("quotes"), list) else []
+        if not text and not quotes:
+            raise ToolError("bad_request", "chat_send needs text")
+        if len(text) > 20_000:
+            raise ToolError("bad_request", "message too long")
+        chat_id = p.get("chat_id") or None
+        source = p.get("source") or None
+        device = str(p.get("device") or conn.device or conn.id)
+        if chat_id is not None and (not isinstance(chat_id, str) or not _valid_chat_id(chat_id)):
+            raise ToolError("bad_request", "bad chat_id")
+        turn_id = "t_" + secrets.token_hex(6)
+        if chat_id and (conn.project, chat_id) in self.running:
+            raise ToolError("busy", "the tutor is still answering in this chat; send chat_stop first")
+        if not self.configured:
+            chat_id = chat_id or chatmod.new_id()
+            self.st.spawn(self.emit(conn.project, "chat_error",
+                                    {"chat_id": chat_id, "turn_id": turn_id, "code": "not_configured",
+                                     "message": NOT_CONFIGURED}))  # fmt: skip
+            return {"chat_id": chat_id, "turn_id": turn_id}
+        try:
+            self.ledger.check()
+        except CostCapReached as e:
+            chat_id = chat_id or chatmod.new_id()
+            self.st.spawn(
+                self.emit(
+                    conn.project,
+                    "chat_error",
+                    {"chat_id": chat_id, "turn_id": turn_id, "code": "cost_cap", "message": str(e)},
+                )
+            )
+            return {"chat_id": chat_id, "turn_id": turn_id}
+        chat = chatmod.load(ws, chat_id) if chat_id else None
+        if chat_id and chat is None:
+            # an id the client made up (new chat started from the UI): create it with that id
+            chat = chatmod.Chat(id=chat_id, title="New chat", source=source)
+        if chat is None:
+            chat = chatmod.Chat(id=chatmod.new_id(), title="New chat", source=source)
+        if source and not chat.source:
+            chat.source = source
+        user = {
+            "type": "message", "id": chatmod.new_msg_id("u"), "role": "user", "turn_id": turn_id, "text": text,
+            "at": now_iso(), "device": device,
+        }  # fmt: skip
+        if quotes:
+            user["quotes"] = [_clean_quote(q) for q in quotes[:20] if isinstance(q, dict)]
+        if source:
+            user["source"] = source
+        if p.get("walkthrough") in ("next", "prev", "exit"):
+            user["walkthrough"] = p["walkthrough"]
+        key = (conn.project, chat.id)
+        if key in self.running:
+            raise ToolError("busy", "the tutor is still answering in this chat; send chat_stop first")
+        h = self.idle.pop(key, None)
+        if h:
+            h.cancel()
+        task = asyncio.get_running_loop().create_task(self.run_turn(ws, chat, user, device))
+        self.running[key] = (turn_id, task)
+        self.st.tasks.add(task)
+        task.add_done_callback(self.st.tasks.discard)
+        return {"chat_id": chat.id, "turn_id": turn_id}
+
+    async def on_chat_stop(self, conn: Conn, p: dict) -> dict:
+        key = (conn.project, str(p.get("chat_id") or ""))
+        cur = self.running.get(key)
+        if cur is None or (p.get("turn_id") and p["turn_id"] != cur[0]):
+            return {"stopped": False}
+        cur[1].cancel()
+        return {"stopped": True}
+
+    # ---------------------------------------------------------------------------------------------- one turn
+    async def run_turn(self, ws, chat: chatmod.Chat, user: dict, device: str) -> None:
+        project, turn_id = ws.project, user["turn_id"]
+        base = {"chat_id": chat.id, "turn_id": turn_id}
+        text_parts: list[str] = []
+        deps: Deps | None = None
+        assistant: dict = {"type": "message", "id": chatmod.new_msg_id("a"), "role": "assistant",
+                           "turn_id": turn_id, "text": ""}  # fmt: skip
+        error: tuple[str, str] | None = None
+        stopped = False
+        result = None
+        try:
+            async with ws.ai_turn() as turn:
+                fresh = chatmod.load(ws, chat.id)  # memory consolidation may have touched it since chat_send
+                if fresh is not None:
+                    chat.entries, chat.title, chat.source = fresh.entries, fresh.title, chat.source or fresh.source
+                first = not chat.messages
+                chat.entries.append(user)
+                if first and (chat.title in ("New chat", "Chat") or chat.title.startswith("Chat: ")):
+                    chat.title = chatmod.title_from(user["text"] or "Quoted passage")
+                await turn.put(chatmod.chat_path(chat.id), chat.dumps())
+                try:
+                    deps = Deps(tutor=self, ws=ws, turn=turn, chat=chat, turn_id=turn_id, device=device)
+                    skills = self.skills(ws)
+                    deps.skill = slash_command(user["text"], skills) or chat.active_skill()
+                    prev_wt = next((m.get("walkthrough") for m in reversed(chat.messages)
+                                    if m.get("role") == "assistant"), None)  # fmt: skip
+                    if prev_wt and prev_wt.get("active"):
+                        deps.walkthrough = dict(prev_wt)
+                    deps.view_state = await self._view_state(project, device)
+                    if deps.view_state:
+                        user["view_state"] = deps.view_state
+                    prompt = self._user_prompt(ws, user, deps)
+                    history = self._history(chat, exclude=user["id"])
+                    instructions = self._instructions(ws, deps, skills)
+                    model = self.model()
+                    async with self.agent.run_stream_events(
+                        prompt,
+                        model=model,
+                        deps=deps,
+                        message_history=history,
+                        instructions=instructions,
+                        model_settings=self.model_settings(),
+                        usage_limits=UsageLimits(request_limit=self.s.tutor_max_requests_per_turn),
+                    ) as events:
+                        part_open = False
+                        async for ev in events:
+                            if isinstance(ev, PartStartEvent) and isinstance(ev.part, TextPart):
+                                sep = "\n\n" if text_parts and text_parts[-1].strip() else ""
+                                text_parts.append(sep + ev.part.content)
+                                part_open = True
+                                if sep + ev.part.content:
+                                    await self.emit(project, "chat_delta", {**base, "text": sep + ev.part.content})
+                            elif isinstance(ev, PartDeltaEvent) and isinstance(ev.delta, TextPartDelta) and part_open:
+                                text_parts.append(ev.delta.content_delta)
+                                await self.emit(project, "chat_delta", {**base, "text": ev.delta.content_delta})
+                            elif isinstance(ev, PartStartEvent):
+                                part_open = False
+                            elif isinstance(ev, AgentRunResultEvent):
+                                result = ev.result
+                except asyncio.CancelledError:
+                    stopped = True
+                    task = asyncio.current_task()
+                    if task is not None:
+                        task.uncancel()  # finish saving the turn
+                except NotConfigured as e:
+                    error = ("not_configured", str(e))
+                except Exception as e:
+                    log.exception("turn failed")
+                    error = ("model_error", _error_text(e))
+                finally:
+                    assistant["text"] = "".join(text_parts).strip()
+                    if not assistant["text"] and result is not None and isinstance(result.output, str):
+                        assistant["text"] = result.output
+                    assistant["at"] = now_iso()
+                    if deps is not None:
+                        if deps.tools:
+                            assistant["tools"] = deps.tools
+                        if deps.skill:
+                            assistant["skill"] = deps.skill
+                        if deps.walkthrough:
+                            assistant["walkthrough"] = deps.walkthrough
+                        if deps.suggestions:
+                            assistant["suggestions"] = deps.suggestions
+                        turn.summary = _commit_summary(deps.actions, chat.title)
+                    if stopped:
+                        assistant["stopped"] = True
+                    if error:
+                        assistant["error"] = {"code": error[0], "message": error[1]}
+                    if result is not None:
+                        assistant["model"] = self.s.tutor_model if self.model_override is None else "test"
+                        cost, how = run_cost(result.all_messages(), result.usage, self.s.tutor_price_input,
+                                             self.s.tutor_price_output)  # fmt: skip
+                        assistant["cost"] = cost
+                        u = result.usage
+                        self.ledger.add({
+                            "project": project, "chat": chat.id, "turn": turn_id, "kind": "turn",
+                            "model": assistant["model"], "requests": u.requests, "input_tokens": u.input_tokens,
+                            "output_tokens": u.output_tokens, "cache_read_tokens": u.cache_read_tokens,
+                            "cost": cost, "cost_source": how,
+                        })  # fmt: skip
+                    chat.entries.append(assistant)
+                    await turn.put(chatmod.chat_path(chat.id), chat.dumps())
+        except Exception as e:  # the commit itself failed
+            log.exception("could not save the turn")
+            error = error or ("internal", _error_text(e))
+        finally:
+            self.running.pop((project, chat.id), None)
+        public = {k: v for k, v in assistant.items() if k != "type"}
+        if error:
+            await self.emit(project, "chat_error", {**base, "code": error[0], "message": error[1]})
+        await self.emit(project, "chat_done", {**base, "message": public})
+        self._schedule_consolidation(ws, chat.id)
+
+    async def _view_state(self, project: str, device: str) -> dict | None:
+        try:
+            r = await self.st.hub.request(project, device, "get_view_state", {}, timeout=3)
+            if isinstance(r, dict):
+                return r
+        except ToolError:
+            pass
+        conn = self.st.hub.find(project, device)
+        return conn.view_state if conn is not None and isinstance(conn.view_state, dict) else None
+
+    # ---------------------------------------------------------------------------------------------- context
+    def _instructions(self, ws, deps: Deps, skills) -> list[str]:
+        parts = [SYSTEM]
+        lines = [f"- {s.name}: {s.description}" for s in skills.values()]
+        parts.append("## Skills (teaching modes)\n" + ("\n".join(lines) if lines else "(none)"))
+        if deps.skill and deps.skill in skills:
+            parts.append(f"## Active skill: {deps.skill}\nThese rules apply now (re-sent every turn):\n\n"
+                         f"{skills[deps.skill].body}")  # fmt: skip
+            if deps.walkthrough:
+                wt = deps.walkthrough
+                parts.append(f"Walkthrough state: step {wt.get('step')} of {wt.get('total')}"
+                             + (f" ({wt['title']})" if wt.get("title") else ""))  # fmt: skip
+        srcs = []
+        base = ws.root / "sources"
+        if base.is_dir():
+            for f in sorted(base.glob("*/source.json")):
+                with contextlib.suppress(ValueError, OSError):
+                    m = json.loads(f.read_text())
+                    srcs.append(f"- {m.get('id')}: {m.get('title')} ({m.get('pages') or '?'} pages, {m.get('status')})")
+        parts.append("## Sources in this project\n" + ("\n".join(srcs) if srcs else "(none yet)"))
+        for name in ("PROJECT.md", "MEMORY.md"):
+            got = ws.read(name)
+            if got:
+                t = got[0].decode("utf-8", "replace")[:12_000]
+                parts.append(f"## {name}\n{t}")
+        return parts
+
+    def _user_prompt(self, ws, user: dict, deps: Deps) -> str:
+        ctx = []
+        vs = deps.view_state
+        if vs and vs.get("source"):
+            desc = f"The learner is looking at source {vs.get('source')}, page {vs.get('page')}"
+            if vs.get("visible_pages"):
+                desc += f" (visible pages: {vs['visible_pages']})"
+            ctx.append(desc + ".")
+            sel = vs.get("selection")
+            if isinstance(sel, dict) and sel.get("text"):
+                ctx.append("Their selection:\n" + fence(str(sel["text"])[:2000], kind="selection",
+                                                         page=sel.get("page")))  # fmt: skip
+            with contextlib.suppress(Exception):
+                from .tools import _page_text, _source_meta
+
+                meta = _source_meta(ws, vs["source"])
+                pages = [int(vs["page"])] if vs.get("page") else []
+                txt = "\n".join(f"--- page {pg} ---\n{_page_text(ws, vs['source'], pg, meta)}" for pg in pages)
+                if txt.strip():
+                    ctx.append("Text of that page:\n" + fence(txt[:PAGE_TEXT_CAP], kind="book", source=vs["source"],
+                                                              page=vs.get("page")))  # fmt: skip
+        elif user.get("source"):
+            ctx.append(f"The chat is about source {user['source']}.")
+        for q in user.get("quotes") or []:
+            ctx.append("The learner attached this passage:\n" + fence(q.get("quote", ""), kind="quote",
+                       source=q.get("source"), page=q.get("page")))  # fmt: skip
+        wt = user.get("walkthrough")
+        text = user["text"]
+        if wt:
+            text = f"[walkthrough: {wt}] {text}"
+        if ctx:
+            return "<context>\n" + "\n\n".join(ctx) + "\n</context>\n\n" + text
+        return text
+
+    def _history(self, chat: chatmod.Chat, exclude: str | None = None) -> list[ModelMessage]:
+        msgs = [m for m in chat.messages if m.get("id") != exclude and m.get("text")]
+        n = self.s.tutor_history_messages
+        out: list[ModelMessage] = []
+        if len(msgs) > n:
+            summ = chat.latest("summary")
+            if summ:
+                out.append(ModelRequest(parts=[UserPromptPart(content="Summary of the earlier conversation:\n"
+                                                                      + summ["text"])]))  # fmt: skip
+                out.append(ModelResponse(parts=[TextPart(content="Understood.")]))
+            msgs = msgs[-n:]
+        while msgs and msgs[0].get("role") != "user":
+            msgs = msgs[1:]
+        for m in msgs:
+            if m["role"] == "user":
+                t = m["text"]
+                for q in m.get("quotes") or []:
+                    t += "\n" + fence(q.get("quote", ""), kind="quote", source=q.get("source"), page=q.get("page"))
+                out.append(ModelRequest(parts=[UserPromptPart(content=t)]))
+            else:
+                out.append(ModelResponse(parts=[TextPart(content=m["text"])]))
+        return out
+
+    # ---------------------------------------------------------------------------------------------- memory
+    def _schedule_consolidation(self, ws, chat_id: str) -> None:
+        if self.s.memory_idle_seconds <= 0:
+            return
+        key = (ws.project, chat_id)
+        old = self.idle.pop(key, None)
+        if old:
+            old.cancel()
+
+        def fire():
+            self.idle.pop(key, None)
+            self.st.spawn(self.consolidate(ws, chat_id))
+
+        self.idle[key] = asyncio.get_running_loop().call_later(self.s.memory_idle_seconds, fire)
+
+    async def consolidate(self, ws, chat_id: str) -> str | None:
+        """Rewrite MEMORY.md from the chat's messages since the last consolidation (and summarize long chats).
+        One `ai: memory …` commit. Returns the commit sha (None if nothing to do)."""
+        if not self.configured or (ws.project, chat_id) in self.running:
+            return None
+        chat = chatmod.load(ws, chat_id)
+        if chat is None:
+            return None
+        mark = chat.latest("memory")
+        ids = [m["id"] for m in chat.messages]
+        start = ids.index(mark["upto"]) + 1 if mark and mark.get("upto") in ids else 0
+        new = chat.messages[start:]
+        if not any(m.get("role") == "user" for m in new):
+            return None
+        try:
+            self.ledger.check()
+        except CostCapReached:
+            return None
+        transcript = "\n\n".join(f"{m['role'].upper()} ({m.get('at', '')}): {m.get('text', '')}" for m in new)
+        got = ws.read("MEMORY.md")
+        memory = got[0].decode("utf-8", "replace") if got else "# Memory\n"
+        want_summary = len(chat.messages) > self.s.tutor_history_messages
+        prompt = (f"Current MEMORY.md:\n{memory}\n\nTranscript:\n" + fence(transcript[-60_000:], kind="chat")
+                  + ("\n\nAlso write `summary`: the whole conversation so far, for the tutor." if want_summary else
+                     "\n\nLeave `summary` empty."))  # fmt: skip
+        try:
+            agent = Agent(output_type=Consolidated, instructions=CONSOLIDATE, name="memory")
+            res = await agent.run(prompt, model=self.model(self.s.tutor_memory_model, memory=True),
+                                  model_settings={"max_tokens": 6000})  # fmt: skip
+        except Exception:
+            log.exception("memory consolidation failed")
+            return None
+        cost, how = run_cost(res.all_messages(), res.usage, self.s.tutor_price_input, self.s.tutor_price_output)
+        self.ledger.add({"project": ws.project, "chat": chat_id, "kind": "memory", "model": self.s.tutor_memory_model,
+                         "requests": res.usage.requests, "input_tokens": res.usage.input_tokens,
+                         "output_tokens": res.usage.output_tokens, "cost": cost, "cost_source": how})  # fmt: skip
+        out: Consolidated = res.output
+        text = out.memory.strip()
+        if not text.startswith("#") or len(text) > 12_000:
+            log.warning("consolidation output rejected (%d chars)", len(text))
+            return None
+        async with ws.ai_turn(f"memory from chat {chat.title}") as turn:
+            chat = chatmod.load(ws, chat_id) or chat
+            if text + "\n" != memory:
+                await turn.put("MEMORY.md", (text + "\n").encode())
+            if want_summary and out.summary:
+                chat.entries.append({"type": "summary", "upto": ids[-1], "text": out.summary.strip(), "at": now_iso()})
+            chat.entries.append({"type": "memory", "upto": ids[-1], "at": now_iso()})
+            await turn.put(chatmod.chat_path(chat_id), chat.dumps())
+        return turn.commit
+
+
+# ---------------------------------------------------------------------------------------------------------- helpers
+def _valid_chat_id(s: str) -> bool:
+    import re
+
+    return bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", s))
+
+
+def _clean_quote(q: dict) -> dict:
+    out = {k: q.get(k) for k in ("source", "page", "quote", "prefix", "suffix", "anchor") if q.get(k) is not None}
+    if isinstance(out.get("quote"), str):
+        out["quote"] = out["quote"][:4000]
+    return out
+
+
+def _commit_summary(actions: list[str], title: str) -> str:
+    if not actions:
+        return f"chat: {title}"
+    uniq = list(dict.fromkeys(actions))
+    s = ", ".join(uniq[:4]) + (f", +{len(uniq) - 4} more" if len(uniq) > 4 else "")
+    return s
+
+
+def _error_text(e: Exception) -> str:
+    msg = str(e) or type(e).__name__
+    status = getattr(e, "status_code", None)
+    if status == 401:
+        return "The model provider rejected the API key (401). Check OPENROUTER_API_KEY."
+    if status == 402:
+        return "The model provider says the account is out of credit (402)."
+    return f"{type(e).__name__}: {msg}"[:500]

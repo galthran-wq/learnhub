@@ -95,6 +95,7 @@ class Turn:
     paths: set[str] = field(default_factory=set)
     descs: list[str] = field(default_factory=list)
     commit: str | None = None
+    expected: set[str] = field(default_factory=set)  # paths a client writes for this turn (an AI highlight)
 
     async def put(self, path: str, data: bytes, if_match: str | None = None, if_none_match: str | None = None):
         return await self.ws.put(path, data, if_match, if_none_match, turn=self, force=True)
@@ -104,6 +105,14 @@ class Turn:
 
     async def records(self, path: str, ops: list[dict]):
         return await self.ws.records(path, ops, turn=self)
+
+    async def adopt(self, changes: list[tuple[str, str | None]]) -> None:
+        """Files changed outside the workspace API (the sandbox) join this turn's commit: [(path, sha or None)]."""
+        async with self.ws.lock:
+            for path, _ in changes:
+                self.ws._sha_cache.pop(path, None)
+                self.ws._note(path, describe(path, "delete" if _ is None else None), self)
+        await self.ws._changed(changes, self, None)
 
 
 class Workspace:
@@ -232,6 +241,7 @@ class Workspace:
     ) -> tuple[str, bool]:
         """Write a whole file. Returns (sha, created). Raises Conflict / PreconditionRequired."""
         check_path(path)
+        turn = turn or self._claim(path)
         async with self.lock:
             old = self._check_version(path, if_match, if_none_match, force)
             p = self.abspath(path)
@@ -253,6 +263,7 @@ class Workspace:
         device: str | None = None,
     ) -> None:  # fmt: skip
         check_path(path)
+        turn = turn or self._claim(path)
         async with self.lock:
             cur = self.read(path)
             if cur is None:
@@ -286,6 +297,7 @@ class Workspace:
     ) -> tuple[str, list[dict]]:
         """Apply record ops in order to a JSONL file: {op: add|update|delete, id, record?}. All or nothing."""
         check_path(path)
+        turn = turn or self._claim(path)
         if not RECORD_FILE.match(path):
             raise RecordError(400, "records only for annotations/<name>.jsonl and collections/<name>.jsonl")
         if not ops:
@@ -448,8 +460,18 @@ class Workspace:
             items.append({"commit": sha, "author": author, "at": at, "message": subject, "files": files})
         return items
 
+    def _claim(self, path: str) -> Turn | None:
+        """A write to a path an AI turn is waiting for (a client creating the AI's highlight) belongs to that turn."""
+        for t in self.turns:
+            if path in t.expected:
+                return t
+        return None
+
     async def undo(self, commit: str) -> dict:
-        """Revert one commit (any author) as a new `undo: …` commit."""
+        """Revert one commit (any author) as a new `undo: …` commit.
+
+        Chat history (`chats/`) is never reverted: undoing an AI turn takes back what it changed, not the
+        conversation, and later turns of the same chat don't block the undo."""
         if not re.fullmatch(r"[0-9a-f]{4,40}", commit):
             raise RecordError(400, "bad commit id")
         await self.flush()
@@ -461,12 +483,28 @@ class Workspace:
             if len(parents) < 2:
                 raise RecordError(400, "can't undo the first commit")
             subject = (await self.git("log", "-n1", "--format=%s", full)).strip()
-            try:
-                await self.git("revert", "--no-commit", full)
-            except GitError as e:
-                await self.git("revert", "--abort", check=False)
-                await self.git("reset", "-q", "--merge", check=False)
-                raise RecordError(409, "undo conflicts with later changes; undo those first") from e
+            files = [f for f in (await self.git("show", "--name-only", "-z", "--format=", full)).split("\0") if f]
+            keep = [f for f in files if not f.startswith("chats/")]
+            if not keep:
+                raise RecordError(409, "nothing to undo (that turn only talked)")
+            if len(keep) == len(files):
+                try:
+                    await self.git("revert", "--no-commit", full)
+                except GitError as e:
+                    await self.git("revert", "--abort", check=False)
+                    await self.git("reset", "-q", "--merge", check=False)
+                    raise RecordError(409, "undo conflicts with later changes; undo those first") from e
+            else:
+                patch = self.root / ".git" / "lh-undo.patch"
+                patch.write_bytes((await self.git("diff", "--binary", full, parents[1], "--", *keep)).encode())
+                try:
+                    await self.git("apply", "--index", "--3way", "--whitespace=nowarn", str(patch))
+                except GitError as e:
+                    await self.git("reset", "-q", "--", *keep, check=False)
+                    await self.git("checkout", "-q", "HEAD", "--", *keep, check=False)
+                    raise RecordError(409, "undo conflicts with later changes; undo those first") from e
+                finally:
+                    patch.unlink(missing_ok=True)
             if not (await self.git("diff", "--cached", "--name-only")).strip():
                 await self.git("revert", "--quit", check=False)
                 raise RecordError(409, "nothing to undo (already reverted?)")

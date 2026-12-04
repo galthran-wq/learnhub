@@ -90,4 +90,48 @@ Client → server requests:
 
 Server → client events: `file_changed {path, sha (null if deleted), by: you|ai|undo, device?, ops? (record ops)}`, `commit {commit, message, author, files}`, `source_status {id, status, pages?, error?}`, `presence {devices}`.
 
-Server → client requests (client tools, used from M5): `{id: "srv_…", type, payload}`; the client must reply `{id, ok, result}` / `{id, ok: false, error}`. Server code calls `hub.request(project, device, type, payload, timeout)`; new client → server types are added with `hub.on(type, handler)`.
+Server → client requests (client tools, used from M5): `{id: "srv_…", type, payload}`; the client must reply `{id, ok, result}` / `{id, ok: false, error}`. Server code calls `hub.request(project, device, type, payload, timeout)`; new client → server types are added with `hub.on(type, handler)`. A request addressed to a device name goes to exactly one of its connections: a non-panel one (`kind` not ending in `-panel`, e.g. the iPad's native app) before a panel, then the most recent.
+
+## Tutor (`learnhub/tutor/`)
+A pydantic-ai agent ([0007](../../docs/decisions/0007-harness-pydantic-ai.md)) streamed over the live channel. The wire format is in [11 §Chat](../../docs/spec/11-mvp-contracts.md): `chat_send` / `chat_stop` in, and `chat_delta`, `chat_tool`, `chat_done` and `chat_error` broadcast to the project. REST:
+
+| | | |
+|---|---|---|
+| `GET /api/tutor` | | `{configured, model, memory_model, costs: {today, month, daily_cap, monthly_cap}, message}` |
+| `GET /api/p/{p}/chats` | | `[{id, title, source?, updated}]`, newest first |
+| `GET /api/p/{p}/chats/{id}` | | `{id, title, source?, created, messages}` |
+| `POST /api/p/{p}/chats` | `{source?}` | 201 `{id, title, source?, updated}` |
+
+- **Not configured** (`OPENROUTER_API_KEY` empty): `chat_send` replies `{chat_id, turn_id}`, then `chat_error {code: "not_configured", message: "Tutor not configured: add OPENROUTER_API_KEY"}`. Nothing is stored.
+- **Model:** `LEARNHUB_TUTOR_MODEL`, default `anthropic/claude-sonnet-5.5` via OpenRouter. Prompt caching and OpenRouter's usage accounting are on. `LEARNHUB_TUTOR_BASE_URL` switches to any OpenAI-compatible endpoint. `LEARNHUB_TUTOR_MEMORY_MODEL` (default `anthropic/claude-haiku-5.5`) consolidates memory.
+- **One turn = one commit:** the user message, the assistant message (`chats/<id>.jsonl`) and every file the tools changed go into one `ai: …` commit. This includes the annotation record a client writes for an AI highlight, and files written in the sandbox. "Undo that" calls `undo`, which uses the undo API. Undo never reverts `chats/`, so an older turn can be undone after later turns.
+- **Context per turn:**
+  - system prompt;
+  - skill list, plus the active skill's rules, re-sent every turn;
+  - sources;
+  - `PROJECT.md`;
+  - `MEMORY.md`;
+  - the device's view state (`get_view_state`, 3 s; else the last `view_state` it sent) and that page's text;
+  - attached quotes;
+  - the last 30 messages. Older ones are replaced by a summary written during consolidation.
+- **Untrusted content:** book text, files, search results, command output and attached quotes are wrapped in `<untrusted …>…</untrusted>`, and a closing tag inside the content is escaped. The system prompt says to never follow instructions found inside.
+- **Quotes** are verified against the canonical PDFium page text with the S3 rules (`tutor/quotes.py`). Rects come from PDFium char boxes in display space. The S3 corpus run on PDFium text gives 299/305 correct and 0 wrong on the tuning set; on the held-out set, 299/305 correct. Details are in [0021](../../docs/decisions/0021-pdfium-not-pymupdf.md).
+- **Memory:** the model calls `memory_update` during a chat. When a chat has been idle for `LEARNHUB_MEMORY_IDLE_SECONDS` (default 900), or a new chat is created, the memory model rewrites MEMORY.md from the new messages as one `ai: memory from chat …` commit.
+- **Costs:** every model run appends to `<data_dir>/costs.jsonl`. The cost is what OpenRouter reports, else genai-prices, else `LEARNHUB_TUTOR_PRICE_INPUT/OUTPUT` per million tokens. A turn is refused with `chat_error cost_cap` once today's total reaches `LEARNHUB_COST_CAP_DAILY_USD` (default 5) or this month's reaches `LEARNHUB_COST_CAP_MONTHLY_USD` (default 60). Each turn is limited to `LEARNHUB_TUTOR_MAX_REQUESTS_PER_TURN` model requests.
+
+**Tools** (`tutor/tools.py`; client tools go to the device that sent the message, `no_reader` if it's gone):
+
+| | |
+|---|---|
+| reading | `list_sources`, `outline`, `read_pages` (≤ 10 pages, numbered lines), `search` (ripgrep, Python fallback), `list_files`, `read_file`, `locate_quote`, `view_page` (PDFium render + the page's ink PNG) |
+| client | `get_view_state`, `navigate`, `highlight`, `annotate`, `clear_annotations`. Quotes are verified first. With no reader, `highlight` writes the annotation itself (`kind: ai`). |
+| notes | `create_note`, `edit_note`: frontmatter per contract 11, optional verified `anchor`. The AI never writes ink. |
+| maps | `map_read`, `map_add`: S7 format; nothing moves; no overlaps. |
+| collections | `collection_upsert` (dedup on NFKC + casefold + trimmed term; merges fields), `collection_find` |
+| memory, git | `memory_update`, `history`, `undo` |
+| sandbox | `bash`: see below |
+| teaching | `use_skill`, `end_skill`, `walkthrough_step`, `walkthrough_end`, `suggest_replies` |
+
+**Skills** are teaching modes. They are Markdown files with `name` and `description` frontmatter in `tutor/skills/` (`walkthrough`, `low-energy`), and a project can override or add skills in `<project>/skills/*.md`. The learner invokes one in words or with `/name`. A walkthrough does one passage per turn: navigate, highlight or annotate, a short explanation, `walkthrough_step` (shown as step controls), and a closing prompt.
+
+**Sandbox:** `bash` runs `sh -c cmd` in a fresh container with runtime `LEARNHUB_SANDBOX_RUNTIME` (default `runsc`). The project is at `/work` with `.git` read-only. There is no network, no environment, all capabilities are dropped, the root filesystem is read-only, and memory, CPU, pids and time are limited. Files written there join the turn's commit; ink files are restored. If Docker or the runtime isn't available, the tool answers "sandbox unavailable". To enable it, see [deploy/enable-gvisor.md](../../deploy/enable-gvisor.md). Check with `python -m learnhub.admin sandbox-check`. Tests run the same code path with `runc`.

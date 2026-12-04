@@ -28,6 +28,10 @@ services:
       LEARNHUB_S3_ACCESS_KEY: ${S3_ACCESS_KEY:-}
       LEARNHUB_S3_SECRET_KEY: ${S3_SECRET_KEY:-}
       NO_PROXY: seaweedfs,localhost,127.0.0.1
+      PYDANTIC_AI_NO_BANNER: "1"
+      # the bash tool's sandbox mounts a project from this volume (it stays "unavailable" until gVisor is set up
+      # and the Docker socket is given to this service: deploy/enable-gvisor.md)
+      LEARNHUB_SANDBOX_REPOS_VOLUME: learnhub_repos
     volumes:
       - repos:/data/repos
       - server-data:/data/server

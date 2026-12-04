@@ -23,5 +23,25 @@ Status: accepted · Date: 2026-12-04 · Amends: 0005
 - pypdfium2 package metadata: `BSD-3-Clause, Apache-2.0`; PyMuPDF: `AGPL-3.0` or commercial.
 - `apps/server/tests/test_sources.py` checks sizes on a rotated page.
 
+## Re-run of S3 on PDFium text (M5, 2026-12-04)
+The server verifier (`apps/server/learnhub/tutor/quotes.py`) ports S3's rules to the canonical PDFium page text. `spikes/s3-quote-verification/run_pdfium.py` re-runs both case sets on the 5 books, scored geometrically with PDFium char boxes.
+
+| set | cases | correct | refused | scored wrong |
+|---|---:|---:|---:|---:|
+| `cases.jsonl` (tuning) | 305 | 299 (98.0%) | 6 | 0 |
+| `cases_heldout.jsonl` | 305 | 299 (98.0%) | 4 | 2 |
+
+Neither of the two held-out cases scored wrong is a highlight in a wrong place:
+- **`mcs-short-occurrence-155`:** "king king" with `occurrence: 2`. The occurrence was counted in PyMuPDF's reading order, and PDFium orders that diagram's text differently. The model counts occurrences in the text it is shown, which is the canonical PDFium text, so this is the expected behaviour.
+- **`openstax-calc1-math-297`:** a line of stacked math, highlighted at the right line and x-range. The rect uses the median line height, which leaves the exponents' centres outside it, so the 80% char-overlap score fails.
+
+What the port needed:
+- the effective CropBox comes from `FPDF_GetPageBoundingBox` (`page.get_bbox()`), because `get_cropbox()`/`get_mediabox()` ignore inherited boxes (SICP);
+- `get_text_bounded` text is aligned to PDFium's char stream greedily on non-space chars;
+- lines for rects are found from the geometry, because the bounded text sometimes joins two visual lines;
+- neighbours on the same line are merged when math moves left.
+
+PDFium's text also rejoins hyphenated line breaks itself. Latency: 35 ms median, 280 ms p95, including lazy geometry for each page touched. Repeated quotes on the same pages are about 1 ms.
+
 ## Revisit when
 - PDFium text breaks quote verification noticeably more often than S3 measured.

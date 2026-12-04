@@ -7,6 +7,7 @@ on:
     branches: [main, "mvp/**"]
     paths:
       - "apps/server/**"
+      - "apps/web/src/map/mapFile.ts"
       - "deploy/**"
       - "compose.yaml"
       - ".dockerignore"
@@ -14,6 +15,7 @@ on:
   pull_request:
     paths:
       - "apps/server/**"
+      - "apps/web/src/map/mapFile.ts"
       - "deploy/**"
       - "compose.yaml"
       - ".dockerignore"
@@ -40,6 +42,9 @@ jobs:
         with:
           python-version: "3.12"
           enable-cache: true
+      - uses: actions/setup-node@v4  # the map normalizer cross-check runs apps/web's TypeScript (type stripping)
+        with:
+          node-version: "22"
       - run: uv sync --frozen
       - name: lint
         run: |

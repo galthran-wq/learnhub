@@ -1,0 +1,1138 @@
+"""The tutor's tools (spec 04, adapted to notes per 0017): plain async functions in one list (0008).
+
+Server tools run here; client tools (`get_view_state`, `navigate`, `highlight`, `annotate`, `clear_annotations`) are
+sent with `hub.request` to the device that sent the chat message. Every tool reports `chat_tool` events and returns
+a JSON-able dict; a failure comes back to the model as `{"error": …}` instead of ending the turn.
+
+No `from __future__ import annotations` here: pydantic-ai reads the signatures to build the tool schemas.
+"""
+
+import asyncio
+import contextlib
+import functools
+import html
+import json
+import logging
+import re
+import secrets
+import shutil
+import unicodedata
+from dataclasses import dataclass, field
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field
+from pydantic_ai import BinaryContent, RunContext, Tool, ToolReturn
+
+from ..hub import ToolError
+from ..util import now_iso, slugify
+from ..workspace import BadPath, RecordError, check_path
+from . import maps as mapmod
+from .quotes import display_text
+from .sandbox import SandboxUnavailable
+
+log = logging.getLogger("learnhub.tutor")
+INK_SUFFIXES = (".pkdrawing", ".ink.png", ".ink.json")
+MAX_READ_CHARS = 60_000
+
+
+class ToolFailure(Exception):
+    def __init__(self, message: str, **extra):
+        super().__init__(message)
+        self.extra = extra
+
+
+@dataclass
+class Out:
+    result: Any
+    summary: str | None = None
+    action: str | None = None  # for the commit message ("highlighted p.12")
+
+
+@dataclass
+class Deps:
+    tutor: Any  # harness.Tutor
+    ws: Any  # Workspace
+    turn: Any  # workspace.Turn
+    chat: Any  # chats.Chat
+    turn_id: str
+    device: str | None
+    view_state: dict | None = None
+    tools: list[dict] = field(default_factory=list)
+    actions: list[str] = field(default_factory=list)
+    skill: str | None = None
+    walkthrough: dict | None = None
+    suggestions: list[str] | None = None
+
+    @property
+    def project(self) -> str:
+        return self.ws.project
+
+    async def emit(self, type_: str, payload: dict) -> None:
+        await self.tutor.emit(self.project, type_, {"chat_id": self.chat.id, "turn_id": self.turn_id, **payload})
+
+
+# ------------------------------------------------------------------------------------------------ helpers
+def fence(text: str, **attrs) -> str:
+    """Untrusted content (book text, notes, files, tool output) in a tag the model is told never to obey."""
+    body = text.replace("</untrusted", "<\\/untrusted")
+    a = " ".join(f'{k}="{html.escape(str(v), quote=True)}"' for k, v in attrs.items() if v is not None)
+    return f"<untrusted {a}>\n{body}\n</untrusted>"
+
+
+def _short(v, n: int = 300):
+    if isinstance(v, str):
+        return v if len(v) <= n else v[:n] + f"… [{len(v) - n} more chars]"
+    if isinstance(v, list):
+        return [_short(x, n) for x in v[:20]] + ([f"… {len(v) - 20} more"] if len(v) > 20 else [])
+    if isinstance(v, dict):
+        return {k: _short(x, n) for k, x in v.items()}
+    return v
+
+
+def tool(fn):
+    """chat_tool events around a tool, and errors returned to the model rather than raised."""
+
+    @functools.wraps(fn)
+    async def wrapper(ctx: RunContext[Deps], *args, **kwargs):
+        d = ctx.deps
+        args_shown = _short(json.loads(json.dumps(kwargs, default=str)))
+        rec = {"name": fn.__name__, "args": args_shown, "status": "started"}
+        d.tools.append(rec)
+        await d.emit("chat_tool", rec)
+        try:
+            out = await fn(ctx, *args, **kwargs)
+        except ToolFailure as e:
+            rec.update(status="error", summary=str(e))
+            await d.emit("chat_tool", rec)
+            return {"error": str(e), **e.extra}
+        except ToolError as e:  # a client tool's error (no_reader, timeout, …)
+            rec.update(status="error", summary=e.message)
+            await d.emit("chat_tool", rec)
+            return {"error": e.message, "code": e.code}
+        except (BadPath, ValueError, LookupError, RecordError) as e:
+            msg = getattr(e, "message", None) or str(e) or type(e).__name__
+            if isinstance(e, BadPath):
+                msg = f"bad path {e}"
+            rec.update(status="error", summary=msg)
+            await d.emit("chat_tool", rec)
+            return {"error": msg}
+        except asyncio.CancelledError:
+            rec.update(status="error", summary="stopped")
+            await d.emit("chat_tool", rec)
+            raise
+        except Exception as e:
+            log.exception("tool %s failed", fn.__name__)
+            rec.update(status="error", summary=f"{type(e).__name__}: {e}")
+            await d.emit("chat_tool", rec)
+            return {"error": f"internal error in {fn.__name__}: {type(e).__name__}: {e}"}
+        if not isinstance(out, Out):
+            out = Out(out)
+        rec.update(status="done")
+        if out.summary:
+            rec["summary"] = out.summary
+        if out.action:
+            d.actions.append(out.action)
+        await d.emit("chat_tool", rec)
+        return out.result
+
+    return wrapper
+
+
+def _source_meta(ws, source: str) -> dict:
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", source or ""):
+        raise ToolFailure(f"no source {source!r}; call list_sources")
+    got = ws.read(f"sources/{source}/source.json")
+    if got is None:
+        raise ToolFailure(f"no source {source!r}; call list_sources")
+    return json.loads(got[0])
+
+
+def _page_text(ws, source: str, page: int, meta: dict) -> str:
+    n = meta.get("pages") or 0
+    name = f"{page:0{max(4, len(str(n)))}d}.txt"
+    p = ws.root / "sources" / source / "pages" / name
+    return display_text(p.read_text(encoding="utf-8", errors="replace")) if p.is_file() else ""
+
+
+def _verified_brief(r: dict) -> dict:
+    out = {k: r.get(k) for k in ("status", "page", "occurrence", "reason") if r.get(k) is not None}
+    for k in ("corrected_from", "candidates", "quote", "continued"):
+        if r.get(k):
+            out[k] = r[k] if k != "continued" else {"page": r[k]["page"]}
+    return out
+
+
+async def _verify(d: Deps, source: str, quote: str, page: int | None, occurrence: int | None = None) -> dict:
+    _source_meta(d.ws, source)
+    try:
+        return await d.tutor.pdfs.verify(d.ws, source, quote, page, occurrence)
+    except LookupError as e:
+        raise ToolFailure(str(e)) from e
+
+
+async def _client(d: Deps, type_: str, payload: dict) -> Any:
+    if not d.device:
+        raise ToolError("no_reader", "no reader connected")
+    return await d.tutor.st.hub.request(d.project, d.device, type_, payload, timeout=d.tutor.s.tutor_tool_timeout)
+
+
+def _norm_path(path: str, top: str, ext: str) -> str:
+    p = path.strip().lstrip("/")
+    if not p.startswith(top + "/"):
+        p = f"{top}/{p}"
+    if not p.endswith(ext):
+        p += ext
+    check_path(p)
+    return p
+
+
+def _no_ink(path: str) -> None:
+    if path.endswith(INK_SUFFIXES):
+        raise ToolFailure("ink files are written by the learner only")
+
+
+# ------------------------------------------------------------------------------------------------ reading
+@tool
+async def list_sources(ctx: RunContext[Deps]) -> dict:
+    """List the books (sources) in this project: id, title, page count, status."""
+    base = ctx.deps.ws.root / "sources"
+    out = []
+    if base.is_dir():
+        for f in sorted(base.glob("*/source.json")):
+            with contextlib.suppress(ValueError, OSError):
+                m = json.loads(f.read_text())
+                out.append({k: m.get(k) for k in ("id", "title", "pages", "status")})
+    return Out({"sources": out}, f"{len(out)} sources")
+
+
+@tool
+async def outline(ctx: RunContext[Deps], source: str) -> dict:
+    """The table of contents of a source, with 1-based physical pages.
+
+    Args:
+        source: source id
+    """
+    m = _source_meta(ctx.deps.ws, source)
+    toc = m.get("toc") or []
+    return Out({"source": source, "title": m.get("title"), "pages": m.get("pages"), "toc": toc[:400]},
+               f"{len(toc)} entries")  # fmt: skip
+
+
+@tool
+async def read_pages(ctx: RunContext[Deps], source: str, start: int, end: int | None = None) -> str:
+    """Read the text of pages start..end (at most 10 pages), with numbered lines.
+
+    Args:
+        source: source id
+        start: first page (1-based physical page)
+        end: last page (inclusive); defaults to start
+    """
+    d = ctx.deps
+    m = _source_meta(d.ws, source)
+    n = m.get("pages") or 0
+    end = end or start
+    if not (1 <= start <= n) or end < start:
+        raise ToolFailure(f"pages must be within 1..{n}")
+    end = min(end, start + 9, n)
+    parts, total = [], 0
+    for p in range(start, end + 1):
+        t = _page_text(d.ws, source, p, m)
+        lines = t.rstrip("\n").split("\n")
+        body = "\n".join(f"{i + 1:3d}| {ln}" for i, ln in enumerate(lines))
+        parts.append(f"--- page {p} ---\n{body}")
+        total += len(body)
+        if total > MAX_READ_CHARS:
+            parts.append(f"[stopped after page {p}: too much text]")
+            end = p
+            break
+    txt = fence("\n".join(parts), kind="book", source=source, pages=f"{start}-{end}")
+    return Out(txt, f"p.{start}" if start == end else f"p.{start}–{end}")
+
+
+def _rg_available() -> bool:
+    return shutil.which("rg") is not None
+
+
+@tool
+async def search(
+    ctx: RunContext[Deps],
+    query: str,
+    scope: Literal["all", "sources", "notes", "chats", "maps", "collections", "annotations"] = "all",
+    source: str | None = None,
+    regex: bool = False,
+    limit: int = 40,
+) -> str:
+    """Search the workspace with ripgrep (case-insensitive): book page text, notes, maps, collections,
+    annotations and past chats.
+
+    Args:
+        query: text to find (a literal string unless regex is true)
+        scope: where to look
+        source: limit to one book (implies scope sources)
+        regex: treat query as a regular expression
+        limit: max matches returned
+    """
+    d = ctx.deps
+    root = d.ws.root
+    if source:
+        _source_meta(d.ws, source)
+        paths = [f"sources/{source}/pages"]
+    elif scope == "all":
+        paths = ["."]
+    else:
+        paths = [scope]
+    paths = [p for p in paths if (root / p).exists()]
+    limit = max(1, min(limit, 200))
+    hits: list[tuple[str, int, str]] = []
+    if paths and _rg_available():
+        args = ["rg", "--json", "-i", "--max-count", "20", "--max-columns", "400", "-g", "!.git"]
+        if not regex:
+            args.append("-F")
+        args += ["-e", query, "--", *paths]
+        proc = await asyncio.create_subprocess_exec(
+            *args, cwd=root, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL
+        )
+        out, _ = await proc.communicate()
+        for line in out.decode("utf-8", "replace").splitlines():
+            try:
+                ev = json.loads(line)
+            except ValueError:
+                continue
+            if ev.get("type") != "match":
+                continue
+            dat = ev["data"]
+            path = dat["path"].get("text", "").removeprefix("./")
+            hits.append((path, dat.get("line_number") or 0, dat["lines"].get("text", "").rstrip("\n")))
+    elif paths:
+        pat = re.compile(query if regex else re.escape(query), re.I)
+        for base in paths:
+            for f in sorted((root / base).rglob("*") if (root / base).is_dir() else [root / base]):
+                if ".git" in f.parts or not f.is_file() or f.suffix in (".png", ".pkdrawing", ".jpg"):
+                    continue
+                with contextlib.suppress(OSError, UnicodeDecodeError):
+                    for i, ln in enumerate(f.read_text(encoding="utf-8").splitlines(), 1):
+                        if pat.search(ln):
+                            hits.append((f.relative_to(root).as_posix(), i, ln))
+    hits.sort(key=lambda h: (h[0], h[1]))
+    lines = []
+    for path, ln, text in hits[:limit]:
+        m = re.match(r"sources/([^/]+)/pages/(\d+)\.txt$", path)
+        where = f"{m.group(1)} p.{int(m.group(2))} line {ln}" if m else f"{path}:{ln}"
+        lines.append(f"{where}: {display_text(text).strip()[:300]}")
+    more = f"\n[{len(hits) - limit} more matches]" if len(hits) > limit else ""
+    body = "\n".join(lines) + more if lines else "no matches"
+    return Out(fence(body, kind="search", query=query), f"{len(hits)} matches")
+
+
+@tool
+async def list_files(ctx: RunContext[Deps], prefix: str = "") -> dict:
+    """List files in the workspace (page text files are summarized per source).
+
+    Args:
+        prefix: a folder such as "notes" or "maps/ch03"
+    """
+    try:
+        entries = ctx.deps.ws.tree(prefix)
+    except BadPath as e:
+        raise ToolFailure(f"bad path {prefix!r}") from e
+    files, pages = [], {}
+    for e in entries:
+        m = re.match(r"sources/([^/]+)/pages/", e["path"])
+        if m:
+            pages[m.group(1)] = pages.get(m.group(1), 0) + 1
+        else:
+            files.append(e["path"])
+    return Out({"files": files[:500], "page_text": pages}, f"{len(files)} files")
+
+
+@tool
+async def read_file(ctx: RunContext[Deps], path: str, start_line: int = 1, end_line: int | None = None) -> str:
+    """Read a text file of the workspace (notes, maps, collections, chats, PROJECT.md, MEMORY.md, …).
+
+    Args:
+        path: path relative to the project root, e.g. "notes/ch3/recursion.md"
+        start_line: first line (1-based)
+        end_line: last line (inclusive)
+    """
+    got = ctx.deps.ws.read(path)
+    if got is None:
+        raise ToolFailure(f"no file {path!r}")
+    data = got[0]
+    if b"\0" in data[:4096]:
+        raise ToolFailure(f"{path} is binary")
+    lines = data.decode("utf-8", "replace").split("\n")
+    a = max(1, start_line)
+    b = min(len(lines), end_line or len(lines))
+    body = "\n".join(lines[a - 1 : b])
+    if len(body) > MAX_READ_CHARS:
+        body = body[:MAX_READ_CHARS] + "\n[cut: ask for a line range]"
+    return Out(fence(body, kind="file", path=path, lines=f"{a}-{b} of {len(lines)}"), path)
+
+
+@tool
+async def locate_quote(
+    ctx: RunContext[Deps], source: str, quote: str, page: int | None = None, occurrence: int | None = None
+) -> dict:
+    """Check where a quote is in a book (the same verification highlight and navigate use).
+
+    Args:
+        source: source id
+        quote: text copied from the page
+        page: the page you think it is on (1-based)
+        occurrence: which match on the page when the quote repeats (1-based, reading order)
+    """
+    r = await _verify(ctx.deps, source, quote, page, occurrence)
+    return Out(_verified_brief(r), f"{r['status']}" + (f" p.{r['page']}" if r.get("page") else ""))
+
+
+@tool
+async def view_page(ctx: RunContext[Deps], source: str, page: int, region: list[float] | None = None):
+    """Look at a page as an image (figures, formulas, tables, the learner's handwriting on it).
+
+    Args:
+        source: source id
+        page: 1-based page
+        region: optional [x0, y0, x1, y1] in pt from the page's top-left, to zoom into part of the page
+    """
+    d = ctx.deps
+    _source_meta(d.ws, source)
+    try:
+        png, info = await d.tutor.pdfs.render(d.ws, source, page, region)
+    except LookupError as e:
+        raise ToolFailure(str(e)) from e
+    res = ToolReturn(return_value={"source": source, **info}, content=[BinaryContent(data=png, media_type="image/png")])
+    return Out(res, f"p.{page}" + (" (with ink)" if info.get("ink") else ""))
+
+
+# ------------------------------------------------------------------------------------------------ client tools
+@tool
+async def get_view_state(ctx: RunContext[Deps]) -> dict:
+    """What the learner is looking at now: source, page, visible pages, selection."""
+    r = await _client(ctx.deps, "get_view_state", {})
+    ctx.deps.view_state = r if isinstance(r, dict) else ctx.deps.view_state
+    return Out(r, f"{(r or {}).get('source')} p.{(r or {}).get('page')}" if isinstance(r, dict) else None)
+
+
+@tool
+async def navigate(
+    ctx: RunContext[Deps], source: str, page: int | None = None, quote: str | None = None, occurrence: int | None = None
+) -> dict:
+    """Move the learner's reader to a page, or to a passage (it scrolls there and flashes it).
+
+    Args:
+        source: source id
+        page: 1-based page
+        quote: exact text of the passage on that page (verified first)
+        occurrence: which match when the quote repeats on the page
+    """
+    d = ctx.deps
+    meta = _source_meta(d.ws, source)
+    payload: dict = {"source": source}
+    note = None
+    if quote:
+        r = await _verify(d, source, quote, page, occurrence)
+        if r["status"] in ("ok", "corrected"):
+            payload.update(page=r["page"], quote=r["quote"], prefix=r.get("prefix"), suffix=r.get("suffix"),
+                           rects=r.get("rects"))  # fmt: skip
+            if r["status"] == "corrected":
+                note = f"the quote is on p.{r['page']} (not p.{r.get('corrected_from')})"
+        else:
+            if page is None:
+                raise ToolFailure(f"quote {r['status']}: {r['reason']}", verification=_verified_brief(r))
+            payload["page"] = page
+            note = f"went to p.{page} without highlighting: quote {r['status']} ({r['reason']})"
+    elif page is not None:
+        payload["page"] = page
+    else:
+        raise ToolFailure("give a page or a quote")
+    if not 1 <= payload["page"] <= (meta.get("pages") or 0):
+        raise ToolFailure(f"page out of range 1..{meta.get('pages')}")
+    res = await _client(d, "navigate", payload)
+    out = {"ok": True, "page": payload["page"], "client": res}
+    if note:
+        out["note"] = note
+    return Out(out, f"{source} p.{payload['page']}")
+
+
+@tool
+async def highlight(
+    ctx: RunContext[Deps],
+    source: str,
+    quote: str,
+    page: int | None = None,
+    occurrence: int | None = None,
+    color: str = "violet",
+    note: str | None = None,
+) -> dict:
+    """Highlight a passage in the book (an AI highlight the learner can remove with one tap). Verified first.
+
+    Args:
+        source: source id
+        quote: exact text of the passage (one sentence is usually right)
+        page: the page it is on (1-based)
+        occurrence: which match when the quote repeats on the page
+        color: highlight colour
+        note: a short comment shown with the highlight
+    """
+    d = ctx.deps
+    r = await _verify(d, source, quote, page, occurrence)
+    if r["status"] not in ("ok", "corrected"):
+        raise ToolFailure(f"not highlighted: quote {r['status']} ({r['reason']})", verification=_verified_brief(r))
+    path = f"annotations/{source}.jsonl"
+    payload = {"source": source, "quote": r["quote"], "page": r["page"], "color": color,
+               "prefix": r.get("prefix"), "suffix": r.get("suffix"), "rects": r.get("rects")}  # fmt: skip
+    if note:
+        payload["note"] = note
+    d.turn.expected.add(path)  # the client writes the annotation record; it joins this turn's commit
+    try:
+        res = await _client(d, "highlight", payload)
+        ann_id = (res or {}).get("annotation_id") if isinstance(res, dict) else None
+        shown = True
+    except ToolError as e:
+        if e.code != "no_reader":
+            raise
+        # nobody is reading: write the annotation ourselves so it's there next time
+        ann_id = "ann_" + secrets.token_hex(8)
+        anchor = {"page": r["page"], "quote": r["quote"], "prefix": r.get("prefix"), "suffix": r.get("suffix"),
+                  "rects": r.get("rects")}  # fmt: skip
+        rec = {"kind": "ai", "color": color, "anchor": {k: v for k, v in anchor.items() if v}, "created": now_iso(),
+               "author": "ai"}  # fmt: skip
+        if note:
+            rec["comment"] = note
+        await d.turn.records(path, [{"op": "add", "id": ann_id, "record": rec}])
+        shown = False
+    finally:
+        d.turn.expected.discard(path)
+    out = {"ok": True, "annotation_id": ann_id, "page": r["page"], "status": r["status"]}
+    if not shown:
+        out["note"] = "no reader connected: saved, the learner will see it when they open the book"
+    if r["status"] == "corrected":
+        out["corrected_from"] = r.get("corrected_from")
+    return Out(out, f"p.{r['page']}", f"highlighted {source} p.{r['page']}")
+
+
+class Span(BaseModel):
+    page: int
+    quote: str
+
+
+class AnnotateItem(BaseModel):
+    kind: Literal["arrow", "brace", "underline", "margin_note"]
+    span: Span | None = Field(default=None, description="brace, underline")
+    at: Span | None = Field(default=None, description="margin_note")
+    from_: Span | None = Field(default=None, alias="from", description="arrow start")
+    to: Span | None = Field(default=None, description="arrow end")
+    label: str | None = None
+    text: str | None = Field(default=None, description="margin_note text")
+
+    model_config = {"populate_by_name": True}
+
+
+@tool
+async def annotate(ctx: RunContext[Deps], source: str, items: list[AnnotateItem]) -> dict:
+    """Draw transient marks on the learner's pages: arrows between passages, braces over a block, underlines,
+    margin notes. They are not saved; clear them with clear_annotations. Quotes are verified first.
+
+    Args:
+        source: source id
+        items: marks; each names its passages by {page, quote}
+    """
+    d = ctx.deps
+    send, unverified = [], []
+    for it in items:
+        raw = it.model_dump(by_alias=True, exclude_none=True)
+        ok = True
+        for key in ("span", "at", "from", "to"):
+            sp = raw.get(key)
+            if not sp:
+                continue
+            r = await _verify(d, source, sp["quote"], sp["page"])
+            if r["status"] in ("ok", "corrected"):
+                raw[key] = {"page": r["page"], "quote": r["quote"]}
+            else:
+                ok = False
+                unverified.append({"kind": it.kind, "quote": sp["quote"], "status": r["status"], "reason": r["reason"]})
+        if ok:
+            send.append(raw)
+    if not send:
+        raise ToolFailure("no mark could be placed", unverified=unverified)
+    res = await _client(d, "annotate", {"source": source, "items": send})
+    out = {"ok": True, "drawn": len(send), "client": res}
+    if unverified:
+        out["unverified"] = unverified
+    return Out(out, f"{len(send)} marks")
+
+
+@tool
+async def clear_annotations(ctx: RunContext[Deps], source: str) -> dict:
+    """Remove the transient marks (arrows, braces, margin notes) from the learner's pages.
+
+    Args:
+        source: source id
+    """
+    res = await _client(ctx.deps, "clear_annotations", {"source": source})
+    return Out({"ok": True, "client": res})
+
+
+# ------------------------------------------------------------------------------------------------ notes
+_FM = re.compile(r"^---\n(.*?)\n---\n?", re.S)
+
+
+def parse_note(text: str) -> tuple[dict, str]:
+    m = _FM.match(text)
+    if not m:
+        return {}, text
+    meta: dict = {}
+    for line in m.group(1).splitlines():
+        k, sep, v = line.partition(":")
+        if not sep or not k.strip() or k.startswith((" ", "#")):
+            continue
+        v = v.strip()
+        try:
+            meta[k.strip()] = json.loads(v) if v[:1] in '{["' or v in ("true", "false", "null") else v
+        except ValueError:
+            meta[k.strip()] = v
+    return meta, text[m.end() :]
+
+
+def render_note(meta: dict, body: str) -> bytes:
+    lines = ["---"]
+    for k in ("title", "created", "updated", "author", "anchor"):
+        if k in meta and meta[k] is not None:
+            v = meta[k]
+            lines.append(f"{k}: {json.dumps(v, ensure_ascii=False) if k in ('title', 'anchor') else v}")
+    for k, v in meta.items():
+        if k not in ("title", "created", "updated", "author", "anchor") and v is not None:
+            lines.append(f"{k}: {json.dumps(v, ensure_ascii=False) if not isinstance(v, str) else json.dumps(v)}")
+    lines.append("---")
+    return ("\n".join(lines) + "\n" + body.lstrip("\n").rstrip() + "\n").encode()
+
+
+class AnchorIn(BaseModel):
+    source: str
+    page: int
+    quote: str
+
+
+async def _anchor(d: Deps, a: AnchorIn) -> dict:
+    r = await _verify(d, a.source, a.quote, a.page)
+    if r["status"] not in ("ok", "corrected"):
+        raise ToolFailure(f"anchor quote {r['status']}: {r['reason']}", verification=_verified_brief(r))
+    out = {"source": a.source, "page": r["page"], "quote": r["quote"]}
+    if r.get("prefix"):
+        out["prefix"] = r["prefix"]
+    if r.get("suffix"):
+        out["suffix"] = r["suffix"]
+    return out
+
+
+@tool
+async def create_note(
+    ctx: RunContext[Deps],
+    title: str,
+    body: str,
+    folder: str = "",
+    slug: str | None = None,
+    anchor: AnchorIn | None = None,
+) -> dict:
+    """Write a new note: notes/<folder>/<slug>.md, Markdown with $math$, code, images and lh:// links.
+
+    Args:
+        title: the note's title
+        body: Markdown body (no frontmatter, no top-level title heading needed)
+        folder: folder under notes/, e.g. "ch03" (created if missing)
+        slug: file name without .md (default: from the title)
+        anchor: pin the note to a passage {source, page, quote}
+    """
+    d = ctx.deps
+    folder = folder.strip().strip("/").removeprefix("notes/").strip("/")
+    base = slug or slugify(title, "note")
+    base = slugify(base, "note")
+    path = None
+    for n in range(1, 50):
+        cand = f"notes/{folder + '/' if folder else ''}{base}{'' if n == 1 else f'-{n}'}.md"
+        check_path(cand)
+        if d.ws.read(cand) is None and cand not in d.turn.paths:
+            path = cand
+            break
+    if path is None:
+        raise ToolFailure("could not find a free file name")
+    now = now_iso()
+    meta = {"title": title.strip(), "created": now, "updated": now, "author": "ai"}
+    if anchor:
+        meta["anchor"] = await _anchor(d, anchor)
+    await d.turn.put(path, render_note(meta, body), if_none_match="*")
+    return Out({"ok": True, "path": path, "link": f"lh://note/{path.removeprefix('notes/')}",
+                "anchor": meta.get("anchor")}, path, f"note {path}")  # fmt: skip
+
+
+class Replacement(BaseModel):
+    find: str = Field(description="exact text in the note body")
+    replace: str
+
+
+@tool
+async def edit_note(
+    ctx: RunContext[Deps],
+    path: str,
+    body: str | None = None,
+    replacements: list[Replacement] | None = None,
+    append: str | None = None,
+    title: str | None = None,
+    anchor: AnchorIn | None = None,
+) -> dict:
+    """Change a note: replace the whole body, replace exact snippets, append text, retitle, or re-pin it.
+
+    Args:
+        path: the note's path, e.g. "notes/ch03/recursion.md"
+        body: new Markdown body (replaces everything below the frontmatter)
+        replacements: exact find/replace edits in the body, applied in order (each find must occur once)
+        append: Markdown appended at the end
+        title: new title
+        anchor: pin to this passage {source, page, quote}
+    """
+    d = ctx.deps
+    path = _norm_path(path, "notes", ".md")
+    _no_ink(path)
+    got = d.ws.read(path)
+    if got is None:
+        raise ToolFailure(f"no note {path}")
+    meta, text = parse_note(got[0].decode("utf-8", "replace"))
+    if body is not None:
+        text = body
+    for rp in replacements or []:
+        c = text.count(rp.find)
+        if c != 1:
+            raise ToolFailure(f"{'not found' if c == 0 else f'{c} matches'} for find text {rp.find[:60]!r}")
+        text = text.replace(rp.find, rp.replace)
+    if append:
+        text = text.rstrip() + "\n\n" + append.strip() + "\n"
+    if title:
+        meta["title"] = title.strip()
+    if anchor:
+        meta["anchor"] = await _anchor(d, anchor)
+    meta["updated"] = now_iso()
+    meta.setdefault("author", "you")
+    await d.turn.put(path, render_note(meta, text))
+    return Out({"ok": True, "path": path}, path, f"edited {path}")
+
+
+# ------------------------------------------------------------------------------------------------ maps
+class MapNode(BaseModel):
+    label: str
+    id: str | None = Field(default=None, description="optional id to refer to this node in edges")
+    near: str | None = Field(default=None, description="place below this existing element id")
+    links: list[str] | None = Field(default=None, description="lh://source/…?page=N&q=…, lh://note/…, lh://map/…")
+    color: str | None = None
+
+
+class MapEdge(BaseModel):
+    from_: str = Field(alias="from")
+    to: str
+    label: str | None = None
+
+    model_config = {"populate_by_name": True}
+
+
+@tool
+async def map_read(ctx: RunContext[Deps], path: str) -> dict:
+    """Read a map: its nodes (id, label, box, link) and edges.
+
+    Args:
+        path: e.g. "maps/ch03.excalidraw" or "ch03"
+    """
+    path = _norm_path(path, "maps", ".excalidraw")
+    got = ctx.deps.ws.read(path)
+    if got is None:
+        raise ToolFailure(f"no map {path}")
+    title, els, _, skel = mapmod.parse_scene(got[0].decode())
+    desc = mapmod.describe_scene(title, els)
+    return Out({"path": path, **desc}, f"{len(desc['nodes'])} nodes")
+
+
+@tool
+async def map_add(
+    ctx: RunContext[Deps],
+    path: str,
+    nodes: list[MapNode],
+    edges: list[MapEdge] | None = None,
+    title: str | None = None,
+) -> dict:
+    """Add boxes and arrows to a map (created if missing). Nothing already on the map moves; new boxes go to free
+    space near `near` (or right of everything). Edges may connect new and existing ids.
+
+    Args:
+        path: e.g. "maps/ch03.excalidraw" or "ch03"
+        nodes: boxes to add
+        edges: arrows to add between element ids
+        title: the map's title (for a new map)
+    """
+    d = ctx.deps
+    path = _norm_path(path, "maps", ".excalidraw")
+    got = d.ws.read(path)
+    if got is None:
+        map_title, els, app_state = title or path.rsplit("/", 1)[-1].removesuffix(".excalidraw"), [], {}
+    else:
+        map_title, els, app_state, skel = mapmod.parse_scene(got[0].decode())
+        if skel:
+            raise ToolFailure("this map hasn't been opened in the app yet (skeleton format); open it once first")
+        if title:
+            map_title = title
+    warnings = []
+    node_dicts = []
+    for n in nodes:
+        nd = n.model_dump()
+        links = []
+        for link in n.links or []:
+            lh = mapmod.parse_link(link)
+            if lh is None:
+                warnings.append(f"ignored link {link!r}")
+                continue
+            a = lh.get("anchor")
+            if a and (a.get("quote") or {}).get("exact"):
+                try:
+                    r = await _verify(d, a["source"], a["quote"]["exact"], a.get("page"))
+                except ToolFailure as e:
+                    warnings.append(str(e))
+                    continue
+                if r["status"] in ("ok", "corrected"):
+                    a["page"], a["quote"] = r["page"], {"exact": r["quote"]}
+                else:
+                    a.pop("quote")
+                    warnings.append(f"link quote {r['status']} for {n.label!r}: linked to the page only")
+            links.append(lh)
+        nd["links"] = links
+        node_dicts.append(nd)
+    edge_dicts = [{"from": e.from_, "to": e.to, "label": e.label} for e in edges or []]
+    try:
+        all_els, placed = mapmod.add_to_scene(els, node_dicts, edge_dicts)
+    except ValueError as e:
+        raise ToolFailure(str(e)) from e
+    await d.turn.put(path, mapmod.serialize_scene(map_title, all_els, app_state).encode())
+    out = {"ok": True, "path": path, "link": f"lh://map/{path.removeprefix('maps/')}", "added": placed}
+    if warnings:
+        out["warnings"] = warnings
+    return Out(out, f"{len(placed)} nodes, {len(edge_dicts)} edges", f"map {path}")
+
+
+# ------------------------------------------------------------------------------------------------ collections
+def norm_term(term: str) -> str:
+    """Dedup key: NFKC, casefold, whitespace collapsed, surrounding punctuation dropped."""
+    t = unicodedata.normalize("NFKC", term).casefold()
+    t = " ".join(t.split())
+    return t.strip(" .,;:!?¡¿\"'«»“”‘’()[]{}-–—")
+
+
+class Seen(BaseModel):
+    source: str
+    page: int
+    quote: str
+
+
+class CollectionItem(BaseModel):
+    term: str
+    translation: str | None = None
+    gloss: str | None = None
+    example: str | None = None
+    tags: list[str] | None = None
+    first_seen: Seen | None = None
+
+
+def _collection_path(name: str) -> str:
+    n = slugify(name.removeprefix("collections/").removesuffix(".jsonl"), "items")
+    return f"collections/{n}.jsonl"
+
+
+def _read_records(ws, path: str) -> list[dict]:
+    got = ws.read(path)
+    out = []
+    if got:
+        for ln in got[0].decode("utf-8", "replace").splitlines():
+            with contextlib.suppress(ValueError):
+                r = json.loads(ln)
+                if isinstance(r, dict):
+                    out.append(r)
+    return out
+
+
+@tool
+async def collection_upsert(ctx: RunContext[Deps], name: str, items: list[CollectionItem]) -> dict:
+    """Add items to a collection such as "vocab" (collections/<name>.jsonl). An item whose term matches an existing
+    one (ignoring case, spacing and punctuation) is merged: empty fields are filled, tags are combined, the first
+    sighting is kept.
+
+    Args:
+        name: collection name, e.g. "vocab"
+        items: the items
+    """
+    d = ctx.deps
+    path = _collection_path(name)
+    existing = {norm_term(r.get("term", "")): r for r in _read_records(d.ws, path) if r.get("term")}
+    ops, added, merged = [], [], []
+    for it in items:
+        key = norm_term(it.term)
+        if not key:
+            continue
+        new = it.model_dump(exclude_none=True)
+        if "first_seen" in new:
+            s = new["first_seen"]
+            with contextlib.suppress(ToolFailure):
+                r = await _verify(d, s["source"], s["quote"], s["page"])
+                if r["status"] in ("ok", "corrected"):
+                    s["page"], s["quote"] = r["page"], r["quote"]
+        cur = existing.get(key)
+        if cur is None:
+            rid = "col_" + secrets.token_hex(6)
+            rec = {**new, "term": it.term.strip(), "added": now_iso(), "author": "ai"}
+            ops.append({"op": "add", "id": rid, "record": rec})
+            existing[key] = {"id": rid, **rec}
+            added.append(it.term)
+            continue
+        patch = {}
+        for k, v in new.items():
+            if k == "term":
+                continue
+            if k == "tags":
+                tags = list(dict.fromkeys([*(cur.get("tags") or []), *v]))
+                if tags != (cur.get("tags") or []):
+                    patch["tags"] = tags
+            elif k == "first_seen":
+                if not cur.get("first_seen"):
+                    patch[k] = v
+            elif not cur.get(k):
+                patch[k] = v
+        if patch:
+            ops.append({"op": "update", "id": cur["id"], "record": patch})
+            cur.update(patch)
+        merged.append(it.term)
+    if ops:
+        await d.turn.records(path, ops)
+    return Out({"ok": True, "path": path, "added": added, "merged": merged},
+               f"{len(added)} added, {len(merged)} merged", f"{len(added) + len(merged)} items in {path}")  # fmt: skip
+
+
+@tool
+async def collection_find(ctx: RunContext[Deps], name: str, query: str = "", limit: int = 50) -> dict:
+    """Find items in a collection by term, translation, gloss or tag (empty query: the latest items).
+
+    Args:
+        name: collection name, e.g. "vocab"
+        query: text to look for
+        limit: max items
+    """
+    path = _collection_path(name)
+    recs = _read_records(ctx.deps.ws, path)
+    q = norm_term(query)
+    if q:
+
+        def hit(r):
+            hay = " ".join(str(r.get(k) or "") for k in ("term", "translation", "gloss", "example"))
+            return q in norm_term(hay) or q in [norm_term(t) for t in r.get("tags") or []]
+
+        recs = [r for r in recs if hit(r)]
+        recs.sort(key=lambda r: norm_term(r.get("term", "")) != q)
+    else:
+        recs = recs[::-1]
+    return Out({"path": path, "count": len(recs), "items": recs[: max(1, min(limit, 200))]}, f"{len(recs)} items")
+
+
+# ------------------------------------------------------------------------------------------------ memory
+def replace_section(text: str, section: str, content: str) -> str:
+    """Replace the body of `## <section>` (matched case-insensitively by prefix), or add the section at the end."""
+    lines = text.rstrip("\n").split("\n")
+    want = section.strip().lstrip("#").strip().lower()
+    start = None
+    for i, ln in enumerate(lines):
+        if ln.startswith("## ") and ln[3:].strip().lower().startswith(want):
+            start = i
+            break
+    body = content.strip("\n").split("\n")
+    if start is None:
+        return "\n".join([*lines, "", f"## {section.strip().lstrip('#').strip()}", *body]) + "\n"
+    end = next((j for j in range(start + 1, len(lines)) if lines[j].startswith("## ")), len(lines))
+    return "\n".join([*lines[: start + 1], *body, *([""] if end < len(lines) else []), *lines[end:]]) + "\n"
+
+
+@tool
+async def memory_update(ctx: RunContext[Deps], section: str, content: str) -> dict:
+    """Rewrite one section of MEMORY.md (curated, not a log): "How to teach me", "Position", "Concepts",
+    "Misconceptions", "Next session", "Goal & contract".
+
+    Args:
+        section: the section heading (without ##)
+        content: the section's new full content
+    """
+    d = ctx.deps
+    got = d.ws.read("MEMORY.md")
+    text = got[0].decode("utf-8", "replace") if got else "# Memory\n"
+    new = replace_section(text, section, content)
+    if len(new) > 12_000:
+        raise ToolFailure("MEMORY.md would exceed 12000 characters; condense it")
+    await d.turn.put("MEMORY.md", new.encode())
+    return Out({"ok": True}, section, "memory")
+
+
+# ------------------------------------------------------------------------------------------------ sandbox
+async def _status(ws) -> dict[str, str | None]:
+    out = await ws.git("status", "--porcelain", "-z", "--untracked-files=all", check=False)
+    paths = {}
+    items = out.split("\0")
+    i = 0
+    while i < len(items):
+        it = items[i]
+        if len(it) > 3:
+            code, p = it[:2], it[3:]
+            if code[0] == "R":
+                i += 1  # skip the rename source
+            paths[p] = ws.sha(p) if (ws.root / p).is_file() else None
+        i += 1
+    return paths
+
+
+@tool
+async def bash(ctx: RunContext[Deps], cmd: str) -> dict:
+    """Run a shell command in a sandbox: the project is the working directory (/work), no network, about a minute
+    of time. Python 3 is there; use it for plots and SVG. Files you write become part of this turn.
+
+    Args:
+        cmd: the command (sh -c)
+    """
+    d = ctx.deps
+    before = await _status(d.ws)
+    try:
+        res = await d.tutor.sandbox.run(d.project, d.ws.root, cmd)
+    except SandboxUnavailable as e:
+        raise ToolFailure(f"sandbox unavailable: {e}") from e
+    after = await _status(d.ws)
+    changed = []
+    for p, sha in after.items():
+        if before.get(p, "<absent>") != sha:
+            changed.append((p, sha))
+    for p in before:
+        if p not in after and (d.ws.root / p).exists() is False and before[p] is not None:
+            changed.append((p, None))
+    ink = [p for p, _ in changed if p.endswith(INK_SUFFIXES)]
+    if ink:  # ink is the learner's: put it back as it was
+        tracked = set((await d.ws.git("ls-files", "-z", "--", *ink)).split("\0")) - {""}
+        for p in ink:
+            if p in tracked:
+                await d.ws.git("checkout", "-q", "HEAD", "--", p, check=False)
+            else:
+                (d.ws.root / p).unlink(missing_ok=True)
+        changed = [(p, s) for p, s in changed if p not in ink]
+    if changed:
+        await d.turn.adopt(changed)
+    out = {"exit_code": res.exit_code, "output": fence(res.output, kind="command-output"),
+           "changed": [p for p, _ in changed]}  # fmt: skip
+    if res.timed_out:
+        out["timed_out"] = True
+    if ink:
+        out["refused"] = f"ink files are the learner's; restored {ink}"
+    return Out(out, f"exit {res.exit_code}" + (", timed out" if res.timed_out else ""),
+               f"bash ({len(changed)} files)" if changed else None)  # fmt: skip
+
+
+# ------------------------------------------------------------------------------------------------ git
+@tool
+async def history(ctx: RunContext[Deps], limit: int = 10) -> dict:
+    """Recent commits of the workspace (your turns are `ai: …`), newest first.
+
+    Args:
+        limit: how many
+    """
+    items = await ctx.deps.ws.history(max(1, min(limit, 50)))
+    return Out({"commits": [{**c, "commit": c["commit"][:10]} for c in items]})
+
+
+@tool
+async def undo(ctx: RunContext[Deps], commit: str | None = None) -> dict:
+    """Undo a change: reverts a commit (default: your most recent turn that changed something other than the chat).
+    The conversation itself is kept.
+
+    Args:
+        commit: commit id from history (optional)
+    """
+    d = ctx.deps
+    if not commit:
+        for c in await d.ws.history(40):
+            if c["author"] == "ai" and any(not f.startswith("chats/") for f in c["files"]):
+                commit = c["commit"]
+                break
+        if not commit:
+            raise ToolFailure("nothing of mine to undo")
+    info = await d.ws.undo(commit)
+    return Out({"ok": True, "undone": info["message"], "files": info["files"]}, info["message"], None)
+
+
+# ------------------------------------------------------------------------------------------------ skills, UI
+@tool
+async def use_skill(ctx: RunContext[Deps], name: str) -> str:
+    """Switch to a teaching mode (skill) and get its rules. It stays active in this chat until it ends.
+
+    Args:
+        name: the skill name, e.g. "walkthrough" or "low-energy"
+    """
+    d = ctx.deps
+    skills = d.tutor.skills(d.ws)
+    s = skills.get(name)
+    if s is None:
+        raise ToolFailure(f"no skill {name!r}; available: {', '.join(sorted(skills))}")
+    d.skill = s.name
+    return Out(f"Skill {s.name} is active. Follow these rules:\n\n{s.body}", s.name)
+
+
+@tool
+async def end_skill(ctx: RunContext[Deps]) -> dict:
+    """Leave the current teaching mode (back to the default)."""
+    d = ctx.deps
+    d.skill = None
+    if d.walkthrough:
+        d.walkthrough = {**d.walkthrough, "active": False}
+    return Out({"ok": True})
+
+
+@tool
+async def walkthrough_step(ctx: RunContext[Deps], step: int, total: int, title: str | None = None) -> dict:
+    """Mark this turn as one step of a walkthrough; the UI shows "Step n of total" with Back/Next controls.
+
+    Args:
+        step: this step's number (1-based)
+        total: number of steps
+        title: 2-5 word title of the step
+    """
+    d = ctx.deps
+    d.walkthrough = {"active": True, "step": max(1, step), "total": max(step, total)}
+    if title:
+        d.walkthrough["title"] = title
+    d.skill = d.skill or "walkthrough"
+    return Out({"ok": True}, f"step {step}/{total}")
+
+
+@tool
+async def walkthrough_end(ctx: RunContext[Deps]) -> dict:
+    """End the walkthrough (the step controls go away)."""
+    d = ctx.deps
+    prev = d.walkthrough or {}
+    d.walkthrough = {"active": False, **{k: v for k, v in prev.items() if k in ("step", "total")}}
+    d.skill = None
+    return Out({"ok": True})
+
+
+@tool
+async def suggest_replies(ctx: RunContext[Deps], replies: list[str]) -> dict:
+    """Offer up to 4 short replies the learner can tap (e.g. "Next", "Explain more").
+
+    Args:
+        replies: short reply texts
+    """
+    ctx.deps.suggestions = [r.strip()[:60] for r in replies if r.strip()][:4]
+    return Out({"ok": True})
+
+
+ALL = [
+    list_sources, outline, read_pages, search, list_files, read_file, locate_quote, view_page,
+    get_view_state, navigate, highlight, annotate, clear_annotations,
+    create_note, edit_note, map_read, map_add, collection_upsert, collection_find, memory_update,
+    bash, history, undo, use_skill, end_skill, walkthrough_step, walkthrough_end, suggest_replies,
+]  # fmt: skip
+TOOLS = [Tool(f, takes_ctx=True) for f in ALL]

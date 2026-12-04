@@ -1,5 +1,5 @@
 # 0011: Teaching strategies are pluggable data
-Status: accepted · Date: 2026-12-03
+Status: accepted, amended 2026-12-04 (MVP): teaching modes are **skills**, Markdown files with `name` and `description` frontmatter (`apps/server/learnhub/tutor/skills/`, overridable in `<project>/skills/`). The learner invokes them from the chat in words or as `/name`; there is no picker. The active skill's rules are re-sent every turn until it ends. The MVP ships `walkthrough` and `low-energy`; the default teaching rules are in the system prompt. · Date: 2026-12-03
 
 ## Context
 - Research favours structured tutors that ask questions and give hints over assistants that answer everything (Bastani −17% on the unassisted exam; Kestin, Eedi).

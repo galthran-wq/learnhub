@@ -22,6 +22,8 @@ from .auth import AuthStore, Session, client_ip, token_from
 from .blobs import BlobStore, make_store
 from .config import Settings, get_settings
 from .hub import Conn, Hub
+from .tutor import chats as chatmod
+from .tutor.harness import Tutor
 from .util import now_iso, slugify
 from .workspace import (
     PROJECT_ID,
@@ -54,6 +56,10 @@ class UndoIn(BaseModel):
     commit: str
 
 
+class ChatIn(BaseModel):
+    source: str | None = Field(default=None, max_length=63)
+
+
 class State:
     def __init__(self, s: Settings):
         self.s = s
@@ -64,6 +70,7 @@ class State:
         self.workspaces: dict[str, Workspace] = {}
         self.tasks: set[asyncio.Task] = set()
         self.create_lock = asyncio.Lock()
+        self.tutor = Tutor(self)
 
     def spawn(self, coro) -> asyncio.Task:
         t = asyncio.create_task(coro)
@@ -107,6 +114,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         st.spawn(_startup_blobs(st))
         st.spawn(_resume_sources(st))
         yield
+        for h in list(st.tutor.idle.values()):
+            h.cancel()
         for t in list(st.tasks):
             t.cancel()
         for ws in st.workspaces.values():
@@ -472,6 +481,32 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 yield chunk
 
         return StreamingResponse(body(), status_code=status, headers=headers, media_type="application/pdf")
+
+    # --- tutor: chats (the turns themselves run over the live channel) ------------------------------------------
+    @app.get("/api/tutor")
+    def tutor_status(_: Session = auth):
+        return st.tutor.status()
+
+    @app.get("/api/p/{project}/chats")
+    def list_chats(project: str, _: Session = auth):
+        return chatmod.list_chats(ws_of(project))
+
+    @app.get("/api/p/{project}/chats/{chat_id}")
+    def get_chat(project: str, chat_id: str, _: Session = auth):
+        ws = ws_of(project)
+        chat = chatmod.load(ws, chat_id) if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", chat_id) else None
+        if chat is None:
+            raise HTTPException(404, "no such chat")
+        return chat.public()
+
+    @app.post("/api/p/{project}/chats", status_code=201)
+    async def new_chat(project: str, body: ChatIn | None = None, _: Session = auth):
+        ws = ws_of(project)
+        try:
+            chat = await st.tutor.create_chat(ws, (body.source if body else None) or None)
+        except LookupError as e:
+            raise HTTPException(400, str(e)) from e
+        return chat.summary()
 
     # --- live channel -------------------------------------------------------------------------------------------
     @app.get("/api/p/{project}/devices")

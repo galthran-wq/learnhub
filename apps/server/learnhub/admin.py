@@ -5,6 +5,7 @@ python -m learnhub.admin totp-setup [--secret BASE32]     prints an otpauth:// U
 python -m learnhub.admin totp-disable
 python -m learnhub.admin sessions
 python -m learnhub.admin revoke SESSION_ID
+python -m learnhub.admin sandbox-check [PROJECT]                runs `uname -a` in the bash tool's sandbox
 """
 
 import argparse
@@ -26,8 +27,12 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("sessions")
     rp = sub.add_parser("revoke")
     rp.add_argument("session_id")
+    sc = sub.add_parser("sandbox-check")
+    sc.add_argument("project", nargs="?", help="mount this project (default: the first one)")
     a = p.parse_args(argv)
 
+    if a.cmd == "sandbox-check":
+        return sandbox_check(a.project)
     store = AuthStore(get_settings())
     if a.cmd == "set-password":
         if a.password_stdin:
@@ -54,6 +59,27 @@ def main(argv: list[str] | None = None) -> int:
     elif a.cmd == "revoke":
         print("revoked" if store.revoke(a.session_id) else "no such session")
     return 0
+
+
+def sandbox_check(project: str | None) -> int:
+    """Run `uname -a; id` in the sandbox the `bash` tool uses (gVisor reports its own kernel)."""
+    import asyncio
+
+    from .tutor.sandbox import Sandbox, SandboxUnavailable
+
+    s = get_settings()
+    projects = sorted(p.name for p in s.repos_dir.iterdir() if (p / ".git").is_dir()) if s.repos_dir.is_dir() else []
+    project = project or (projects[0] if projects else None)
+    if project is None:
+        print("no project to mount; create one first", file=sys.stderr)
+        return 1
+    try:
+        r = asyncio.run(Sandbox(s).run(project, s.repos_dir / project, "uname -a; id; ls /work | head -5"))
+    except SandboxUnavailable as e:
+        print(f"sandbox unavailable: {e}", file=sys.stderr)
+        return 1
+    print(f"runtime {s.sandbox_runtime}, image {s.sandbox_image}, exit {r.exit_code}\n{r.output}")
+    return 0 if r.exit_code == 0 else 1
 
 
 if __name__ == "__main__":
