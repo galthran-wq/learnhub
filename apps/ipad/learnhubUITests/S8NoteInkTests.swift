@@ -594,7 +594,7 @@ final class S8OverlayTests: S8NoteInkBase {
             let m1 = m0
             let from = m1.win(CGPoint(x: s0[0].midX, y: s0[0].midY)), to = m1.win(CGPoint(x: s0[0].midX + delta.x, y: s0[0].midY + delta.y))
             let o = app.coordinate(withNormalizedOffset: .zero)
-            o.withOffset(CGVector(dx: from.x, dy: from.y)).press(forDuration: 0.4, thenDragTo: o.withOffset(CGVector(dx: to.x, dy: to.y)),
+            o.withOffset(CGVector(dx: from.x, dy: from.y)).press(forDuration: 0.05, thenDragTo: o.withOffset(CGVector(dx: to.x, dy: to.y)),
                                                                  withVelocity: XCUIGestureVelocity(rawValue: 200), thenHoldForDuration: 0.3)
             sleep(1)
             shot("s8-overlay-5-\(label)-moved")
@@ -660,6 +660,46 @@ final class S8OverlayTests: S8NoteInkBase {
             XCTAssertLessThanOrEqual(e, Self.absTol)
         }
         attachJSON(d, name: "s8-overlay-5-dump.json")
+    }
+
+    /// Control for goal 5: the same synthesized lasso + drag on the S6 canvas page, an ordinary PKCanvasView
+    /// (drawing recognizer on the canvas, zoomScale 1). Tells "lasso + synthetic touches" apart from "our routing".
+    @MainActor
+    func test5b_LassoControlPlainCanvas() throws {
+        app = XCUIApplication()
+        app.launchArguments = ["-uiTestDebug", "-canvas", "-uiTestResetCanvas"]
+        app.launch()
+        XCTAssertTrue(app.textFields["dbgCmd"].waitForExistence(timeout: 40))
+        sleep(4)
+        cmd("select none")
+        cmd("input any")
+        cmd("tool pen 4 #FF00FF")
+        var d = cmd("dump")
+        let f = rect(d["pageFrameWin"])
+        let k = f.width / 768
+        let win = { (p: CGPoint) in CGPoint(x: f.minX + p.x * k, y: f.minY + p.y * k) }
+        let a = CGPoint(x: 560, y: 960), b = CGPoint(x: 660, y: 990)
+        drag(win(a), win(b))
+        sleep(1)
+        d = cmd("dump")
+        let s0 = (d["strokes"] as? [[String: Any]] ?? []).map { rect($0["path"]) }
+        XCTAssertEqual(s0.count, 1)
+        cmd("tool lasso")
+        let loop = [CGPoint(x: 530, y: 930), CGPoint(x: 700, y: 930), CGPoint(x: 700, y: 1015), CGPoint(x: 530, y: 1015), CGPoint(x: 530, y: 932)]
+        let ok = EventPath.drag(loop.map(win), duration: 1.2)
+        usleep(800_000)
+        shot("s8-control-lasso-selected")
+        let from = win(CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2)), to = win(CGPoint(x: (a.x + b.x) / 2 - 60, y: (a.y + b.y) / 2 - 40))
+        let o = app.coordinate(withNormalizedOffset: .zero)
+        o.withOffset(CGVector(dx: from.x, dy: from.y)).press(forDuration: 0.05, thenDragTo: o.withOffset(CGVector(dx: to.x, dy: to.y)),
+                                                             withVelocity: XCUIGestureVelocity(rawValue: 200), thenHoldForDuration: 0.3)
+        sleep(1)
+        shot("s8-control-lasso-moved")
+        d = cmd("dump")
+        let s1 = (d["strokes"] as? [[String: Any]] ?? []).map { rect($0["path"]) }
+        let moved = s1.count == 1 && s0.count == 1 ? [Double(s1[0].minX - s0[0].minX), Double(s1[0].minY - s0[0].minY)] : []
+        measurements["5b-control"] = ["synthesized": ok, "before": s0.map { arr($0) }, "after": s1.map { arr($0) }, "moved": moved] as [String: Any]
+        // Report only: the verdict for goal 5 is test5's.
     }
 
     /// Goal 6 (iPad side): seeded ink saved; every marker's ink offset measured on screen for the PC job.

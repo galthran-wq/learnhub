@@ -76,6 +76,11 @@ final class CanvasDebug: NSObject, UITextFieldDelegate {
         case "input":
             c.applyInputPolicy(any: p.count > 1 && p[1] == "any")
             done(["inputAny": c.inputAny])
+        case "tool" where p.count > 1 && p[1] == "lasso":
+            // S8 control: PencilKit's lasso on a plain canvas (recognizer on the canvas, zoomScale 1).
+            c.ink.tool = PKLassoTool()
+            c.ink.becomeFirstResponder()
+            done(["tool": "lasso"])
         case "tool":
             let w = p.count > 2 ? CGFloat(Double(p[2]) ?? 2) : 2
             let color = p.count > 3 ? UIColor(hex: p[3]) : .black
