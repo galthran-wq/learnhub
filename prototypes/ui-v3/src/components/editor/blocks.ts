@@ -5,7 +5,7 @@ import { ReactNodeViewRenderer } from "@tiptap/react";
 import { ImageView } from "./ImageView";
 import { uid } from "@/lib/utils";
 
-const BLOCKS = ["paragraph", "heading", "blockquote", "bulletList", "orderedList", "codeBlock", "image", "imageRow", "blockMath", "tutorBlock", "drawing", "horizontalRule"];
+const BLOCKS = ["paragraph", "heading", "blockquote", "bulletList", "orderedList", "codeBlock", "image", "imageRow", "blockMath", "tutorBlock", "horizontalRule"];
 
 // Every top-level block gets a stable id (data-bid), so ink can be anchored to it.
 export const BlockIds = Extension.create({

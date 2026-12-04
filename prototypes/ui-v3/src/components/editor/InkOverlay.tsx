@@ -22,10 +22,10 @@ export function InkOverlay({ host, strokes, onChange, tool }: Props) {
   useLayoutEffect(() => {
     const el = host.current; if (!el) return;
     const local = (ev: PointerEvent): [number, number, number] => { const r = el.getBoundingClientRect(); const z = r.width / (el.offsetWidth || 1) || 1; return [(ev.clientX - r.left) / z, (ev.clientY - r.top) / z, ev.pressure || 0.5]; };
-    const touch = (e: TouchEvent) => { if ([...e.touches].some(t => (t as any).touchType === "stylus") && !(e.target as HTMLElement).closest("[data-drawing-block]")) e.preventDefault(); };
+    const touch = (e: TouchEvent) => { if ([...e.touches].some(t => (t as any).touchType === "stylus")) e.preventDefault(); };
     const down = (e: PointerEvent) => {
       const t = e.target as HTMLElement;
-      if (t.closest("[data-drawing-block],[data-image-tools],[data-resize],#note-tail,[data-ink-ui]")) return;
+      if (t.closest("[data-image-tools],[data-resize],[data-ink-ui]")) return;
       const pen = e.pointerType === "pen", alt = e.pointerType === "mouse" && e.altKey;
       const wantLasso = (pen && toolRef.current === "lasso") || (alt && e.shiftKey);
       if (!pen && !alt) { if (selRef.current.length) setSel([]); return; }

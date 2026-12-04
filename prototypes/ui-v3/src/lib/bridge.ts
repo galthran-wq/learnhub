@@ -8,29 +8,6 @@ type Bridge = {
 };
 export const bridge: Bridge = { book: null, cite: () => {}, currentPage: () => 1 };
 
-// pen stroke that started in the empty space under a note; the new drawing block picks it up
-export const pendingPen: { current: null | { pointerId: number; x: number; y: number; pressure: number } } = { current: null };
-
-const cache = new Map<string, Promise<string>>();
-// render a region of a book page (fractions of the page) to a PNG data URL
-export function renderRegion(page: number, rect: [number, number, number, number], widthPx = 720): Promise<string> {
-  const key = `${page}:${rect.join(",")}:${widthPx}`;
-  if (!cache.has(key)) cache.set(key, (async () => {
-    const book = bridge.book; if (!book) return "";
-    const p = await book.doc.getPage(page);
-    const v1 = p.getViewport({ scale: 1 });
-    const scale = widthPx / (rect[2] * v1.width);
-    const vp = p.getViewport({ scale });
-    const c = document.createElement("canvas");
-    c.width = Math.round(rect[2] * vp.width); c.height = Math.round(rect[3] * vp.height);
-    const ctx = c.getContext("2d")!;
-    ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, c.width, c.height);
-    await p.render({ canvasContext: ctx, viewport: vp, transform: [1, 0, 0, 1, -rect[0] * vp.width, -rect[1] * vp.height] }).promise;
-    return c.toDataURL("image/png");
-  })());
-  return cache.get(key)!;
-}
-
 // a small generated plot used as the sample "image" (frames on the stack per call depth)
 export function samplePlot(): string {
   const c = document.createElement("canvas"); c.width = 520; c.height = 300; const g = c.getContext("2d")!;

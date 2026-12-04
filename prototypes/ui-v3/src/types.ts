@@ -3,30 +3,29 @@ import type { InkStroke } from "@/components/editor/InkOverlay";
 export type Color = "yellow" | "green" | "blue" | "pink";
 export type Rect = [number, number, number, number]; // x, y, w, h as fractions of the page
 export type Highlight = { id: string; page: number; rects: Rect[]; color: Color; note: string; text: string; author: "you" | "tutor"; created: number };
-export type Note = { id: string; title: string; meta: string; html: string; page?: number; markerY?: number; mine?: boolean; excerpt?: string; kind?: "note" | "walkthrough" | "notebook"; chapter?: string; ink?: InkStroke[] };
-export type ChatItem = { id: string; role: "user" | "tutor" | "action" | "step"; content: ReactNode; quotes?: Quote[]; undo?: () => void; undone?: boolean };
+
+// A note: one block document. It can be anchored to a spot in the book (a passage or just a place in the margin)
+// and lives in a folder.
+export type Anchor = { book: string; page: number; y: number; quote?: string; rects?: Rect[] };
+export type Note = { id: string; title: string; html: string; ink?: InkStroke[]; folder: string | null; anchor: Anchor | null; author: "you" | "tutor"; created: number };
+export type Folder = { id: string; name: string; parent: string | null };
+
 export type Quote = { text: string; page: number };
+export type ChatItem = { id: string; role: "user" | "tutor" | "action" | "step"; content?: ReactNode; quotes?: Quote[]; undo?: () => void; undone?: boolean; step?: number; suggestions?: string[] };
+export type Chat = { id: string; title: string; created: number; items: ChatItem[] };
 
-// AI drawing on a page, in page fractions
-export type Drawing =
-  | { id: string; page: number; kind: "circle"; rect: Rect; label?: string }
-  | { id: string; page: number; kind: "arrow"; from: [number, number]; to: [number, number]; label?: string };
+// AI annotations refer to text only; the reader computes the geometry from the text layer.
+export type QuoteRef = { page: number; text: string };
+export type Ann =
+  | { id: string; kind: "arrow"; from: QuoteRef; to: QuoteRef; label?: string }
+  | { id: string; kind: "bracket"; at: QuoteRef; through?: string; label?: string }
+  | { id: string; kind: "underline"; at: QuoteRef }
+  | { id: string; kind: "margin"; at: QuoteRef; text: string };
 
-// the one card the tutor shows in the margin next to a passage
-export type Card = {
-  id: string;
-  kind: "ask" | "answer" | "step";
-  page: number;
-  y: number; // fraction of page height
-  quotes?: Quote[];
-  title?: string;
-  body?: ReactNode;
-  suggestions?: string[];
-  actions?: { label: string; run: () => void; primary?: boolean }[];
-  busy?: boolean;
-};
+type DOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
+export type AnnSpec = DOmit<Ann, "id">;
 
-export type View = "home" | "book" | "note" | "map" | "notebook";
+export type View = "home" | "book" | "note" | "map";
 export type Place = { view: View; ref?: string; title: string };
 
 export const COLOR_BG: Record<Color, string> = { yellow: "var(--color-hl-yellow)", green: "var(--color-hl-green)", blue: "var(--color-hl-blue)", pink: "var(--color-hl-pink)" };

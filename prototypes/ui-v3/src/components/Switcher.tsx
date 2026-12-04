@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import * as Popover from "@radix-ui/react-popover";
-import { BookOpen, BookText, ChevronDown, FileText, Home, Map as MapIcon, Search } from "lucide-react";
+import { BookOpen, ChevronDown, FileText, Folder, Home, Map as MapIcon, Search } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { Place } from "@/types";
 
-export type SwitchItem = Place & { group: string; hint?: string; indent?: number };
+export type SwitchItem = Place & { group: string; hint?: string; indent?: number; label?: boolean };
 
-const icon = (p: Place) => p.view === "book" ? <BookOpen /> : p.view === "map" ? <MapIcon /> : p.view === "notebook" ? <BookText /> : p.view === "home" ? <Home /> : <FileText />;
+const icon = (p: Place & { label?: boolean }) => p.label ? <Folder /> : p.view === "book" ? <BookOpen /> : p.view === "map" ? <MapIcon /> : p.view === "home" ? <Home /> : <FileText />;
 
 // One calm document switcher instead of tabs: title + dropdown, also ⌘K.
 export function Switcher({ current, items, recent, onPick }: { current: Place; items: SwitchItem[]; recent: Place[]; onPick: (p: Place) => void }) {
@@ -22,10 +22,10 @@ export function Switcher({ current, items, recent, onPick }: { current: Place; i
   const list = useMemo(() => {
     const ql = q.trim().toLowerCase();
     const rec: SwitchItem[] = recent.filter(r => !(r.view === current.view && r.ref === current.ref)).slice(0, 3).map(r => ({ ...r, group: "Recent" }));
-    const all: SwitchItem[] = [...(ql ? [] : rec), ...items].filter(i => !ql || i.title.toLowerCase().includes(ql));
+    const all: SwitchItem[] = [...(ql ? [] : rec), ...items].filter(i => !ql ? true : !i.label && i.title.toLowerCase().includes(ql));
     return all;
   }, [q, items, recent, current]);
-  const pick = (p: Place) => { setOpen(false); onPick(p); };
+  const pick = (p: SwitchItem) => { if (p.label) return; setOpen(false); onPick(p); };
   return (
     <Popover.Root open={open} onOpenChange={setOpen}>
       <Popover.Trigger asChild>
@@ -48,7 +48,7 @@ export function Switcher({ current, items, recent, onPick }: { current: Place; i
                 {(i === 0 || list[i - 1].group !== it.group) && <div className="px-2.5 pb-1 pt-2 text-[11px] font-medium uppercase tracking-wide text-stone-400">{it.group}</div>}
                 <button data-switch={it.title} onClick={() => pick(it)} onMouseEnter={() => setIdx(i)}
                   style={{ paddingLeft: 10 + (q ? 0 : (it.indent ?? 0) * 18) }}
-                  className={cn("flex w-full items-center gap-2.5 rounded-lg py-1.5 pr-2.5 text-left text-[13.5px] [&_svg]:size-4 [&_svg]:text-stone-400", i === idx && "bg-stone-100")}>
+                  className={cn("flex w-full items-center gap-2.5 rounded-lg py-1.5 pr-2.5 text-left text-[13.5px] [&_svg]:size-4 [&_svg]:text-stone-400", i === idx && !it.label && "bg-stone-100", it.label && "cursor-default font-medium text-stone-500")}>
                   {!q && (it.indent ?? 0) > 0 && <span className="-ml-1 mr-0.5 h-4 w-2 border-b border-l border-stone-300" style={{ borderBottomLeftRadius: 4, marginTop: -8 }} />}
                   {icon(it)}<span className="min-w-0 flex-1 truncate">{it.title}</span>{(it as SwitchItem).hint ? <span className="text-[12px] text-stone-400">{(it as SwitchItem).hint}</span> : null}
                 </button>

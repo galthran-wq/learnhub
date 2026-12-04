@@ -1,14 +1,16 @@
 import { useEffect, useRef, useState } from "react";
-import { ChevronDown, ChevronRight, FileText, Map as MapIcon, ListChecks, Brain, Upload, Plus, Layers } from "lucide-react";
+import { ChevronDown, ChevronRight, FileText, FolderPlus, Map as MapIcon, ListChecks, Brain, Upload, Plus, Layers } from "lucide-react";
+import { NotesTree } from "@/components/Folders";
 import { MAP_TREE, countSubmaps, type MapNode } from "@/lib/maps";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { renderThumb, type Book } from "@/lib/pdf";
-import type { Note } from "@/types";
+import type { Folder, Note } from "@/types";
 
-type Props = { book: Book | null; lastPage: number; notes: Note[]; onOpenBook: () => void; onOpenNote: (id: string) => void; onOpenMap: (name: string) => void; onNewNote: () => void; onOpenMemory: () => void; onMock: () => void };
+type Props = { book: Book | null; lastPage: number; notes: Note[]; folders: Folder[]; onOpenBook: () => void; onOpenNote: (id: string) => void; onOpenMap: (name: string) => void; onNewNote: () => void; onNewFolder: (name: string, parent: string | null) => void; onMoveNote: (note: string, folder: string | null) => void; onOpenMemory: () => void; onMock: () => void };
 
-export function Home({ book, lastPage, notes, onOpenBook, onOpenNote, onOpenMap, onNewNote, onOpenMemory, onMock }: Props) {
+export function Home({ book, lastPage, notes, folders, onOpenBook, onOpenNote, onOpenMap, onNewNote, onNewFolder, onMoveNote, onOpenMemory, onMock }: Props) {
+  const [adding, setAdding] = useState<null | string>(null);
   const thumb = useRef<HTMLDivElement>(null);
   useEffect(() => { if (book && thumb.current) renderThumb(book.doc, thumb.current, 168); }, [book]);
   const total = book?.sizes.length ?? 244;
@@ -40,8 +42,9 @@ export function Home({ book, lastPage, notes, onOpenBook, onOpenNote, onOpenMap,
           </div>
         </Section>
 
-        <Section title="Notes" action={<Button size="sm" variant="ghost" onClick={onNewNote}><Plus />New note</Button>}>
-          <Rows>{notes.map(n => <Row key={n.id} icon={<FileText />} title={n.title} meta={n.meta} onClick={() => onOpenNote(n.id)} />)}</Rows>
+        <Section title="Notes" action={<><Button size="sm" variant="ghost" id="new-folder" onClick={() => setAdding("root")}><FolderPlus />New folder</Button><Button size="sm" variant="ghost" id="home-new-note" onClick={onNewNote}><Plus />New note</Button></>}>
+          <Rows><NotesTree folders={folders} notes={notes} onOpen={onOpenNote} onMove={onMoveNote} onNewFolder={onNewFolder} adding={adding} setAdding={setAdding} /></Rows>
+          <p className="mt-2 text-[12.5px] text-stone-500">Notes anchored to a passage also appear as cards in the book's margin. Select text and choose New note, or click the margin, to write one there.</p>
         </Section>
 
         <Section title="Maps" action={<Button size="sm" variant="ghost" onClick={onMock}><Plus />New map</Button>}>

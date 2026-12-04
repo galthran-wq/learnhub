@@ -1,6 +1,6 @@
 # UI sketch v3
 
-Clickable mock of the learnhub interface: Vite + React + TypeScript + Tailwind, shadcn-style components (Radix), lucide icons, pdf.js, Excalidraw (MIT). Scripted tutor; nothing is saved.
+Clickable mock of the learnhub interface: Vite + React + TypeScript + Tailwind, shadcn-style components (Radix), lucide icons, pdf.js, Excalidraw (MIT). Scripted tutor; nothing is saved. The ? button in the top bar lists what to try.
 
 ```
 npm install

@@ -5,12 +5,13 @@ import StarterKit from "@tiptap/starter-kit";
 import Placeholder from "@tiptap/extension-placeholder";
 import { Mathematics } from "@tiptap/extension-mathematics";
 import { Markdown } from "@tiptap/markdown";
-import { Bold, Code, Heading2, Italic, List, PenLine, Sigma, Quote as QuoteIcon, Heading1, ListOrdered, Image as ImageIcon, SquareCode, Minus, Pilcrow, Superscript, Columns2 } from "lucide-react";
+import { TrailingNode } from "@tiptap/extensions";
+import { Bold, Code, Heading2, Italic, List, Sigma, Quote as QuoteIcon, Heading1, ListOrdered, Image as ImageIcon, SquareCode, Minus, Pilcrow, Superscript, Columns2 } from "lucide-react";
 import "katex/dist/katex.min.css";
-import { Citation, DrawingBlock, TutorBlock } from "./extensions";
+import { Citation, TutorBlock } from "./extensions";
 import { BlockIds, Figure, ImageRow } from "./blocks";
 import { InkOverlay, type InkStroke, type InkTool } from "./InkOverlay";
-import { bridge, pendingPen, samplePlot, STACK_SVG } from "@/lib/bridge";
+import { bridge, samplePlot, STACK_SVG } from "@/lib/bridge";
 import { cn } from "@/lib/utils";
 
 export type NoteEditorHandle = { addQuote: (q: { text: string; page: number }) => void; getMarkdown: () => string; editor: Editor | null };
@@ -24,7 +25,6 @@ const SLASH: SlashItem[] = [
   { id: "h2", label: "Subheading", hint: "Smaller title", icon: <Heading2 />, run: e => e.chain().focus().toggleHeading({ level: 3 }).run() },
   { id: "bullets", label: "Bulleted list", hint: "", icon: <List />, run: e => e.chain().focus().toggleBulletList().run() },
   { id: "numbers", label: "Numbered list", hint: "", icon: <ListOrdered />, run: e => e.chain().focus().toggleOrderedList().run() },
-  { id: "drawing", label: "Drawing", hint: "Sketch with the Pencil; add images and snippets", icon: <PenLine />, run: e => e.chain().focus().insertContent([{ type: "drawing", attrs: { height: 300 } }, { type: "paragraph" }]).run() },
   { id: "math", label: "Math block", hint: "LaTeX, e.g. T(n) = T(n-1) + 1", icon: <Sigma />, run: e => e.chain().focus().insertBlockMath({ latex: "T(n) = T(n-1) + 1" }).run() },
   { id: "inline", label: "Inline math", hint: "Or type $x^2$ in a sentence", icon: <Superscript />, run: e => e.chain().focus().insertInlineMath({ latex: "x^2" }).run() },
   { id: "quote", label: "Quote", hint: "", icon: <QuoteIcon />, run: e => e.chain().focus().toggleBlockquote().run() },
@@ -57,7 +57,7 @@ export const NoteEditor = forwardRef<NoteEditorHandle, Props>(function NoteEdito
       Placeholder.configure({ placeholder: ({ node }) => node.type.name === "paragraph" ? (placeholder ?? "Write, or type / for blocks") : "" }),
       Mathematics.configure({ inlineOptions: { onClick: openMath("inline") }, blockOptions: { onClick: openMath("block") } }),
       Markdown,
-      Citation, TutorBlock, DrawingBlock,
+      Citation, TutorBlock, TrailingNode,
     ],
     content: html,
     editorProps: {
@@ -113,20 +113,15 @@ export const NoteEditor = forwardRef<NoteEditorHandle, Props>(function NoteEdito
     },
   }), [editor]);
 
-  // Pencil (or Alt + mouse) in the empty space under the note starts a drawing there
-  const onTailDown = (e: React.PointerEvent) => {
-    if (!editor || !(e.pointerType === "pen" || (e.pointerType === "mouse" && e.altKey))) { if (e.target === e.currentTarget) editor?.commands.focus("end"); return; }
-    e.preventDefault();
-    pendingPen.current = { pointerId: e.pointerId, x: e.clientX, y: e.clientY + 0, pressure: e.pressure };
-    editor.chain().insertContentAt(editor.state.doc.content.size, [{ type: "drawing", attrs: { height: 300, fresh: true } }, { type: "paragraph" }]).run();
-  };
+  // a click in the empty space under the note puts the cursor at the end (the Pencil writes there like anywhere else)
+  const onTailDown = (e: React.PointerEvent) => { if (e.pointerType === "mouse" && !e.altKey && e.target === e.currentTarget) { e.preventDefault(); editor?.commands.focus("end"); } };
 
   useEffect(() => () => { setSlash(null); }, []);
 
   return (
     <div className="relative">
       {editor && (
-        <BubbleMenu editor={editor} shouldShow={({ editor, from, to }) => from !== to && !editor.isActive("drawing") && !editor.isActive("citation")}>
+        <BubbleMenu editor={editor} shouldShow={({ editor, from, to }) => from !== to && !editor.isActive("citation")}>
           <div className="flex items-center gap-0.5 rounded-lg border border-stone-200 bg-white p-0.5 shadow-lg" id="format-bar">
             {([
               ["bold", <Bold />, () => editor.chain().focus().toggleBold().run(), "Bold (⌘B)"],
@@ -143,11 +138,11 @@ export const NoteEditor = forwardRef<NoteEditorHandle, Props>(function NoteEdito
       )}
       <div ref={wrap} className="relative -mx-12 px-12" id="note-body">
         <EditorContent editor={editor} />
+        <div id="note-tail" onPointerDown={onTailDown} className="min-h-[220px] cursor-text" />
         {editor && <InkOverlay host={wrap} strokes={ink} onChange={onInkChange} tool={tool} />}
       </div>
-      <div id="note-tail" onPointerDown={onTailDown} className="min-h-[160px] cursor-text" title="Write here with the Pencil to start a drawing" />
       <div className="mt-2 flex items-center gap-3 border-t border-stone-100 pt-3 text-[12px] text-stone-400">
-        <span>Type / for blocks · the Pencil writes anywhere (mouse: Alt+drag) · lasso to move ink (long-press, or Alt+Shift+drag)</span>
+        <span>Type / for blocks · the Pencil writes anywhere on the note (mouse: Alt+drag) · lasso to move ink (long-press, or Alt+Shift+drag)</span>
         <div className="flex-1" />
         <button id="show-md" onClick={() => setShowMd(s => !s)} className="hover:text-stone-700">{showMd ? "Hide" : "Show"} stored Markdown</button>
       </div>
