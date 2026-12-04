@@ -25,7 +25,7 @@ Each file is one decision: why we made it, what else we considered, and what wou
 | [0014](0014-ios-builds-in-cloud.md) | iOS builds on cloud CI, distributed via TestFlight | accepted |
 | [0015](0015-licensing-and-borrowing.md) | Licence MIT; borrow ideas, not code | accepted |
 | [0016](0016-no-database-files-and-object-store.md) | No database in v1; threads and page text as files; PDFs in an S3 store (SeaweedFS) | accepted |
-| [0017](0017-artifacts-are-paged-documents.md) | Artifacts are paged documents with flow and canvas pages | proposed |
+| [0017](0017-artifacts-are-paged-documents.md) | Artifacts are paged documents with flow and canvas pages | accepted |
 
 ## Template
 ```markdown

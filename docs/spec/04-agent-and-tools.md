@@ -27,6 +27,7 @@ These are plain Python functions in one tool list (pydantic-ai tools) and are in
 | `highlight` | `source, quote, page?, occurrence?, color?, note?` | server verifies the quote (§Quote verification), writes the annotation and notifies the client |
 | `navigate` | `source, page? \| annotation? \| quote?` | client: jumps, and keeps a "← back" stack |
 | `create_artifact` / `edit_artifact` | `slug, body_md, anchors?` / `slug, patch` | server |
+| `canvas_add` / `canvas_get` | `artifact, page, {type, x, y, w, h, md\|src\|anchor}` returns `{id, element}` / the page JSON | server (writes the file; an open iPad canvas updates) |
 | `attach` | `artifact, anchor` | server |
 | `open_artifact` | `slug` | client |
 | `view_page` | `source, page, region?` returns an image (figures, handwriting) | server (PyMuPDF render) |

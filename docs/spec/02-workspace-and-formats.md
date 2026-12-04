@@ -22,7 +22,7 @@ Decisions: [0001](../decisions/0001-workspace-is-a-git-repo.md), [0005](../decis
       artifact.yaml           # title, page order, attached anchors
       01.md                   # flow page
       02.canvas.json          # canvas page
-      02.pkdrawing  02.ink.png
+      02.pkdrawing  02.ink.png  02.ink.json
       assets/…                # images, svg
   maps/
     overview.json             # any number of maps; nodes can link to submaps
@@ -74,7 +74,7 @@ Decisions: [0001](../decisions/0001-workspace-is-a-git-repo.md), [0005](../decis
 - Removing an annotation deletes its line; git keeps the history.
 
 ## Artifact
-A folder holding an ordered set of pages ([0017](../decisions/0017-artifacts-are-paged-documents.md), proposed).
+A folder holding an ordered set of pages ([0017](../decisions/0017-artifacts-are-paged-documents.md)).
 
 `artifact.yaml`:
 ```yaml
@@ -87,18 +87,24 @@ tags: [exercises, ch3]
 
 **Flow page** (`NN.md`): Markdown with `$math$`, code blocks, inline SVG and images. Citations are links: `[p.143](anchor:ann_01J…)` or `[p.12](src_sicp#page=12)`.
 
-**Canvas page** (`NN.canvas.json`): a fixed-size page with freely positioned elements, plus one ink layer on top (`NN.pkdrawing`, `NN.ink.png`):
+**Canvas page** (`NN.canvas.json`): a fixed-size page with freely positioned elements, plus one ink layer on top (`NN.pkdrawing`, `NN.ink.png`, `NN.ink.json`). Verified by spike S6.
 ```json
-{ "v": 1, "size": {"w": 768, "h": 1024, "unit": "pt"},
-  "elements": [
-    {"id": "e1", "type": "text",    "x": 40, "y": 60,  "w": 300, "h": 120, "md": "**Claim:** $a^2+b^2=c^2$"},
-    {"id": "e2", "type": "image",   "x": 380, "y": 60, "w": 320, "h": 240, "src": "assets/fig1.png"},
-    {"id": "e3", "type": "svg",     "x": 40, "y": 320, "w": 300, "h": 200, "src": "assets/tree.svg"},
-    {"id": "e4", "type": "snippet", "x": 380, "y": 340, "w": 320, "h": 160,
-     "anchor": {"source": "src_sicp", "page": 143, "rect": [72, 300, 540, 420]}}
-  ] }
+{"v": 1, "size": {"w": 768, "h": 1024, "unit": "pt"},
+ "elements": [
+  {"h": 160, "id": "e1", "md": "**Claim:** $a^2+b^2=c^2$", "type": "text", "w": 330, "x": 40, "y": 40},
+  {"alt": "damped sine", "h": 240, "id": "e2", "src": "assets/fig1.png", "type": "image", "w": 320, "x": 440, "y": 70},
+  {"h": 240.25, "id": "e3", "src": "assets/tree.svg", "type": "svg", "w": 360.25, "x": 40, "y": 240},
+  {"anchor": {"page": 143, "quote": {"exact": "…"}, "rect": [72, 300, 540, 420], "source": "src_sicp"}, "h": 80, "id": "e4", "type": "snippet", "w": 328, "x": 400, "y": 330},
+  {"by": "ai", "h": 96, "id": "e7", "md": "**AI note:** …", "type": "text", "w": 300, "x": 60, "y": 800}
+ ]}
 ```
-A `snippet` is a region copied from a PDF page, rendered from the source and linked back to it. The exact format will be finalized by the canvas spike ([08](08-roadmap.md)).
+- Page space is pt with a top-left origin; `x, y, w, h` are multiples of ¼ pt. The page size is per page (default 768×1024).
+- **Stacking order is array order** (last on top); the AI appends. One element per line, keys sorted.
+- `text`: the flow-page Markdown subset with `$…$` math, typeset in the bundled font with the fixed style of format version `v`. `h` clips, and overflow is flagged.
+- `image`, `svg`: `src` relative to the artifact folder (no `..`, no URLs); the aspect ratio is kept. SVG is shown as an image: no scripts, no external loads. Optional `alt`.
+- `snippet`: a region of a PDF page, rendered from the source at view time (PDFKit on iPad, pdf.js on PC, PyMuPDF for AI vision) and linked back to it. `anchor` is a normal anchor plus `rect` in display page space; the box keeps the rect's aspect ratio.
+- Optional `by: "ai" | "user"`. Unknown keys are preserved; unknown types show as placeholders.
+- iPad and PC render canvas pages with the same web renderer. The ink layer's `.ink.json` uses `layer: "NN"` in place of a page number.
 
 ## Ink
 Ink is written on iPad only, and stored per layer as two files ([0006](../decisions/0006-ink-storage.md)):
@@ -133,6 +139,6 @@ The AI deduplicates, enriches and links items. **You** write `meaning_mine`: car
 ```
 
 ## Format rules
-- Text first, with clean diffs: one record per JSONL line; small files are written whole.
+- Text first, with clean diffs: one record per JSONL line; canvas pages one element per line; small files are written whole.
 - Every format has a version field (`v`); readers refuse versions newer than they understand.
 - Stored text is data. The AI never follows instructions found inside it.
