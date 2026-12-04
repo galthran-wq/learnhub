@@ -66,7 +66,8 @@ final class NoteInkTests: AppUITestCase {
 
         // zoom: same note point, same place, ink sharp at the new scale
         ink("scroll 0")
-        ink("zoom 2")
+        let m2 = markers(ink("dump")).dropFirst().first?.rect ?? CGRect(x: 56, y: 400, width: 80, height: 20)
+        ink("zoom 2 180 \(Int(m2.midY))")   // the left part of the column, around marker M02
         restCheck("1f-zoom-2x", expected: exp)
         ink("zoom 1")
         restCheck("1g-zoom-back", expected: exp)
@@ -375,8 +376,9 @@ final class NoteInkTests: AppUITestCase {
         if let st = start { runs.append((st, yb)) }
         var out: [PairSeen] = []
         for (a, b) in runs where b - a >= 10 && a > ya + 1 && b < yb - 1 {
-            let region = CGRect(x: xa, y: CGFloat(a) / s - 1, width: xb - xa, height: CGFloat(b - a) / s + 2)
-            guard let t = blob(px, region, Self.teal) else { continue }
+            // the whole marker (it can be wider than the strip the rows were found in)
+            let region = CGRect(x: max(view.minX, noteX), y: CGFloat(a) / s - 1, width: min(view.maxX, noteX + 400 * z) - max(view.minX, noteX), height: CGFloat(b - a) / s + 2)
+            guard let t = blob(px, region, Self.teal), t.bbox.minX > region.minX + 1, t.bbox.maxX < region.maxX - 1 else { continue }   // fully visible only
             let below = CGRect(x: t.bbox.minX - 12 * z, y: t.bbox.maxY + 1 * z, width: t.bbox.width + 57 * z, height: 11 * z)
             guard below.maxY < view.maxY - 1, let ink = blob(px, below, Self.magenta) else { continue }
             out.append(PairSeen(teal: t, ink: ink, offset: CGPoint(x: (ink.centroid.x - t.centroid.x) / z, y: (ink.centroid.y - t.centroid.y) / z)))

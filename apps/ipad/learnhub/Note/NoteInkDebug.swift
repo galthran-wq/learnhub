@@ -9,7 +9,7 @@ import WebKit
 ///   dump                 geometry of both layers, strokes, markers, input state, files
 ///   seed [W]             a magenta stroke under every marker (y = marker bottom + 5), as in spike S8
 ///   scroll Y|bottom      note y at the top of the view
-///   zoom F               F x the fit zoom, centred
+///   zoom F [X Y]         F x the fit zoom, centred on note point (X, Y) (default: the view centre)
 ///   insert N             N paragraphs at the top of the note (text above the ink)
 ///   move I DX DY         translate stroke I (the model change a lasso drag makes)
 ///   tool pen|lasso       the canvas's tool (the palette is hidden in UI tests)
@@ -46,7 +46,8 @@ extension NoteInkLayer {
             guard let sv = webView?.scrollView else { return done(["error": "no web view"]) }
             let f = CGFloat(Double(arg(1) ?? "1") ?? 1)
             let b = sv.bounds.size
-            let center = NoteGeometry(zoom: sv.zoomScale, contentOffset: sv.contentOffset).notePoint(CGPoint(x: b.width / 2, y: b.height / 2))
+            var center = NoteGeometry(zoom: sv.zoomScale, contentOffset: sv.contentOffset).notePoint(CGPoint(x: b.width / 2, y: b.height / 2))
+            if let x = arg(2).flatMap(Double.init), let y = arg(3).flatMap(Double.init) { center = CGPoint(x: x, y: y) }
             sv.setZoomScale(min(max(fitZoom * f, sv.minimumZoomScale), sv.maximumZoomScale), animated: false)
             var o = NoteGeometry.offset(showing: center, at: CGPoint(x: b.width / 2, y: b.height / 2), zoom: sv.zoomScale)
             o.x = min(max(o.x, 0), max(0, sv.contentSize.width - b.width))
