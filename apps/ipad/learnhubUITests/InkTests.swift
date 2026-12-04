@@ -164,14 +164,15 @@ final class InkTests: InkTestCase {
             XCTAssertEqual(arr(modelBounds(pageInfo(2), red: 1, green: 0)), arr(xModel), "X model changed at \(z)x")
         }
         // Sharpness fix A/B at 4x (look at both screenshots).
-        cmd("scalefix off")
-        sleep(2)
-        shot("t1-06-zoom4x-scalefix-off")
-        measurements["p2At4xScaleFixOff"] = pageInfo(2)["canvasContentScale"] ?? 0
+        // Sharpness A/B at 4x (default is off; see S1-RESULTS.md). The tick below is written with the default.
         cmd("scalefix on")
         sleep(2)
         shot("t1-07-zoom4x-scalefix-on")
-        measurements["p2At4xScaleFixOn"] = pageInfo(2)["canvasContentScale"] ?? 0
+        measurements["p2At4xRenderMagFixOn"] = pageInfo(2)["renderMag"] ?? 0
+        cmd("scalefix off")
+        sleep(2)
+        shot("t1-06-zoom4x-scalefix-off")
+        measurements["p2At4xRenderMagFixOff"] = pageInfo(2)["renderMag"] ?? 0
 
         // Write while zoomed: a short orange tick at 4x lands at the right page coordinates.
         cmd("input any")

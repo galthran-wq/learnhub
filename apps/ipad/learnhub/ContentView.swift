@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ContentView: View {
     @State private var doc = BundledDocs.initial
+    @AppStorage("inkScaleFix") private var sharpZoomInk = false
 
     var body: some View {
         NavigationStack {
@@ -11,7 +12,15 @@ struct ContentView: View {
                 .navigationTitle("learnhub · \(doc)")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
-                    if BundledDocs.all.count > 1 {
+                    ToolbarItem(placement: .topBarLeading) {
+                        // S1 A/B for the device test: sharp ink at zoom (canvas zoomScale) vs plain canvas.
+                        Toggle("Sharp zoom ink", isOn: $sharpZoomInk)
+                            .toggleStyle(.button)
+                            .onChange(of: sharpZoomInk) { _, _ in
+                                NotificationCenter.default.post(name: .inkScaleFixChanged, object: nil)
+                            }
+                    }
+                    ToolbarItem(placement: .topBarTrailing) {
                         Menu("Document") {
                             ForEach(BundledDocs.all, id: \.self) { name in
                                 Button(name) { doc = name }

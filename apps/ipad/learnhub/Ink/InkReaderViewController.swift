@@ -14,7 +14,9 @@ enum LaunchFlags {
     static var resetInk: Bool { args.contains("-uiTestResetInk") }
     static var noOverlays: Bool { args.contains("-noInkOverlays") }   // perf baseline: plain PDFView
     static var pool: Bool { args.contains("-inkPool") }               // A/B: re-target torn-down overlays (off by default: no measurable gain in S1)
-    static var scaleFix: Bool { UserDefaults.standard.object(forKey: "inkScaleFix") as? Bool ?? true }
+    /// Sharp-ink-at-zoom (canvas zoomScale) is OFF by default: in the simulator it breaks the *live* stroke at
+    /// high zoom (S1-RESULTS.md). Toggle in the app ("Sharp zoom ink") or with -inkScaleFix YES.
+    static var scaleFix: Bool { UserDefaults.standard.object(forKey: "inkScaleFix") as? Bool ?? false }
 }
 
 /// Live ink on a continuously scrolling PDF: a `PDFView` with a `PKCanvasView` on every page
@@ -94,6 +96,8 @@ final class InkReaderViewController: UIViewController, PDFPageOverlayViewProvide
             pdfView.accessibilityElementsHidden = true
         }
 
+        NotificationCenter.default.addObserver(self, selector: #selector(scaleFixToggled),
+                                               name: .inkScaleFixChanged, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(scaleChanged),
                                                name: .PDFViewScaleChanged, object: pdfView)
         NotificationCenter.default.addObserver(self, selector: #selector(saveAll),
@@ -263,6 +267,11 @@ final class InkReaderViewController: UIViewController, PDFPageOverlayViewProvide
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: w)
     }
 
+    @objc private func scaleFixToggled() {
+        scaleFix = LaunchFlags.scaleFix
+        if scaleFix { updateAllRenderScales() } else { resetRenderScale() }
+    }
+
     func updateAllRenderScales() {
         for o in overlays.values { updateRenderScale(o) }
     }
@@ -292,6 +301,10 @@ extension PKCanvasView {
         while let cur = v { if let o = cur as? InkPageOverlay { return o }; v = cur.superview }
         return nil
     }
+}
+
+extension Notification.Name {
+    static let inkScaleFixChanged = Notification.Name("inkScaleFixChanged")
 }
 
 /// Invisible first responder that keeps the shared PKToolPicker visible no matter which page
