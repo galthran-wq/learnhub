@@ -91,12 +91,19 @@ class Hub:
         return [c.public() for c in self.conns.get(project, {}).values()]
 
     def find(self, project: str, target: str) -> Conn | None:
-        """A connection by id, or the most recent connection of a device name."""
+        """Exactly one connection for a request: by connection id, or by device name.
+
+        Several connections can share a device name (on the iPad, the native app connects with `kind: "ipad"` and
+        its web panels with `kind: "ipad-panel"`). A request goes to one of them only, so a tool never runs twice:
+        a connection whose kind isn't a panel (`*-panel`) wins, then the most recent one.
+        """
         conns = self.conns.get(project, {})
         if target in conns:
             return conns[target]
         named = [c for c in conns.values() if c.device == target]
-        return max(named, key=lambda c: c.connected_at) if named else None
+        if not named:
+            return None
+        return max(named, key=lambda c: (not (c.kind or "").endswith("-panel"), c.connected_at))
 
     # sending ---------------------------------------------------------------
     async def broadcast(self, project: str, type_: str, payload: dict, exclude: str | None = None) -> None:

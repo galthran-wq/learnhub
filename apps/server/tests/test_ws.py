@@ -92,3 +92,34 @@ def test_websocket_bearer_and_query_token(anon, client, project, codes):
     with anon.websocket_connect(f"/api/p/{project}/ws?token={token}") as ws:
         ws.send_json({"id": "1", "type": "ping"})
         assert recv_until(ws, id_="1")["ok"]
+
+
+def test_route_prefers_native_over_panel(client, project):
+    """iPad: the native app (kind ipad) and the web panel (kind ipad-panel) share one device name; a request goes
+    to the native connection only, and falls back to the panel when the native app is gone."""
+    url = f"/api/p/{project}/ws"
+    with ws_connect(client, url) as pc, ws_connect(client, url) as native:
+        pc.send_json({"id": "h", "type": "hello", "payload": {"device": "pc"}})
+        recv_until(pc, id_="h")
+        native.send_json({"id": "h", "type": "hello", "payload": {"device": "ipad-1", "kind": "ipad"}})
+        recv_until(native, id_="h")
+        with ws_connect(client, url) as panel:  # connects later than the native app
+            panel.send_json({"id": "h", "type": "hello", "payload": {"device": "ipad-1", "kind": "ipad-panel"}})
+            recv_until(panel, id_="h")
+
+            def answer(ws, who):
+                m = recv_until(ws, "navigate")
+                ws.send_json({"id": m["id"], "ok": True, "result": {"by": who}})
+
+            t = threading.Thread(target=answer, args=(native, "native"))
+            t.start()
+            pc.send_json({"id": "r", "type": "route", "payload": {"to": "ipad-1", "type": "navigate", "payload": {}}})
+            assert recv_until(pc, id_="r")["result"] == {"by": "native"}
+            t.join(5)
+            native.close()
+            time.sleep(0.3)
+            t = threading.Thread(target=answer, args=(panel, "panel"))
+            t.start()
+            pc.send_json({"id": "r2", "type": "route", "payload": {"to": "ipad-1", "type": "navigate", "payload": {}}})
+            assert recv_until(pc, id_="r2")["result"] == {"by": "panel"}
+            t.join(5)
