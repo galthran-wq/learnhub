@@ -136,7 +136,27 @@ function WorkspaceInner({ route, project }: { route: Route; project: string }) {
   function titleOf(v: View) { return v.kind === "home" ? "Home" : v.kind === "source" ? v.source : v.kind === "collection" ? v.name : v.path.split("/").pop()!; }
 }
 
+/** Books kept alive per pane (the shown one included); older ones are released and reopen at their saved spot. */
+const KEEP_BOOKS = 3;
+
 function PaneView({ pane, project }: { pane: Pane; project: string }) {
+  const d = useProject();
+  const v = pane.view;
+  // the pane's recent books stay mounted (hidden) so switching to a note or map and back is instant
+  const alive = useRef<string[]>([]);
+  if (v.kind === "source" && d.sources?.find((x) => x.id === v.source)?.status === "ready")
+    alive.current = [v.source, ...alive.current.filter((x) => x !== v.source)].slice(0, KEEP_BOOKS);
+  alive.current = alive.current.filter((x) => d.sources?.some((s) => s.id === x && s.status === "ready") ?? true);
+  const showing = v.kind === "source" ? v.source : null;
+  const books = alive.current.map((sid) => {
+    const s = d.sources?.find((x) => x.id === sid);
+    return s ? <Reader key={pane.id + sid} pane={pane} project={project} source={s} active={sid === showing} /> : null;
+  });
+  const shown = showing !== null && alive.current.includes(showing);
+  return <>{books}{!shown && <PaneContent pane={pane} project={project} />}</>;
+}
+
+function PaneContent({ pane, project }: { pane: Pane; project: string }) {
   const d = useProject();
   const v = pane.view;
   switch (v.kind) {

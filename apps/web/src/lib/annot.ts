@@ -23,6 +23,17 @@ export function marginArrow(a: Box, b: Box, edge: number) {
   return { d, apex: { x: x0 + 0.75 * k, y: (sy + ey) / 2 } };
 }
 
+/** An arrow between passages on the two pages of a spread: straight across the gutter, arching a little. */
+export function gutterArrow(a: Box, b: Box) {
+  const ltr = a.cx < b.cx;
+  const sx = ltr ? a.r + 2 : a.l - 2, ex = ltr ? b.l - 3 : b.r + 3, sy = a.cy, ey = b.cy;
+  const lift = Math.min(64, 18 + Math.abs(ex - sx) * 0.1);
+  const top = Math.min(sy, ey) - lift;
+  const f = (n: number) => n.toFixed(1);
+  const d = `M ${f(sx)} ${f(sy)} C ${f(sx + (ex - sx) * 0.3)} ${f(top)}, ${f(sx + (ex - sx) * 0.7)} ${f(top)}, ${f(ex)} ${f(ey)}`;
+  return { d, apex: { x: (sx + ex) / 2, y: 0.125 * (sy + ey) + 0.75 * top } };
+}
+
 /** A brace on the left of the lines it spans. */
 export function bracePath(box: Box) {
   const x = box.l - 6, t = box.t, b = box.b, m = (t + b) / 2, k = Math.min(6, (b - t) / 4);

@@ -6,6 +6,7 @@ import type { SourceDoc } from "@/lib/doc";
 
 // 8 Mpx per page bitmap (32 MB): about 5 live pages stay well under iOS Safari's total canvas memory cap (S7)
 const MAX_CANVAS_PIXELS = 8_388_608;
+let renders = 0; // each finished page render gets a number (data-render-seq): tests check nothing re-rendered
 
 interface Props {
   doc: SourceDoc;
@@ -48,6 +49,7 @@ function PageViewImpl({ doc, n, top, left, zoom, inkUrl, children, onClick, onMo
       c.getContext("2d")!.drawImage(off, 0, 0);
       off.width = off.height = 0; // free the offscreen bitmap now (WebKit holds canvas memory until GC)
       c.dataset.rendered = String(zoom);
+      c.dataset.renderSeq = String(++renders);
     }, 30);
     return () => { cancelled = true; clearTimeout(t); task?.cancel(); };
   }, [doc, n, zoom, w, h]);

@@ -9,8 +9,9 @@ function backEntry(i: number) {
   const p = ws.get().layout.panes[i];
   if (p.view.kind === "source") {
     const r = [...readers.values()].find((x) => x.paneId === p.id);
-    const page = r?.currentPage() ?? p.view.page ?? 1;
-    return { label: "", sticky: true, view: { kind: "source", source: p.view.source, page } as View, scroll: { page, y: 0 } };
+    const pos = r?.position?.() ?? null;
+    const page = pos?.page ?? r?.currentPage() ?? p.view.page ?? 1;
+    return { label: "", sticky: true, view: { kind: "source", source: p.view.source, page } as View, scroll: { page, y: pos?.y ?? 0 } };
   }
   return { label: "", sticky: true };
 }

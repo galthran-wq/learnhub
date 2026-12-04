@@ -8,7 +8,7 @@ import type { Rect } from "./glyphs";
 
 export type View =
   | { kind: "home" }
-  | { kind: "source"; source: string; page?: number; nav?: { page: number; quote?: string; seq: number } }
+  | { kind: "source"; source: string; page?: number; nav?: { page: number; quote?: string; y?: number; seq: number } }
   | { kind: "note"; path: string }
   | { kind: "map"; path: string }
   | { kind: "collection"; name: string };
@@ -97,7 +97,7 @@ export function popBack(id: string) {
   const p = l.panes.find((x) => x.id === id);
   const e = p?.back[p.back.length - 1];
   if (!p || !e) return null;
-  setLayout((x) => ({ ...x, panes: x.panes.map((q) => (q.id === id ? { ...q, view: e.view.kind === "source" && e.scroll ? { ...e.view, nav: { page: e.scroll.page, seq: navSeq++ } } : e.view, back: q.back.slice(0, -1) } : q)) }));
+  setLayout((x) => ({ ...x, panes: x.panes.map((q) => (q.id === id ? { ...q, view: e.view.kind === "source" && e.scroll ? { ...e.view, nav: { page: e.scroll.page, y: e.scroll.y, seq: navSeq++ } } : e.view, back: q.back.slice(0, -1) } : q)) }));
   return e;
 }
 /** Push a back-pill entry without changing the view (in-book jumps). */
@@ -135,6 +135,8 @@ export interface ReaderHandle {
   paneId: string;
   source: string;
   currentPage(): number;
+  /** The reading position (page, y in pt one third down the viewport), for back-stack entries. */
+  position?(): { page: number; y: number } | null;
   visiblePages(): number[];
   /** The on-screen part of each visible page, page-normalized 0..1 from the page's top (contract 11, `visible`). */
   visibleRegions(): { page: number; top: number; bottom: number }[];
