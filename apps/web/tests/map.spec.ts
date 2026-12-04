@@ -321,7 +321,12 @@ test("freehand: pen input-to-paint latency", async ({ page }, info) => {
     await new Promise((r) => setTimeout(r, 200));
     const els = a.getSceneElements();
     lat.sort((p, q) => p - q);
-    return { n: lat.length, p50: lat[20], p95: lat[38], max: lat[39], freedraw: els.filter((e: any) => e.type === "freedraw").length, points: els.find((e: any) => e.type === "freedraw")?.points.length, dpr };
+    // the browser's own frame interval, to read the latency in frames (headless engines do not all run at 60 Hz)
+    const ts: number[] = [];
+    for (let f = 0; f < 31; f++) ts.push(await new Promise<number>((r) => requestAnimationFrame((t) => r(t))));
+    const gaps = ts.slice(1).map((t, i) => t - ts[i]).sort((p, q) => p - q);
+    const frameMs = gaps[15];
+    return { n: lat.length, p50: lat[20], p95: lat[38], max: lat[39], frameMs, p50Frames: lat[20] / frameMs, freedraw: els.filter((e: any) => e.type === "freedraw").length, points: els.find((e: any) => e.type === "freedraw")?.points.length, dpr };
   });
   await shot(page, info, "freehand");
   saveResult(info, "freehand-latency", r);
