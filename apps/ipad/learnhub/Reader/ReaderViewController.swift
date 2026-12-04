@@ -168,10 +168,19 @@ final class ReaderViewController: UIViewController, PDFPageOverlayViewProvider, 
         super.viewDidLayoutSubviews()
         let fit = pdfView.scaleFactorForSizeToFit
         if fit > 0 {
+            // keep "fit width" when the pane is resized (split view, chat panel), unless the user zoomed in
+            let wasFit = lastFit == 0 || abs(pdfView.scaleFactor - lastFit) < 0.01 || pdfView.scaleFactor < fit
             pdfView.minScaleFactor = fit
             pdfView.maxScaleFactor = fit * 4
+            if wasFit && abs(fit - lastFit) > 0.001 && document != nil {
+                let page = pdfView.currentPage
+                pdfView.scaleFactor = fit
+                if let page { pdfView.go(to: page) }
+            }
+            if document != nil { lastFit = fit }
         }
     }
+    private var lastFit: CGFloat = 0
 
     private func load() async {
         spinner.startAnimating()

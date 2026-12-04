@@ -345,7 +345,7 @@ final class WorkspaceViewController: UIViewController, ReaderHost, UIGestureReco
             if activeReader == nil || pane === primary || activeReader?.parent == nil { activeReader = r }
         case .web(let path, let title):
             let w = makeWeb(path: path, role: pane.slot.rawValue)
-            w.onTitle = { [weak pane] t in pane?.setTitle(t) }
+            w.onTitle = { [weak pane] t in if t.lowercased() != "learnhub" { pane?.setTitle(t) } }
             pane.show(content, controller: w)
             pane.setTitle(title)
             if activeReader.map({ paneOf($0) === pane }) == true { activeReader = otherPane(pane)?.reader }
@@ -380,6 +380,7 @@ final class WorkspaceViewController: UIViewController, ReaderHost, UIGestureReco
         var cfg = splitButton.configuration
         cfg?.image = UIImage(systemName: secondary == nil ? "rectangle.split.2x1" : "rectangle.split.2x1.fill")
         splitButton.configuration = cfg
+        updateDebug()
         view.setNeedsLayout()
     }
 
