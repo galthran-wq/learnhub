@@ -104,6 +104,7 @@ jobs:
             -derivedDataPath build/DerivedData \
             -resultBundlePath build/TestResults.xcresult \
             -skip-testing:learnhubUITests/InkTests/test0_WriteWhileZoomedVideo \
+            -skip-testing:learnhubUITests/InkTests/test4_ScrollPerformanceBook -skip-testing:learnhubUITests/InkTests/test5_ScrollPerformanceThinkPython -skip-testing:learnhubUITests/InkTests/test6_ScrollPerformanceBookBaselineNoOverlays -skip-testing:learnhubUITests/InkTests/test7_ScrollPerformanceBookOverlayPool \
             | xcbeautify --renderer github-actions
 
       - name: Export screenshots from xcresult

@@ -51,10 +51,23 @@ Each on-screen check finds the ink pixels in a simulator screenshot, maps them b
 ### Performance (simulator: indicative only)
 In-app constant-speed autoscroll at 8000 pt/s through all 320 pages (about 53 s; CADisplayLink frame times). The 32 inked pages carry 48 strokes each.
 
-PERF_TABLE_PLACEHOLDER
+The table shows two passes per configuration (run 47220743792). Hitch ratio = Σ(frame time − 16.7 ms) over frames longer than 1.5× the frame budget, per second of scrolling.
+
+| Configuration | Pass | fps | hitch ms/s | frame p95 / p99 / max (ms) | frames > 100 ms | overlays created |
+|---|---|---|---|---|---|---|
+| Book, **no overlays** (plain PDFView) | 1 | 45.8 | 236 | 17 / 75 / 1364 | 23 | 0 |
+| | 2 | 33.9 | 433 | 33 / 448 / 2050 | 42 | 0 |
+| Book, ink overlays (default) | 1 | 32.1 | 464 | 39 / 104 / 3819 | 19 | 243 |
+| | 2 | 49.7 | 170 | 33 / 45 / 1710 | 7 | 307 |
+| Book, ink overlays + pool (`-inkPool`) | 1 | 42.9 | 286 | 17 / 78 / 2107 | 22 | 288 |
+| | 2 | 49.4 | 177 | 17 / 53 / 2472 | 13 | 297 |
+| Think Python (244 pp, real fonts, link annotations), ink overlays | 1 | 22.6 | 621 | 111 / 549 / 3840 | 50 | 206 |
+| | 2 | 41.5 | 307 | 39 / 99 / 1879 | 17 | 231 |
+
+Across 4 CI runs, the plain-PDFView baseline ranged from **12 to 433 ms/s**, and the overlay configurations from 170 to 572 ms/s. The simulator on a shared runner can't resolve the overlay cost; PDFKit's own tile rendering dominates. The stalls of 1–4 s occur with and without ink. Overlay creation is cheap enough that pooling made no measurable difference, so the pool is off by default.
 
 - XCTest `XCTOSSignpostMetric.scrollDragging/Deceleration` reports only durations in the simulator (about 0.15 s / 2.4 s per swipe batch), **no hitch ratio**. Real hitch metrics need a device run (Instruments or MetricKit).
-- Memory (`phys_footprint`) peaks at about 410–445 MB with ink vs about 390–425 MB without. At most 8 overlays are live at once; they are torn down and recreated (or re-targeted from the pool) about 300 times per full pass.
+- Memory (`phys_footprint`, the app's own sample) peaks at about 240–480 MB with ink and about 235–430 MB without; it varies with the run more than with ink. At most 8 overlays are live at once; they are torn down and recreated (or re-targeted from the pool) about 300 times per full pass.
 - PNG render (background queue) per 48-stroke page: avg 110–190 ms, max 360–740 ms in the simulator.
 
 ## Known issues and limits

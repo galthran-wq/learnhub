@@ -60,35 +60,39 @@ final class InkTests: InkTestCase {
         return err
     }
 
-    // MARK: 0. Writing while zoomed (run alone under `simctl io recordVideo` in CI)
+    // MARK: 0. Live ink while writing (run alone under `simctl io recordVideo` in CI)
 
-    /// Slow strokes at 4x with each refresh mode; screenshots after each. The CI video shows the live stroke.
+    /// Slow strokes with a 2 s hold at the end, in 4 cases (sharpness fix off/on x zoom 1x/4x), each in its own
+    /// colour. The CI video shows where the *live* (uncommitted) stroke is drawn relative to the finger;
+    /// the screenshot after each case shows the committed stroke. Expected positions go to the measurements.
     func test0_WriteWhileZoomedVideo() throws {
         launch(reset: true)
-        cmd("goto 2")
-        sleep(1)
-        cmd("zoom 4 2 130 200")
-        sleep(3)
-        cmd("tool pen 3 #FF8000")
+        cmd("refresh drawing")
+        let cases: [(String, Int, String)] = [("off", 1, "#FF8000"), ("off", 4, "#00B000"), ("on", 1, "#0050FF"), ("on", 4, "#FF0000")]
         var res: [String: Any] = [:]
-        for (i, mode) in ["none", "drawing", "zoom"].enumerated() {
-            cmd("refresh \(mode)")
-            let m = map(pageInfo(2))
-            let y = CGFloat(180 + 15 * i)
-            let o = app.coordinate(withNormalizedOffset: .zero)
+        for (i, c) in cases.enumerated() {
+            let y = CGFloat(300 + 40 * i)
+            cmd("scalefix \(c.0)")
+            cmd("zoom \(c.1) 2 130 \(Int(y))")
+            sleep(3)
+            cmd("tool pen 3 \(c.2)")
+            let info = pageInfo(2)
+            let m = map(info)
             let a = m.screen(CGPoint(x: 105, y: y)), b = m.screen(CGPoint(x: 155, y: y + 8))
+            let o = app.coordinate(withNormalizedOffset: .zero)
+            let t0 = Date()
             o.withOffset(CGVector(dx: a.x, dy: a.y)).press(forDuration: 0.3, thenDragTo: o.withOffset(CGVector(dx: b.x, dy: b.y)),
-                                                          withVelocity: XCUIGestureVelocity(rawValue: 120), thenHoldForDuration: 1.5)
+                                                          withVelocity: XCUIGestureVelocity(rawValue: 120), thenHoldForDuration: 2.0)
             sleep(2)
-            let shot = shot("t0-\(i + 1)-zoom4x-after-stroke-refresh-\(mode)")
-            let winW = CGFloat(rect(cmd("dump")["window"]).width)
-            let px = Pixels(screenshot: shot, windowWidth: winW)!
-            let region = m.screen(CGRect(x: 95, y: y - 8, width: 70, height: 24))
-            let st = px.stats(in: region) { r, g, b, _ in r > 200 && g > 90 && g < 180 && b < 90 }
-            res[mode] = ["orangePixels": st.count]
+            let label = "case\(i + 1)-fix-\(c.0)-zoom\(c.1)x"
+            shot("t0-\(label)-committed")
+            let last = strokes(pageInfo(2)).last.map { rect($0["path"]) } ?? .null
+            res[label] = ["colour": c.2, "fingerScreenFrom": [a.x, a.y], "fingerScreenTo": [b.x, b.y],
+                          "committedPagePath": arr(last), "renderMag": info["renderMag"] ?? 0,
+                          "dragStartedAt": t0.timeIntervalSince1970] as [String: Any]
         }
-        measurements["writeWhileZoomed"] = res
-        attachJSON(cmd("dump 2"), name: "t0-dump-p2.json")
+        measurements["liveInk"] = res
+        cmd("zoom 1")
     }
 
     // MARK: 1. Strokes stay put through scroll and zoom
