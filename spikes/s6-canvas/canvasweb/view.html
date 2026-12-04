@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>learnhub canvas page (PC view)</title>
+<!-- PC viewer for one canvas page. Serve the repo root over HTTP and open e.g.
+     /spikes/s6-canvas/canvasweb/view.html?artifact=../fixture/s6-demo/&page=02&src.book=/apps/ipad/learnhub/Resources/book.pdf
+     Snippets are rendered from the source PDF with pdf.js (spikes/s6-canvas/pc: npm ci). -->
+<link rel="stylesheet" href="vendor/katex/katex.min.css">
+<link rel="stylesheet" href="canvas.css">
+<style>
+  html, body { margin: 0; padding: 0; background: #e5e5ea; }
+  #root { display: inline-block; margin: 0; }
+  body.framed #root { margin: 24px; box-shadow: 0 1px 6px rgba(0,0,0,.25); }
+</style>
+<script src="vendor/katex/katex.min.js"></script>
+<script src="md.js"></script>
+<script src="canvas.js"></script>
+</head>
+<body>
+<div id="root"></div>
+<script type="module">
+const q = new URLSearchParams(location.search);
+const artifact = q.get("artifact") || "../fixture/s6-demo/";
+const page = q.get("page") || "02";
+if (q.get("framed") !== "0") document.body.classList.add("framed");
+const sources = {};
+for (const [k, v] of q) if (k.startsWith("src.")) sources[k.slice(4)] = v;
+
+let pdfjs;
+const docs = {};
+async function snippetURL(a) {
+  // Same region and scale the iPad renders with PDFKit: anchor.rect = [x1, y1, x2, y2] in page display
+  // space (pt, top-left origin, CropBox-relative, rotation applied; S2: pdf.js viewport = that space).
+  const url = sources[a.source];
+  if (!url) return "";
+  pdfjs ||= await import("../pc/node_modules/pdfjs-dist/build/pdf.mjs");
+  pdfjs.GlobalWorkerOptions.workerSrc ||= new URL("../pc/node_modules/pdfjs-dist/build/pdf.worker.mjs", import.meta.url).href;
+  docs[url] ||= pdfjs.getDocument({ url }).promise;
+  const pdf = await docs[url];
+  const p = await pdf.getPage(a.page);
+  const scale = 3;
+  const vp = p.getViewport({ scale });
+  const full = document.createElement("canvas");
+  full.width = Math.ceil(vp.width); full.height = Math.ceil(vp.height);
+  await p.render({ canvasContext: full.getContext("2d"), viewport: vp, background: "white" }).promise;
+  const [x1, y1, x2, y2] = a.rect;
+  const out = document.createElement("canvas");
+  out.width = Math.round((x2 - x1) * scale); out.height = Math.round((y2 - y1) * scale);
+  out.getContext("2d").drawImage(full, x1 * scale, y1 * scale, out.width, out.height, 0, 0, out.width, out.height);
+  return out.toDataURL("image/png");
+}
+
+async function main() {
+  const doc = await (await fetch(`${artifact}${page}.canvas.json`, { cache: "no-store" })).json();
+  const inkURL = `${artifact}${page}.ink.png`;
+  const hasInk = (await fetch(inkURL, { method: "HEAD", cache: "no-store" })).ok;
+  const m = await LHCanvas.render(document.getElementById("root"), doc, {
+    assetBase: artifact, snippetURL, inkURL: hasInk ? inkURL + "?t=" + Date.now() : null,
+  });
+  if (hasInk) await document.getElementById("lh-ink").decode().catch(() => {});
+  m.ink = hasInk;
+  window.lhMeasure = m;
+  document.title = "ready";
+}
+main().catch((e) => { document.title = "error"; window.lhError = String(e && e.stack || e); console.error(e); });
+</script>
+</body>
+</html>

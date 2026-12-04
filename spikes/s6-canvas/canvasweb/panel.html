@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI panel (S6)</title>
+<style>
+  body { font: 14px -apple-system, system-ui, sans-serif; margin: 0; padding: 12px; background: #f7f7fa; color: #111; }
+  h1 { font-size: 15px; margin: 0 0 8px; }
+  button { display: block; width: 100%; margin: 6px 0; padding: 10px; font: inherit; border-radius: 8px; border: 1px solid #c7c7cc; background: #fff; text-align: left; }
+  #out, #events { white-space: pre-wrap; font: 11px ui-monospace, Menlo, monospace; background: #fff; border: 1px solid #ddd; padding: 6px; margin-top: 8px; min-height: 2em; }
+</style>
+</head>
+<body>
+<h1>AI panel (stand-in)</h1>
+<p>The chat would send these as tool calls; here they are buttons.</p>
+<button data-act="note">AI: add note</button>
+<button data-act="swatch">AI: add swatch</button>
+<button data-act="snippet">AI: add snippet</button>
+<button data-act="bad">AI: bad element</button>
+<div id="out" role="status" aria-label="AI result">-</div>
+<div id="events" aria-label="Canvas events">-</div>
+<script>
+"use strict";
+// Bridge envelope {id, type, payload} (apps/ipad/learnhub/Shell/Bridge.swift).
+let seq = 0;
+async function call(type, payload) {
+  const native = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.bridge;
+  if (!native) throw { code: "no_native", message: "not in the app" };
+  const id = "p" + (++seq);
+  const reply = await native.postMessage({ id, type, payload, sentAt: Date.now() });
+  if (!reply.ok) throw reply.error;
+  return reply.result;
+}
+const ADD = {
+  note: { type: "text", x: 60, y: 800, w: 300, h: 96, md: "**AI note:** Euler: $e^{i\\pi}+1=0$, so the *unit circle* closes." },
+  swatch: { type: "svg", x: 440, y: 820, w: 200, h: 120, src: "assets/swatch.svg" },
+  snippet: { type: "snippet", x: 420, y: 470, w: 328, h: 80, anchor: { source: "book", page: 5, rect: [60, 12, 552, 132] } },
+  bad: { type: "text", x: "left", y: 10 },
+};
+document.querySelectorAll("button").forEach((b) => b.addEventListener("click", async () => {
+  const out = document.getElementById("out");
+  try {
+    const r = await call("canvas_add", ADD[b.dataset.act]);
+    const e = r.element;
+    out.textContent = `added ${e.id} ${e.type} at ${e.x},${e.y} ${e.w}x${e.h}`;
+  } catch (err) {
+    out.textContent = `error ${err.code}: ${err.message}`;
+  }
+}));
+window.lhBridge = {
+  receive(env) {
+    if (env.type === "snippet_tapped") {
+      const a = env.payload.anchor;
+      document.getElementById("events").textContent = `snippet ${env.payload.id} -> ${a.source} p.${a.page} [${a.rect.join(", ")}]`;
+    }
+    return null;
+  },
+};
+call("canvas_get", {}).then((r) => { document.getElementById("out").textContent = `page has ${r.doc.elements.length} elements`; }).catch(() => {});
+</script>
+</body>
+</html>

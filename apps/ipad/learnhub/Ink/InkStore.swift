@@ -10,6 +10,9 @@ import UIKit
 final class InkStore {
     let docID: String
     let dir: URL
+    /// Canvas pages (S6): the layer's files are `<dir>/<layer>.pkdrawing|.ink.png|.ink.json`, e.g. `02.*`
+    /// next to `02.canvas.json`, and the page index is ignored.
+    let layer: String?
     let pngScale: CGFloat = 3
     private let io = DispatchQueue(label: "dev.learnhub.ink.io", qos: .utility)
     private var pngGeneration: [Int: Int] = [:]   // guarded by statsLock: latest requested render per page
@@ -25,13 +28,22 @@ final class InkStore {
 
     init(docID: String, reset: Bool = false) {
         self.docID = docID
+        layer = nil
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         dir = docs.appendingPathComponent("ink", isDirectory: true).appendingPathComponent(docID, isDirectory: true)
         if reset { try? FileManager.default.removeItem(at: dir) }
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     }
 
-    func base(_ pageIndex: Int) -> URL { dir.appendingPathComponent(String(format: "%04d", pageIndex + 1)) }
+    /// Canvas page ink layer (decision 0006 rules, canvas page coordinates).
+    init(directory: URL, layer: String) {
+        docID = layer
+        dir = directory
+        self.layer = layer
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    }
+
+    func base(_ pageIndex: Int) -> URL { dir.appendingPathComponent(layer ?? String(format: "%04d", pageIndex + 1)) }
     func drawingURL(_ i: Int) -> URL { base(i).appendingPathExtension("pkdrawing") }
     func pngURL(_ i: Int) -> URL { URL(fileURLWithPath: base(i).path + ".ink.png") }
     func jsonURL(_ i: Int) -> URL { URL(fileURLWithPath: base(i).path + ".ink.json") }
@@ -78,13 +90,18 @@ final class InkStore {
             let t0 = CACurrentMediaTime()
             let png = Self.renderPNG(drawing, pageSize: pageSize, scale: scale)
             try? png?.write(to: self.pngURL(pageIndex), options: .atomic)
-            let meta: [String: Any] = [
+            var meta: [String: Any] = [
                 "v": 1, "page": pageIndex + 1,
                 "size": ["w": Double(pageSize.width), "h": Double(pageSize.height), "unit": "pt"],
                 "scale": Double(scale), "strokes": drawing.strokes.count,
                 "space": "display (CropBox-relative, rotation applied, top-left origin)",
                 "saved": ISO8601DateFormatter().string(from: Date()),
             ]
+            if let layer = self.layer {
+                meta.removeValue(forKey: "page")
+                meta["layer"] = layer
+                meta["space"] = "canvas page (top-left origin)"
+            }
             if let j = try? JSONSerialization.data(withJSONObject: meta, options: [.sortedKeys]) {
                 try? j.write(to: self.jsonURL(pageIndex), options: .atomic)
             }

@@ -21,6 +21,14 @@ targets:
       - path: learnhub/web
         type: folder
         buildPhase: resources
+      # S6: shared canvas renderer (also used by the PC viewer) and the demo artifact. Run
+      # spikes/s6-canvas/fetch_vendor.sh first (KaTeX is downloaded, not committed).
+      - path: ../../spikes/s6-canvas/canvasweb
+        type: folder
+        buildPhase: resources
+      - path: ../../spikes/s6-canvas/fixture
+        type: folder
+        buildPhase: resources
     info:
       path: learnhub/Info.plist
       properties:

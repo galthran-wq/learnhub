@@ -1,10 +1,11 @@
 import SwiftUI
 
-/// Spike app with two screens:
+/// Spike app with three screens:
 /// - shell (S4): native reader + WKWebView chat panel. Default.
 /// - ink (S1): live PencilKit ink on the scrolling PDF. Chosen by `-doc NAME` (UI tests) or the switch button.
+/// - canvas (S6): a canvas page with positioned elements and ink on top. Chosen by `-canvas` or the button.
 struct ContentView: View {
-    enum Screen: String { case shell, ink }
+    enum Screen: String { case shell, ink, canvas }
 
     @AppStorage("screen") private var storedScreen = Screen.shell.rawValue
     @State private var screen: Screen = ContentView.initialScreen()
@@ -18,13 +19,20 @@ struct ContentView: View {
                 ShellView()
                     .ignoresSafeArea(.container, edges: .bottom)
                     .overlay(alignment: .bottomLeading) {
-                        Button("Ink spike →") { show(.ink) }
-                            .buttonStyle(.borderedProminent)
-                            .accessibilityIdentifier("switchToInk")
-                            .padding(16)
+                        HStack {
+                            Button("Ink spike →") { show(.ink) }
+                                .buttonStyle(.borderedProminent)
+                                .accessibilityIdentifier("switchToInk")
+                            Button("Canvas spike →") { show(.canvas) }
+                                .buttonStyle(.borderedProminent)
+                                .accessibilityIdentifier("switchToCanvas")
+                        }
+                        .padding(16)
                     }
             case .ink:
                 inkScreen
+            case .canvas:
+                canvasScreen
             }
         }
     }
@@ -32,6 +40,7 @@ struct ContentView: View {
     private static func initialScreen() -> Screen {
         let args = ProcessInfo.processInfo.arguments
         if args.contains("-doc") { return .ink }
+        if args.contains("-canvas") { return .canvas }
         if args.count > 1 { return .shell }   // other UI tests: always the shell
         return Screen(rawValue: UserDefaults.standard.string(forKey: "screen") ?? "") ?? .shell
     }
@@ -39,6 +48,20 @@ struct ContentView: View {
     private func show(_ s: Screen) {
         screen = s
         storedScreen = s.rawValue
+    }
+
+    private var canvasScreen: some View {
+        NavigationStack {
+            CanvasScreen()
+                .ignoresSafeArea(edges: .bottom)
+                .navigationTitle("learnhub · canvas page")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("← Reader + chat") { show(.shell) }
+                    }
+                }
+        }
     }
 
     private var inkScreen: some View {
@@ -63,6 +86,9 @@ struct ContentView: View {
                                 Button(name) { doc = name }
                             }
                         }
+                    }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("Canvas") { show(.canvas) }
                     }
                     ToolbarItem(placement: .topBarTrailing) {
                         Button("← Reader + chat") { show(.shell) }

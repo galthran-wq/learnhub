@@ -1,0 +1,16 @@
+{
+  "v": 1,
+  "size": {"w": 768, "h": 1024, "unit": "pt"},
+  "elements": [
+    {"id": "e1", "type": "text", "x": 40, "y": 40, "w": 330, "h": 160,
+     "md": "**Claim:** for a right triangle, $a^2+b^2=c^2$.\n\nThe *hypotenuse* $c$ is the longest side, so $c = \\sqrt{a^2+b^2}$ and `c > a`."},
+    {"id": "e2", "type": "image", "x": 400, "y": 40, "w": 320, "h": 240, "src": "assets/fig1.png"},
+    {"id": "e3", "type": "svg", "x": 40, "y": 240, "w": 300, "h": 200, "src": "assets/tree.svg"},
+    {"id": "e4", "type": "snippet", "x": 400, "y": 330, "w": 328, "h": 80,
+     "anchor": {"source": "book", "page": 3, "rect": [60, 12, 552, 132]}},
+    {"id": "e5", "type": "text", "x": 40, "y": 500, "w": 330, "h": 120, "font": "system",
+     "md": "**System font box:** the same Markdown, but in the platform UI font (SF on iPad, DejaVu Sans on Linux), to show how much wrapping differs. $\\int_0^1 x^2\\,dx = \\tfrac13$."},
+    {"id": "e6", "type": "text", "x": 400, "y": 600, "w": 330, "h": 62,
+     "md": "**Overflow:** this box is deliberately too short for its text, so the renderer clips it and marks the bottom edge in red."}
+  ]
+}
