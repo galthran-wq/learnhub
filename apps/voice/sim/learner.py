@@ -293,8 +293,16 @@ class Sim:
             track, rtc.TrackPublishOptions(source=rtc.TrackSource.SOURCE_MICROPHONE)
         )
         self.log("published")
-        # wait for the agent (and its greeting, if any)
-        await self.wait_quiet(quiet=2.0, timeout=25)
+        # the agent must join (a worker that isn't registered yet never gets the job: fail fast)
+        for _ in range(200):
+            if any(p.kind == rtc.ParticipantKind.PARTICIPANT_KIND_AGENT
+                   for p in self.room.remote_participants.values()):  # fmt: skip
+                break
+            await asyncio.sleep(0.1)
+        else:
+            self.log("no_agent")
+            raise SystemExit("no agent joined the room within 20 s")
+        await self.wait_quiet(quiet=1.5, timeout=8)  # its greeting, if any (the cascade has none)
         steps = script["steps"]
         if a.only:
             lo, _, hi = a.only.partition("-")

@@ -272,7 +272,12 @@ def main() -> None:
     p.add_argument("--kind", default="main", choices=["main", "task", "long"])
     a = p.parse_args()
     fn = {"main": analyze, "task": analyze_task, "long": analyze_long}[a.kind]
-    res = fn(yaml.safe_load(Path(a.script).read_text()), load(a.sim), load(a.worker))
+    sim = load(a.sim)
+    worker = a.worker
+    if worker in ("", "auto"):  # the worker's call log, by the call id the sim used
+        joined = next((e for e in sim if e["ev"] == "joined"), {})
+        worker = str(Path(a.sim).parent / f"{(joined.get('meta') or {}).get('call_id')}.jsonl")
+    res = fn(yaml.safe_load(Path(a.script).read_text()), sim, load(worker))
     if a.kind == "long":
         res = {"test7": res}
     if a.brief:
