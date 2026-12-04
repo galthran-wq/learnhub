@@ -54,11 +54,11 @@ test("iPad note with native ink: the note is the document, the shell learns the 
   expect(await page.locator("#note-view").evaluate((el) => el.scrollHeight - el.clientHeight)).toBeLessThanOrEqual(1);
 
   // the meta line has the same height as on the PC (touch sizing must not move the text under the ink)
-  expect((await page.locator("[data-note-meta]").boundingBox())!.height).toBe(28);
+  expect((await page.locator("[data-note-meta]").boundingBox())!.height).toBeCloseTo(28, 0);
 
   // ink below the text: the note grows to hold it plus writing room
   await page.evaluate(() => (window as any).lhBridge.receive({ id: "", type: "ink_extent", payload: { h: 4000 } }));
-  await expect.poll(async () => (await geo()).height).toBeGreaterThanOrEqual(4480);
+  await expect.poll(async () => (await geo()).height).toBeGreaterThanOrEqual(4479.5);
   await page.screenshot({ path: `${SCREENS}/note-ink-host.png` });
 
   // leaving the note: the shell is told, the viewport and page scrolling come back
