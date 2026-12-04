@@ -33,6 +33,14 @@ REST: `GET /api/p/{p}/chats` → `[{id, title, source?, updated}]`; `GET /api/p/
 
 Assistant message text is Markdown. Book references are links `lh://source/<id>?page=N&q=<quote>`; the UI renders them as page chips that navigate and highlight. Quotes the user attached are stored on the user message.
 
+Message shapes (added 2026-12-04 by the server build; everything beyond the original fields is optional):
+- user: `{id, role: "user", turn_id, text, quotes?, source?, device, view_state?, walkthrough?, at}`
+- assistant: `{id, role: "assistant", turn_id, text, tools?: [{name, args, status, summary?}], skill?, walkthrough?: {active, step, total, title?}, suggestions?: [string], stopped?, error?: {code, message}, cost?, at}`
+- **Walkthrough step controls:** when the latest assistant message has `walkthrough.active`, show "Step n of total" with Back / Next / ×. They send `chat_send` with `walkthrough: "prev" | "next" | "exit"` and a visible `text` ("Back", "Next", "Stop"). The iPad bridge's `walkthrough {active, step, total, title?}` is this object; `walkthrough_step {action}` maps to the same three values.
+- `suggestions`: quick replies; tapping one sends it as `text`.
+- `chat_error` codes: `not_configured` (message `Tutor not configured: add OPENROUTER_API_KEY`), `cost_cap`, `model_error`, `internal`. `chat_done` follows every turn that started, also after `chat_stop` (`stopped: true`) or an error. A `chat_send` while that chat is still answering gets the reply error `busy`.
+- `GET /api/tutor` → `{configured, model, memory_model, costs: {today, month, daily_cap, monthly_cap}, message}`.
+
 ## Client tools (server → the device that sent the chat message)
 Sent as server→client WebSocket requests (`hub.request`). The web app answers them on PC; on iPad the web panel forwards them over the bridge to the native reader and returns the result.
 - `get_view_state {}` → `{source, page, visible_pages, selection?}`
@@ -47,11 +55,14 @@ Sent as server→client WebSocket requests (`hub.request`). The web app answers 
 - `clear_annotations {source}` → `{ok}`
 If no device answers: `no_reader`.
 
+Each call goes to exactly one connection of that device: a non-panel connection (`kind` not ending in `-panel`, so the iPad's native app) before a panel, then the most recent. The server verifies every quote before sending it: in `navigate`, `highlight` and `annotate`, `page` is the verified page and `quote` is the page's own text for the passage. `navigate` and `highlight` also carry optional `prefix`, `suffix` (≤ 32 chars of page text) and `rects` (display space, the 0005 fallback). Clients may use these to break ties or to fall back on when their own search fails.
+
 ## Notes (0017)
 `notes/<folder…>/<slug>.md` with frontmatter `title`, `created`, `updated`, `author: you|ai`, optional `anchor: {source, page, quote, prefix?, suffix?}` (0005). Images next to the note (`<slug>.assets/…`) or `/api/blobs/<sha>`. Ink: `<slug>.pkdrawing`, `<slug>.ink.png`, `<slug>.ink.json` in note coordinates; the note column is **720 CSS px wide** (scaled to fit). Body Markdown: math `$…$`/`$$…$$`, fenced code, images, `lh://` links.
 
 ## Maps
 `maps/<folder…>/<slug>.excalidraw` in the S7 normalized format (`apps/web/S7-RESULTS.md`). Links: `lh://source/<id>?page=N&q=…`, `lh://note/<path>`, `lh://map/<path>`.
+On an element, `customData.lh` is `{anchor: {source, page, quote: {exact}}}`, `{note: "<path under notes/>"}` or `{map: "<path under maps/>"}`, and `link` is derived from it as the `lh://` URL above (S7's `{artifact}` and `lh:anchor/…` forms are replaced). The server's `map_add` writes this. Its normalizer (`apps/server/learnhub/tutor/maps.py`) is checked byte for byte against `apps/web/src/map/mapFile.ts` in server CI.
 
 ## Collections
 `collections/<name>.jsonl` via record ops. Item: `{id, term, translation?, gloss?, example?, tags?, first_seen: {source, page, quote}, added, author}`.
