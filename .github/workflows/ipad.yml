@@ -35,12 +35,19 @@ jobs:
   test:
     name: UI tests (iPad simulator)
     runs-on: macos-15   # standard runner only: free on public repos. Never use -large/-xlarge.
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
 
       - name: Select newest stable Xcode
         run: ./scripts/select_xcode.sh
+
+      - name: Test PDFs (generated 320-page book; Think Python 2e, CC BY-NC 3.0, downloaded)
+        run: |
+          python3 -I scripts/make_long_book_pdf.py learnhub/Resources/longbook.pdf 320
+          curl -fsSL --retry 3 -o learnhub/Resources/thinkpython2.pdf https://greenteapress.com/thinkpython2/thinkpython2.pdf \
+            || { echo "::warning::thinkpython2 download failed"; rm -f learnhub/Resources/thinkpython2.pdf; }
+          ls -la learnhub/Resources
 
       - name: Generate Xcode project (XcodeGen)
         run: |
@@ -69,6 +76,25 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             | xcbeautify --renderer github-actions
 
+      - name: Write-while-zoomed test under screen recording
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          mkdir -p build/video
+          xcrun simctl io "${{ steps.sim.outputs.udid }}" recordVideo --codec h264 --force build/video/write-while-zoomed.mp4 &
+          rec=$!
+          sleep 2
+          xcodebuild test-without-building \
+            -project learnhub.xcodeproj -scheme learnhub \
+            -destination "id=${{ steps.sim.outputs.udid }}" \
+            -derivedDataPath build/DerivedData \
+            -resultBundlePath build/VideoTest.xcresult \
+            -only-testing:learnhubUITests/InkTests/test0_WriteWhileZoomedVideo \
+            | xcbeautify --renderer github-actions || status=$?
+          kill -INT $rec; wait $rec || true
+          ls -la build/video
+          exit ${status:-0}
+
       - name: Run UI tests
         run: |
           set -o pipefail
@@ -77,11 +103,25 @@ jobs:
             -destination "id=${{ steps.sim.outputs.udid }}" \
             -derivedDataPath build/DerivedData \
             -resultBundlePath build/TestResults.xcresult \
+            -skip-testing:learnhubUITests/InkTests/test0_WriteWhileZoomedVideo \
             | xcbeautify --renderer github-actions
 
       - name: Export screenshots from xcresult
         if: always()
-        run: ./scripts/export_attachments.sh build/TestResults.xcresult build/screenshots
+        run: |
+          ./scripts/export_attachments.sh build/TestResults.xcresult build/screenshots
+          ./scripts/export_attachments.sh build/VideoTest.xcresult build/screenshots/video-test || true
+          cp build/video/*.mp4 build/screenshots/video-test/ 2>/dev/null || true
+
+      - name: Export metrics and app ink folder
+        if: always()
+        run: |
+          mkdir -p build/screenshots
+          xcrun xcresulttool get test-results metrics --path build/TestResults.xcresult > build/screenshots/metrics.json || true
+          xcrun xcresulttool get test-results tests --path build/TestResults.xcresult > build/screenshots/tests.json || true
+          data=$(xcrun simctl get_app_container "${{ steps.sim.outputs.udid }}" dev.learnhub.app data 2>/dev/null || true)
+          if [[ -n "$data" && -d "$data/Documents/ink" ]]; then cp -R "$data/Documents/ink" build/screenshots/app-ink; fi
+          ls -R build/screenshots | head -100
 
       - name: Upload screenshots
         if: always()
@@ -108,6 +148,13 @@ jobs:
 
       - name: Select newest stable Xcode
         run: ./scripts/select_xcode.sh
+
+      - name: Test PDFs (generated 320-page book; Think Python 2e, CC BY-NC 3.0, downloaded)
+        run: |
+          python3 -I scripts/make_long_book_pdf.py learnhub/Resources/longbook.pdf 320
+          curl -fsSL --retry 3 -o learnhub/Resources/thinkpython2.pdf https://greenteapress.com/thinkpython2/thinkpython2.pdf \
+            || { echo "::warning::thinkpython2 download failed"; rm -f learnhub/Resources/thinkpython2.pdf; }
+          ls -la learnhub/Resources
 
       - name: Generate Xcode project (XcodeGen)
         run: |

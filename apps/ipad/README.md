@@ -13,6 +13,8 @@ GitHub Actions builds everything, and you sideload the result yourself (see [INS
 | `project.yml` | XcodeGen spec. It is the source of truth for the Xcode project; `xcodegen generate` creates `learnhub.xcodeproj` (gitignored). |
 | `learnhub/` | App sources: `LearnhubApp.swift`, `ContentView.swift`, `PDFKitView.swift` (a `UIViewRepresentable` around `PDFView`) |
 | `learnhub/Resources/sample.pdf` | A 6-page test PDF: a coloured band, grid and big "p.N" on each page. Made by `scripts/make_test_pdf.py`, no third-party content. |
+| `learnhub/Ink/` | S1: live PencilKit ink on PDFView pages, per-page `.pkdrawing` + `.ink.png` + `.ink.json` persistence, test debug hooks. Results: [S1-RESULTS.md](S1-RESULTS.md); device checklist: [S1-DEVICE-TEST.md](S1-DEVICE-TEST.md) |
+| `scripts/make_long_book_pdf.py` | Generates the 320-page text-heavy `longbook.pdf` at build time (CI also downloads `thinkpython2.pdf`; neither is committed) |
 | `learnhubUITests/` | XCUITest: launches the app, checks the PDF loaded (`pdfView` has accessibility value `pages:6`), scrolls, and attaches screenshots with `.keepAlways` |
 | `scripts/select_xcode.sh` | Selects the newest stable `/Applications/Xcode_*.app` on the runner. Set `XCODE_VERSION=16.4` to pin. |
 | `scripts/pick_simulator.py` | Picks an available iPad simulator on the newest iOS runtime, from `simctl list -j` |

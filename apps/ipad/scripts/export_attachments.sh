@@ -18,6 +18,9 @@ for test in manifest:
     for a in test.get("attachments", []):
         src = os.path.join(raw, a["exportedFileName"])
         name = a.get("suggestedHumanReadableName") or a["exportedFileName"]
+        # Xcode 26 auto-attaches UI snapshots / synthesized events on failures: noise, skip them.
+        if name.startswith(("UI Snapshot", "Synthesized Event")):
+            continue
         # "01-launch_0_<UUID>.png" -> "01-launch.png" (keep suffix if it would collide)
         stem, ext = os.path.splitext(name)
         short = re.sub(r"_\d+_[0-9A-Fa-f-]{36}$", "", stem) + ext
