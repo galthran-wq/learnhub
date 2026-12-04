@@ -237,6 +237,8 @@ final class NoteInkViewController: UIViewController, PKCanvasViewDelegate, WKNav
         if own, rec.view !== canvas { canvas.addGestureRecognizer(rec) }
         if !own, rec.view !== host { host.addGestureRecognizer(rec) }
         canvas.isUserInteractionEnabled = own
+        // PencilKit's lasso selection (handles, drag, edit menu) only works while the canvas is first responder.
+        if canvas.tool is PKLassoTool { canvas.becomeFirstResponder() }
     }
 
     func toolPickerSelectedToolDidChange(_ toolPicker: PKToolPicker) {

@@ -582,15 +582,16 @@ final class S8OverlayTests: S8NoteInkBase {
         let loopNote = [CGPoint(x: 70, y: y - 30), CGPoint(x: 240, y: y - 30), CGPoint(x: 240, y: y + 60), CGPoint(x: 70, y: y + 60), CGPoint(x: 70, y: y - 28)]
 
         func attempt(_ label: String) -> CGFloat {
-            cmd("tool lasso")
             let d0 = cmd("dump")
+            cmd("tool lasso")
             shot("s8-overlay-5-\(label)-before")
             let m0 = nmap(d0)
             let ok = EventPath.drag(loopNote.map { m0.win($0) }, duration: 1.2)
             usleep(800_000)
             shot("s8-overlay-5-\(label)-selected")
-            let d1 = cmd("dump")
-            let m1 = nmap(d1)
+            // No debug command here: it would take first responder from the canvas and drop the selection.
+            let d1 = d0
+            let m1 = m0
             let from = m1.win(CGPoint(x: s0[0].midX, y: s0[0].midY)), to = m1.win(CGPoint(x: s0[0].midX + delta.x, y: s0[0].midY + delta.y))
             let o = app.coordinate(withNormalizedOffset: .zero)
             o.withOffset(CGVector(dx: from.x, dy: from.y)).press(forDuration: 0.4, thenDragTo: o.withOffset(CGVector(dx: to.x, dy: to.y)),
