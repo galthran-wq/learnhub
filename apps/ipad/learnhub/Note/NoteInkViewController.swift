@@ -242,7 +242,11 @@ final class NoteInkViewController: UIViewController, PKCanvasViewDelegate, WKNav
     private func observeScroll() {
         let sv = webView.scrollView
         let fire: (UIScrollView) -> Void = { [weak self] _ in
-            MainActor.assumeIsolated { self?.sync() }
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { self?.sync() }
+            } else {
+                DispatchQueue.main.async { self?.sync() }
+            }
         }
         kvo = [
             sv.observe(\.contentOffset, options: []) { s, _ in fire(s) },

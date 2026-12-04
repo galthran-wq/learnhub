@@ -69,8 +69,22 @@ final class NoteDebug: NSObject, UITextFieldDelegate {
         return false
     }
 
+    /// JSONSerialization raises (uncatchable) on NaN/inf: replace them, recursively.
+    static func clean(_ v: Any) -> Any {
+        switch v {
+        case let d as [String: Any]: return d.mapValues(clean)
+        case let a as [Any]: return a.map(clean)
+        case let x as Double: return x.isFinite ? x : -1
+        case let x as CGFloat: return x.isFinite ? Double(x) : -1
+        case let x as Float: return x.isFinite ? Double(x) : -1
+        default: return v
+        }
+    }
+
     private func publish(seq: String, _ obj: Any) {
-        let data = (try? JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys])) ?? Data("{\"error\":\"json\"}".utf8)
+        let o = Self.clean(obj)
+        let data = (JSONSerialization.isValidJSONObject(o) ? try? JSONSerialization.data(withJSONObject: o, options: [.sortedKeys]) : nil)
+            ?? Data("{\"error\":\"json\"}".utf8)
         let s = "\(seq)|" + String(decoding: data, as: UTF8.self)
         out.text = s
         out.accessibilityLabel = s

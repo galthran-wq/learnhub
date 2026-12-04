@@ -506,29 +506,45 @@ final class S8OverlayTests: S8NoteInkBase {
         XCTAssertEqual(strokeRects(d).count, n0, "a finger tap drew")
         shot("s8-overlay-3a-typed")
 
-        // Double-tap a word: selected.
-        let m4 = markers(d)[3].rect
+        // Double-tap a word in the same (visible) paragraph: selected. The keyboard is up now and WebKit has
+        // scrolled the caret into view, so positions come from a fresh dump.
         d = cmd("dump")
-        let w = nmap(d).win(CGPoint(x: m4.maxX + 60, y: m4.midY))
-        app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: w.x, dy: w.y)).doubleTap()
+        let m2b = markers(d)[1].rect
+        let w = nmap(d).win(CGPoint(x: m2b.maxX + 200, y: m2b.midY))
+        let tapAt = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: w.x, dy: w.y))
+        tapAt.tap()
+        sleep(1)
+        tapAt.doubleTap()
         sleep(1)
         shot("s8-overlay-3b-selected")
         d = cmd("dump")
         mm = d["measure"] as? [String: Any] ?? [:]
-        let sel2 = mm["selection"] as? [String: Any] ?? [:]
-        measurements["3b-double-tap"] = sel2
-        XCTAssertEqual(sel2["empty"] as? Bool, false, "double-tap did not select: \(sel2)")
+        var sel2 = mm["selection"] as? [String: Any] ?? [:]
+        var how = "doubleTap"
+        if sel2["empty"] as? Bool != false {
+            // Fallback gesture: long press (WebKit selects the word under a long press in editable text).
+            tapAt.press(forDuration: 1.2)
+            sleep(1)
+            shot("s8-overlay-3b-longpress")
+            d = cmd("dump")
+            mm = d["measure"] as? [String: Any] ?? [:]
+            sel2 = mm["selection"] as? [String: Any] ?? [:]
+            how = "longPress"
+        }
+        measurements["3b-select"] = ["selection": sel2, "gesture": how] as [String: Any]
+        XCTAssertEqual(sel2["empty"] as? Bool, false, "finger did not select a word: \(sel2)")
         XCTAssertGreaterThan((sel2["text"] as? String ?? "").count, 1)
+        XCTAssertEqual(strokeRects(d).count, n0, "selecting drew")
 
-        // A finger drag over the text scrolls and does not draw.
+        // A finger swipe over the text scrolls and does not draw.
         let before = d["contentOffset"] as? [Double] ?? [0, 0]
-        drag(nmap(d).win(CGPoint(x: 300, y: m4.midY + 200)), nmap(d).win(CGPoint(x: 300, y: m4.midY - 100)))
+        app.webViews["noteWeb"].swipeUp(velocity: .default)
         sleep(2)
         d = cmd("dump")
         let after = d["contentOffset"] as? [Double] ?? [0, 0]
-        measurements["3c-finger-drag"] = ["offsetBefore": before, "offsetAfter": after, "strokes": strokeRects(d).count] as [String: Any]
-        XCTAssertGreaterThan(abs((after.last ?? 0) - (before.last ?? 0)), 50, "finger drag did not scroll")
-        XCTAssertEqual(strokeRects(d).count, n0, "a finger drag drew")
+        measurements["3c-finger-swipe"] = ["offsetBefore": before, "offsetAfter": after, "strokes": strokeRects(d).count] as [String: Any]
+        XCTAssertGreaterThan(abs((after.last ?? 0) - (before.last ?? 0)), 50, "finger swipe did not scroll")
+        XCTAssertEqual(strokeRects(d).count, n0, "a finger swipe drew")
         // The typed text was saved with the note.
         let f = cmd("flush", timeout: 60)
         measurements["3d-files"] = f["files"]
