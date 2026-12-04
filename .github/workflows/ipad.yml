@@ -42,6 +42,8 @@ jobs:
         run: ./scripts/select_xcode.sh
 
       - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: false   # the post-job cache prune hung for 5 min while the test server was still up
 
       - name: Start the test server (apps/server on localhost:8000, web panel test double) and seed it
         run: |
@@ -105,6 +107,7 @@ jobs:
             tar -C /tmp/lh/repos -czf build/screenshots/ci-repo.tgz ci || true
           fi
           ls -la build/screenshots | head -80
+          pkill -f 'uvicorn learnhub.main' || true
 
       - name: Upload screenshots
         if: always()

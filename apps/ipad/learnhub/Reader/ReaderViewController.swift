@@ -60,6 +60,8 @@ final class ReaderViewController: UIViewController, PDFPageOverlayViewProvider, 
     private var selStart: (PDFPage, CGPoint)?
     private var viewWork: DispatchWorkItem?
     var lastSelectionAnchors: [QuoteAnchor] = []
+    /// The highlight last tapped (reported as `active_annotation` in the view state).
+    var activeAnnotationID: String?
 
     var serverInkPrefix: String { "ink/\(source.id)/" }
 
@@ -316,6 +318,11 @@ final class ReaderViewController: UIViewController, PDFPageOverlayViewProvider, 
         var s: [String: Any] = ["source": source.id, "page": currentPageNumber, "visible_pages": visiblePageNumbers,
                                 "page_count": pageCount, "zoom": Double(pdfView.scaleFactor)]
         if let a = lastSelectionAnchors.first, pdfView.currentSelection != nil { s["selection"] = a.quoteJSON }
+        if let id = activeAnnotationID, let a = annotations.annotation(id) {
+            var o: [String: Any] = ["id": a.id, "quote": a.quote, "page": a.page]
+            if let c = a.comment { o["comment"] = c }
+            s["active_annotation"] = o
+        }
         return s
     }
 
@@ -386,10 +393,11 @@ final class ReaderViewController: UIViewController, PDFPageOverlayViewProvider, 
             editMenu.dismissMenu()
             selStart = (page, pp)
             pdfView.currentSelection = wordOnBegin ? page.selectionForWord(at: pp) : nil
+            showSelection(pdfView.currentSelection)
         case .changed:
             guard case let (sp, spt)? = selStart else { return }
             let sel = sp === page ? page.selection(from: spt, to: pp) : doc.selection(from: sp, at: spt, to: page, at: pp)
-            if let sel, (sel.string ?? "").isEmpty == false { pdfView.currentSelection = sel }
+            if let sel, (sel.string ?? "").isEmpty == false { pdfView.currentSelection = sel; showSelection(sel) }
         case .ended:
             selStart = nil
             selectionFinished(at: p)
@@ -428,12 +436,31 @@ final class ReaderViewController: UIViewController, PDFPageOverlayViewProvider, 
     func select(page n: Int, quote: String) -> Bool {
         guard let p = page(n), case .found(_, let sel, _, _) = QuoteResolver.resolve(page: p, exact: quote) else { return false }
         pdfView.currentSelection = sel
+        showSelection(sel)
         pdfView.go(to: sel)
         selectionFinished(at: nil)
         return true
     }
 
+    /// PDFView doesn't draw the selection in markup mode, so we tint the selected lines ourselves.
+    private var selectionMarks: [(PDFPage, PDFAnnotation)] = []
+    func showSelection(_ sel: PDFSelection?) {
+        for (pg, a) in selectionMarks { pg.removeAnnotation(a) }
+        selectionMarks = []
+        guard let sel else { return }
+        for pg in sel.pages {
+            for r in QuoteResolver.lineRects(sel, page: pg) {
+                let a = PDFAnnotation(bounds: r, forType: .highlight, withProperties: nil)
+                a.color = UIColor.systemBlue.withAlphaComponent(0.3)
+                a.userName = "lh-selection"
+                pg.addAnnotation(a)
+                selectionMarks.append((pg, a))
+            }
+        }
+    }
+
     func clearSelection() {
+        showSelection(nil)
         pdfView.clearSelection()
         lastSelectionAnchors = []
         host?.readerSelectionChanged(self, anchor: nil)
@@ -621,7 +648,9 @@ final class ReaderViewController: UIViewController, PDFPageOverlayViewProvider, 
         }
         guard let hit, let name = hit.userName else { return }
         let id = String(name.dropFirst(3))
+        activeAnnotationID = id
         menuContext = .annotation(id)
+        host?.readerViewChanged(self)
         editMenu.presentEditMenu(with: UIEditMenuConfiguration(identifier: nil, sourcePoint: p))
     }
 

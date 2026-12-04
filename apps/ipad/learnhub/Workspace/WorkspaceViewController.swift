@@ -183,6 +183,11 @@ final class WorkspaceViewController: UIViewController, ReaderHost, UIGestureReco
         moreButton.showsMenuAsPrimaryAction = true
         moreButton.menu = UIMenu(children: [UIDeferredMenuElement.uncached { [weak self] done in done(self?.moreMenu() ?? []) }])
 
+        titleLabel.setContentHuggingPriority(.defaultLow - 10, for: .horizontal)
+        for b in [homeButton, backPill, syncButton, modeButton, highlightButton, listButton, bookmarkButton, splitButton, chatButton, moreButton] {
+            b.setContentHuggingPriority(.required, for: .horizontal)
+            b.setContentCompressionResistancePriority(.required, for: .horizontal)
+        }
         let left = UIStackView(arrangedSubviews: [homeButton, backPill, titleLabel])
         left.spacing = 6
         left.alignment = .center
@@ -702,7 +707,7 @@ final class WorkspaceViewController: UIViewController, ReaderHost, UIGestureReco
         }
         if let pane = paneOf(r) { pane.updateContent(.reader(source: r.source.id, page: max(1, r.currentPageNumber))) }
         updateBar()
-        let vs: [String: Any] = ["source": r.source.id, "page": r.currentPageNumber, "visible_pages": r.visiblePageNumbers]
+        let vs = r.viewState()
         emitToPanels("view_changed", vs)
         if ctx.live.connected { ctx.live.emit("view_state", vs) }
         saveLayoutSoon()
