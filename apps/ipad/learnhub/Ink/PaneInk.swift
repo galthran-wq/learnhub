@@ -97,9 +97,10 @@ final class PaneInk: NSObject, PKCanvasViewDelegate {
     private(set) var shift: CGPoint = .zero
     private(set) var rescaleCount = 0
     private var settleWork: DispatchWorkItem?
-    /// A new drawing is drawn by PencilKit a few frames later (sometimes only after a nudge, S1): until it says it
-    /// has rendered, a raster of the new drawing's visible part, made synchronously, covers the canvas exactly, so
-    /// the ink never blinks when a zoom settles.
+    /// A new drawing is drawn by PencilKit a few frames later (sometimes only after a nudge, S1), and its old tiles
+    /// linger meanwhile: until it says it has rendered, the canvas is hidden and a raster of the new drawing's
+    /// visible part, made synchronously, stands in for it exactly, so the ink never blinks or ghosts when a zoom
+    /// settles.
     private var cover: UIImageView?
     private var coverOffset: CGPoint = .zero
     private(set) var coverCount = 0
@@ -500,6 +501,7 @@ final class PaneInk: NSObject, PKCanvasViewDelegate {
         v.accessibilityIdentifier = "inkCover"
         container.addSubview(v)
         cover = v
+        canvas.alpha = 0   // its old tiles (at the old zoom and places) stay hidden until the new ones are drawn
         coverOffset = off
         coverCount += 1
         // never longer than this, whatever PencilKit says
@@ -509,12 +511,15 @@ final class PaneInk: NSObject, PKCanvasViewDelegate {
     private func dropCover() {
         cover?.removeFromSuperview()
         cover = nil
+        if canvas.alpha != 1 { canvas.alpha = 1 }
     }
+
+    func canvasViewDidBeginUsingTool(_ canvasView: PKCanvasView) { dropCover() }
 
     func canvasViewDidFinishRendering(_ canvasView: PKCanvasView) {
         guard let v = cover else { return }
         // on screen with the next commit: then the raster goes
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self, weak v] in if let v, self?.cover === v { self?.dropCover() } }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self, weak v] in if let v, self?.cover === v { self?.dropCover() } }
     }
 
     func canvasViewDidEndUsingTool(_ canvasView: PKCanvasView) {

@@ -334,6 +334,7 @@ final class InkTests: AppUITestCase {
         zoomRest("\(prefix)g-half-out", minBoxes: 6)
         ink("probe start")
         debug("key 0 ctrl")
+        usleep(400_000)   // the debug field's keyboard goes away (it moves the web view while it does)
         settle("\(prefix)h-fit")
         zoomRest("\(prefix)h-fit")
         probe("\(prefix)h-fit")

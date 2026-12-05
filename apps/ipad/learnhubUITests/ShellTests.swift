@@ -101,7 +101,8 @@ final class ShellTests: AppUITestCase {
         let readout = rect(k["readout"])
         XCTAssertLessThanOrEqual(readout.maxY, webFrame.maxY - bottom + 0.5, "the zoom readout sits above the keyboard: \(k)")
         // gone again (the composer loses focus): the overlays come back down
-        ink("focus none")
+        // a finger tap on the page (a free spot left of it): the composer loses focus
+        app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: webFrame.minX + 40, dy: webFrame.midY - 200)).tap()
         let st2 = waitStatus(8) { s in self.num((s["keyboard"] as? [String: Any])?["nativeBottom"]) == 0 && ((s["keyboard"] as? [String: Any])?["kb"] as? String) == "0px" }
         measurements["2b-hidden"] = st2["keyboard"] ?? [:]
         XCTAssertEqual(((st2["keyboard"] as? [String: Any])?["kb"] as? String), "0px", "keyboard hidden: \(st2["keyboard"] ?? [:])")
