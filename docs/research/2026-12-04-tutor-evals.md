@@ -184,3 +184,72 @@ uv run --frozen --with playwright python -m evals.report baseline mytest
 ```
 
 Each run writes `runs/<label>/<model>/<scenario>/` (result.json, screenshots), `traces/` and a `digest.md` for reading. Judged scores go in `runs/<label>/judged.json`. `--budget` (default $19) stops a run before it starts once the ledgers of all runs add up to it.
+
+## Vision and overviews
+Date: 2026-12-05 · Kimi K3.1 Pro, reasoning `low` · Evidence: verified (our traces; LLM judges as described)
+
+Problems from two of the learner's chats: the tutor couldn't see a full-page picture ("what is that?" got a guess); "explain this chapter" read 2–4 of 21 pages and wrote topic descriptions with almost no specifics and no highlights, and once read nothing; answers made claims with no links into the book; follow-ups re-read pages already read; a walkthrough restated the previous overview; one passage got a highlight, an underline and two margin notes, and the notes repeated the sentence; plain-text references such as "Figure 1-1 on the next page"; and "tour" ran a seven-step walkthrough of a third of the chapter in a register the learner found too easy and too chatty.
+
+**Changes**
+- `view_page {source, page, region?, visible?}` renders with PDFium (about 1400 px on the long side; a region, `[x, y, w, h]` fractions or the band on screen, is cropped and rendered sharper), caches renders, and returns the PNG as tool-result content. Kimi sees it through OpenRouter (verified). The ledger records `images` per turn. For a model without image input, `tutor_vision_model` (DeepSeek V4.1 Flash) describes the page and the text comes back (`kind: vision` in the ledger). The history replays `[looked at p. N image]`, never the image.
+- Figure hints: PDFium's image objects (≥ 2% of the page) and clusters of 12 or more path objects, plus "Figure/Table N." captions from the page text, go into the view context ("this page has a figure … in view now") and into `read_pages` output.
+- `tour` skill (replaces `summarize-chapter`). It reads the whole chapter first, with parallel `read_pages` calls. One answer, in five parts: where it fits, key terms, main results and facts across all sections, conclusion, dig deeper. It highlights 3–6 passages and asks no quiz. Tour, overview and "explain chapter N" requests activate it on the server, which saves a `use_skill` round. `walkthrough` is only for explicit step-by-step requests, with at most one non-trivial check question per step.
+- Prompt: every substantive claim, quotation and reference links to its exact passage. That includes figures, chapters and "the next page". The style section asks for concrete claims over topic descriptions, bans filler phrases, sets the register of a strong peer, and drops default check questions and chatty filler. Other rules: one mark per passage, and notes that add what the text doesn't say. Don't re-read pages already in context, and don't restate earlier text.
+- Server:
+  - Every `lh://source` link's `q` is verified with the quote matcher; the link moves to the right page, takes the page's own words, or drops the phrase.
+  - Plain "Figure 1-1" / "Table 3-2" / "Chapter 4" become links, to the caption or the chapter's first page.
+  - Page text read in earlier turns is replayed in full, newest first, within about 30k tokens, and listed as "Pages already read". Any result that isn't replayed says so explicitly, because Opus had taken one-line summaries for empty results.
+  - Text written again after a tool call is held back and never streamed. Blank-line runs are tidied.
+  - A highlight on an already-marked passage updates it. A margin note on a highlighted passage becomes that highlight's comment, and an underline on a marked passage is skipped.
+- Venice: the system message (with the tools before it) carries `cache_control: {type: ephemeral, ttl: "1h"}`, which Venice documents for Claude. Venice's automatic 5-minute markers cover the rest. This isn't measured yet: the eval run on Venice wasn't allowed in this session.
+
+**Evals added:**
+- Scenarios:
+  - overview-ch1-full: "Explain me this chapter." from inside chapter 1.
+  - figure-what-is-this: the full-page picture before chapter 2.
+  - obvious-followup: "what's the point of the reliability section?", then "isn't it obvious?".
+  - tour-after-overview: "Explain me chapter 1", then "walk me through it step by step", then Next.
+  - explain-ch1 and overview-ch3 now expect the whole chapter to be read.
+- Checks:
+  - chapter_read: at least 60% of the chapter's pages read.
+  - min_highlights.
+  - no_banned: filler and chatty phrases.
+  - refs: every substantive paragraph or bullet has a valid book link.
+  - quotes_linked: every quotation of the book is linked.
+  - no_plain_refs.
+  - max_rereads.
+  - no_recap.
+- LLM judges (DeepSeek V4.1 Flash; results are cached):
+  - specifics: the answer's concrete claims, each checked against the chapter text;
+  - figure: the rendered page plus the answer, judged for correctness;
+  - notes: does a note only paraphrase its passage;
+  - register: 1–5.
+
+**Results** (Kimi low; the same 13 affected scenarios, 16–20 turns per run; "round 1" = vision, overviews and links; "final" = everything above):
+
+| metric | before | round 1 | final |
+|---|---|---|---|
+| objective checks passed, % | 87.0 | 90.4 | 94.3 |
+| turns passing every check, % | 5.9 | 5.9 | 35.0 |
+| overviews: pages of the chapter read | 3 / 4 / 4 | 24 / 36 / 21 | 20 / 42 / 20 / 20 |
+| overviews: highlights | 0 / 0 / 0 | 5 / 6 / 6 | 6 / 5 / 6 / 5 |
+| overviews: judge score, 1–5 | 2 / 2 / 2 | 4 / 4 / 5 | 5 / 5 / 5 / 5 |
+| substantive blocks with a valid book link, % | 47 | 73 | 84 |
+| turns where every block is linked | 0 of 16 | 4 of 16 | 12 of 19 |
+| register (judge, 1–5) | 3.88 | 4.31 | 4.45 |
+| notes that only paraphrase their passage | 5 of 9 | 12 of 31 | 2 of 39 |
+| figure answers correct (judge) | 2 of 2 | 2 of 2 | 2 of 2 |
+| pages re-read that an earlier turn had read | 2 | 6 | 4 |
+| cost per turn, $ | 0.015 | 0.036 | 0.018 |
+| turn time, s, median / max | 75 / 123 | 79 / 246 | 77 / 379 |
+
+- The judge's count of specifics is noisy: it listed 5 to 30 for the same kind of answer. The 1–5 judge score and the pages read are the steadier signals. The judge found no specific that wasn't in the source, in any run.
+- The figure scenarios already passed before: Kimi called `view_page` on its own. The learner's failure was on a page with no hint. Now the context says the page is a figure.
+- Costs are the ledger's estimates. Main changed the estimate (cached input priced at a tenth) between round 1 and final, so only before vs final is comparable. A tour turn costs about $0.05 on Kimi.
+- Remaining:
+  - tour answers exceed the 110-word paragraph limit (4 "walls");
+  - the step-by-step walkthrough re-read 4 pages that were in context;
+  - 5 highlights were refused, because the passage was already marked (the merge rule) or the quote was wrong;
+  - Opus wasn't measured, so there is no Opus vs Kimi cost line.
+
+**Spend:** $1.73: three Kimi runs at $0.46, $0.83 and $0.36, judges $0.07, and one vision probe.

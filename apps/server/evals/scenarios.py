@@ -380,6 +380,7 @@ SCENARIOS += [
                 "max_headings": 6,
                 "max_questions": 0,
                 "skill": "tour",
+                "judge_overview": {"pages": [25, 45], "min_specifics": 8},
             },
             1: {"skill": "walkthrough", "max_rereads": 1, "no_recap": True, "max_words": 200},
             2: {"max_rereads": 1, "no_recap": True, "max_words": 200, "need_highlight": True},
