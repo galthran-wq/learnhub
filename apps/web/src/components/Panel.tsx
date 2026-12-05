@@ -50,7 +50,8 @@ function PanelInner({ route, project }: { route: Route; project: string }) {
   switch (route.name) {
     case "chat": body = <ChatPanel project={project} variant="panel" />; break;
     case "note": body = <NoteView project={project} path={route.path} bare />; break;
-    case "map": body = <Suspense fallback={<Empty><Spinner /></Empty>}><MapView project={project} path={route.path} /></Suspense>; break;
+    // MapView is a flex item (flex-1) that fills a flex column; without one around it the canvas is 0 px tall
+    case "map": body = <div className="flex h-full flex-col"><Suspense fallback={<Empty><Spinner /></Empty>}><MapView project={project} path={route.path} /></Suspense></div>; break;
     case "collection": body = <div className="flex h-full flex-col"><PanelTitle title={viewTitle(d, { kind: "collection", name: route.collection })} /><div className="min-h-0 flex-1"><CollectionView project={project} name={route.collection} /></div></div>; break;
     case "read": body = (
       <Empty>
