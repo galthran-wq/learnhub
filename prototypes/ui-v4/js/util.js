@@ -93,6 +93,14 @@ export function prompt({ title, value = "", ok = "Save", placeholder = "" }) {
   });
 }
 
+// ---- accent colours, for canvases that can't read CSS variables ----
+export const ACCENTS = { ink: "Ink", teal: "Teal", terracotta: "Terracotta", forest: "Forest", slate: "Slate blue" };
+export function accent() {
+  const cs = getComputedStyle(document.body), v = k => cs.getPropertyValue(k).trim();
+  return { a: v("--accent"), a2: v("--accent-2"), soft: v("--accent-soft"), line: v("--accent-line") };
+}
+export function hexA(hex, alpha) { const n = parseInt(hex.replace("#", ""), 16); return `rgba(${n >> 16},${(n >> 8) & 255},${n & 255},${alpha})`; }
+
 // ---- tiny event bus ----
 const subs = {};
 export const bus = {

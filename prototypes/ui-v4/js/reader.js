@@ -1,6 +1,6 @@
 // The reader: focus by default (just the page), chrome on demand.
 import * as pdfjsLib from "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.min.mjs";
-import { $, $$, h, esc, icon, kbd, keys, menu, closeMenu, place, toast, clamp, bus } from "./util.js";
+import { $, $$, h, esc, icon, kbd, keys, menu, closeMenu, place, toast, clamp, bus, accent, hexA } from "./util.js";
 import { book as getBook, label, fromLabel, HIGHLIGHTS, MARGIN, BOOKMARKS } from "./data.js";
 pdfjsLib.GlobalWorkerOptions.workerSrc = "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.worker.min.mjs";
 
@@ -124,8 +124,11 @@ export class Reader {
     const maxW = two ? 1500 : 780;   // fit width, but never wider than a comfortable reading measure
     return Math.min(W - pad * 2 - (two ? gap : 0), maxW) / (this.pw * (two ? 2 : 1));
   }
-  layout() {
+  layout({ anchor, keepCanvases } = {}) {
     if (!this.pw || !this.sc.clientWidth) return;
+    // keep the old canvases (stretched by CSS) until the new ones are rendered: no blank flash
+    const stale = new Map();
+    if (keepCanvases) for (const el of $$(".page", this.pagesEl)) { const c = el.querySelector("canvas.pdf"); if (c) stale.set(+el.dataset.n, c); }
     const keep = this.st.page; this._lastW = this.sc.clientWidth;
     if (this.st.fit) this.st.scale = this.fitScale();
     const s = this.st.scale, w = this.pw * s, hgt = this.ph * s, gap = 16;
@@ -142,7 +145,8 @@ export class Reader {
       const rowW = r.length * w + (r.length - 1) * gap; let x = (contW - rowW) / 2;
       if (this.st.layout === "two" && r.length === 1 && !(this.st.cover && r[0] === 1)) x = (contW - rowW) / 2;
       r.forEach((n, k) => {
-        const el = h(`<div class="page" data-n="${n}"><div class="pg-skel"></div></div>`);
+        const el = h(`<div class="page" data-n="${n}">${stale.has(n) ? "" : `<div class="pg-skel"></div>`}</div>`);
+        if (stale.has(n)) el.appendChild(stale.get(n));
         el.style.cssText = `left:${x}px;top:${y}px;width:${w}px;height:${hgt}px`;
         this.pagesEl.appendChild(el); this.pos[n] = { x, y, w, h: hgt, row: ri, side: r.length === 2 ? (k === 0 ? "L" : "R") : "S" };
         x += w + gap;
@@ -153,7 +157,13 @@ export class Reader {
     this.marginMode = (contW - (this.st.layout === "two" ? 2 * w + gap : w)) / 2 >= 250 ? "cards" : "markers";
     this.observe();
     if (pagesMode) this.showRowOnly(keep);
-    else this.goTo(keep, { push: false, instant: true });
+    else if (!anchor) this.goTo(keep, { push: false, instant: true });
+    if (anchor && this.pos[anchor.n]) {   // keep the point under the cursor fixed
+      const P = this.pos[anchor.n];
+      this.sc.scrollLeft = P.x + anchor.fx * P.w - anchor.x;
+      this.sc.scrollTop = P.y + anchor.fy * P.h - anchor.y;
+      this.updatePage();
+    }
   }
   observe() {
     this.io?.disconnect();
@@ -292,8 +302,53 @@ export class Reader {
     p.textContent = `p. ${this.label(n)}  ·  ${n} / ${this.b.pages}  ·  ${Math.round(this.st.scale * 100)}%`;
     p.classList.add("on"); clearTimeout(this._pt); this._pt = setTimeout(() => p.classList.remove("on"), 900);
   }
-  zoom(f) { this.st.fit = null; this.st.scale = clamp(this.st.scale * f, .4, 4); this.layout(); this.flashPill(); this.renderChrome(); }
-  setFit(f) { this.st.fit = f; this.layout(); this.flashPill(); this.renderChrome(); }
+  // ---------- smooth zoom ----------
+  // During a gesture only a CSS transform is applied to the page layer (cheap, 60 fps), anchored at the
+  // pointer. When the gesture settles, the layout is rebuilt at the new scale, the old canvases stay in place
+  // (stretched) until pdf.js has re-rendered, and the scroll position is set so the same point of the same
+  // page is under the pointer again. Steps (⌘±, View menu, fit) animate the same transform first.
+  anchorAt(cx, cy) {
+    const r = this.sc.getBoundingClientRect();
+    const x = cx == null ? this.sc.clientWidth / 2 : cx - r.left, y = cy == null ? this.sc.clientHeight / 2 : cy - r.top;
+    const X = this.sc.scrollLeft + x, Y = this.sc.scrollTop + y;
+    let n = null;
+    for (const r of this.rowsArr || []) { const p = this.pos[r[0]]; if (p.y > Y + 8) break; if (Y >= p.y - 8 && Y <= p.y + p.h + 8) { n = r.find(k => X <= this.pos[k].x + this.pos[k].w + 8) || r.at(-1); } }
+    if (n == null) n = this.currentPage();
+    const P = this.pos[n];
+    return { x, y, X, Y, n, fx: (X - P.x) / P.w, fy: (Y - P.y) / P.h };
+  }
+  previewZoom(f, a, animate) {
+    const g = this._g || (this._g = { a });
+    g.f = clamp(this.st.scale * f, .4, 4) / this.st.scale;
+    const L = this.pagesEl.style;
+    L.transition = animate ? "transform .16s cubic-bezier(.2,.7,.3,1)" : "none";
+    L.transformOrigin = `${g.a.X}px ${g.a.Y}px`;
+    L.transform = `scale(${g.f})`;
+    this.hideSel();
+  }
+  commitZoom() {
+    const g = this._g; if (!g) return; this._g = null;
+    const L = this.pagesEl.style; L.transition = "none"; L.transform = ""; L.transformOrigin = "";
+    if (Math.abs(g.f - 1) < .002) return;
+    if (g.fit) this.st.fit = g.fit; else { this.st.fit = null; this.st.scale *= g.f; }
+    this.layout({ anchor: g.a, keepCanvases: true });
+    this.flashPill(); this.renderChrome();
+  }
+  zoom(f, cx, cy) {      // a step: animate the transform, then commit
+    const a = this._g?.a || this.anchorAt(cx, cy);
+    this.previewZoom((this._g?.f || 1) * f, a, true);
+    clearTimeout(this._zt); this._zt = setTimeout(() => this.commitZoom(), 180);
+  }
+  setFit(fit) {
+    const old = this.st.scale; const keepFit = this.st.fit; this.st.fit = fit; const target = this.fitScale(); this.st.fit = keepFit;
+    this.previewZoom(target / old, this.anchorAt(), true); this._g.fit = fit;
+    clearTimeout(this._zt); this._zt = setTimeout(() => this.commitZoom(), 180);
+  }
+  gestureZoom(f, cx, cy) {   // live (pinch, ctrl/⌘+wheel): transform now, re-render ~150 ms after the last event
+    const a = this._g?.a || this.anchorAt(cx, cy);
+    this.previewZoom(f, a, false);
+    clearTimeout(this._zt); this._zt = setTimeout(() => this.commitZoom(), 150);
+  }
   setLayout(l) { this.st.layout = l; this.ctx.prefs.layout = l; this.layout(); this.renderChrome(); }
   setMode(m) { this.st.mode = m; this.ctx.prefs.mode = m; const p = this.currentPage(); this.layout(); this.goTo(p, { push: false, instant: true }); this.renderChrome(); }
   toggleBookmark() {
@@ -355,7 +410,7 @@ export class Reader {
     const seg = (name, opts, cur) => `<div class="seg full" data-seg="${name}">${opts.map(([v, l]) => `<button data-v="${v}" class="${cur === v ? "on" : ""}">${l}</button>`).join("")}</div>`;
     const el = menu(anchor, [
       { html: `<div class="vm">
-        <div class="vm-r"><span>Zoom</span><div class="vm-zoom"><button class="iconbtn" data-z="out" title="Zoom out (${keys.cmd()}−)">${icon("minus", 16)}</button><b>${Math.round(st.scale * 100)}%</b><button class="iconbtn" data-z="in" title="Zoom in (${keys.cmd()}+)">${icon("plus", 16)}</button></div></div>
+        <div class="vm-r"><span>Zoom</span><div class="vm-zoom"><button class="iconbtn" data-z="out" title="Zoom out (${keys.cmd()}−)">${icon("minus", 16)}</button><b>${Math.round(st.scale * (this._g?.f || 1) * 100)}%</b><button class="iconbtn" data-z="in" title="Zoom in (${keys.cmd()}+)">${icon("plus", 16)}</button></div></div>
         <div class="vm-r"><span>Fit</span>${seg("fit", [["width", "Width"], ["page", "Page"]], st.fit)}</div>
         <div class="vm-r"><span>Layout</span>${seg("layout", [["single", "Single"], ["two", "Two-up"]], st.layout)}</div>
         ${st.layout === "two" ? `<label class="vm-check"><input type="checkbox" ${st.cover ? "checked" : ""} data-cover> Cover page alone</label>` : ""}
@@ -393,7 +448,7 @@ export class Reader {
       body.querySelector(".cur")?.scrollIntoView({ block: "center" });
     } else {
       const mine = this.hls().filter(x => !x.tutor), tut = this.hls().filter(x => x.tutor);
-      const row = x => `<div class="hlrow" data-p="${x.page}" data-q="${esc(x.quote)}"><div class="hp">p. ${esc(this.label(x.page))}</div><div class="quote ${x.color}">${esc(x.quote)}</div>${x.comment ? `<div class="hc">${icon("message-square-text", 14)}${esc(x.comment)}</div>` : ""}</div>`;
+      const row = x => `<div class="hlitem" draggable="true" title="Drag onto a map to make a linked box" data-p="${x.page}" data-q="${esc(x.quote)}"><div class="hp">p. ${esc(this.label(x.page))}</div><div class="quote ${x.color}">${esc(x.quote)}</div>${x.comment ? `<div class="hc">${icon("message-square-text", 14)}${esc(x.comment)}</div>` : ""}</div>`;
       body.innerHTML = `${mine.map(row).join("")}
         ${tut.length ? `<div class="hist-g" style="display:flex;align-items:center">From the tutor<span style="flex:1"></span><button class="btn" data-clear style="height:26px;font-size:12px">Clear tutor marks</button></div>${tut.map(row).join("")}` : ""}`;
       body.onclick = e => {
@@ -444,6 +499,15 @@ export class Reader {
     for (const ev of ["wheel", "touchmove", "keydown"]) this.sc.addEventListener(ev, () => { this._userScroll = true; }, { passive: true });
     this.sc.addEventListener("pointerdown", () => { this._userScroll = true; });
     this.pagesEl.addEventListener("pointerdown", e => { down = { x: e.clientX, y: e.clientY, t: Date.now(), type: e.pointerType }; this.el.classList.add("selecting"); });
+    // drag a text selection (or a row in Highlights) onto a map: it becomes a linked box
+    this.el.addEventListener("dragstart", e => {
+      const row = e.target.closest?.(".hlitem");
+      if (row) { e.dataTransfer.setData("application/x-lh-passage", JSON.stringify({ book: this.b.id, page: +row.dataset.p, quote: row.dataset.q })); e.dataTransfer.setData("text/plain", row.dataset.q); return; }
+      const sel = getSelection(); const text = sel.toString().replace(/\s+/g, " ").trim(); if (!text) return;
+      const pg = (sel.anchorNode?.parentElement || sel.anchorNode)?.closest?.(".page"); if (!pg) return;
+      e.dataTransfer.setData("application/x-lh-passage", JSON.stringify({ book: this.b.id, page: +pg.dataset.n, quote: text }));
+      this.hideSel();
+    });
     this.pagesEl.addEventListener("pointerup", e => {
       this.el.classList.remove("selecting");
       setTimeout(() => {
@@ -469,23 +533,40 @@ export class Reader {
     this.sc.addEventListener("touchstart", e => { sx = e.touches[0].clientX; }, { passive: true });
     this.sc.addEventListener("touchend", e => { if (sx == null || this.st.mode !== "pages") return; const dx = e.changedTouches[0].clientX - sx; if (Math.abs(dx) > 60) this.step(dx < 0 ? 1 : -1); sx = null; });
     // pinch / ctrl-wheel zoom
-    this.sc.addEventListener("wheel", e => { if (e.ctrlKey || e.metaKey) { e.preventDefault(); clearTimeout(this._wz); this._wf = (this._wf || 1) * (e.deltaY < 0 ? 1.04 : 1 / 1.04); this._wz = setTimeout(() => { this.zoom(this._wf); this._wf = 1; }, 120); } }, { passive: false });
+    this.sc.addEventListener("wheel", e => {
+      if (!(e.ctrlKey || e.metaKey)) return; e.preventDefault();
+      const d = clamp(e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY, -60, 60);
+      this.gestureZoom((this._g?.f || 1) * Math.exp(-d * .006), e.clientX, e.clientY);
+    }, { passive: false });
+    // two-finger pinch on touch screens
+    let pinch = null;
+    const dist = t => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+    this.sc.addEventListener("touchstart", e => { if (e.touches.length === 2) { pinch = { d0: dist(e.touches), f0: this._g?.f || 1, cx: (e.touches[0].clientX + e.touches[1].clientX) / 2, cy: (e.touches[0].clientY + e.touches[1].clientY) / 2 }; } }, { passive: true });
+    this.sc.addEventListener("touchmove", e => { if (pinch && e.touches.length === 2) { e.preventDefault(); this.gestureZoom(pinch.f0 * dist(e.touches) / pinch.d0, pinch.cx, pinch.cy); } }, { passive: false });
+    this.sc.addEventListener("touchend", e => { if (e.touches.length < 2) pinch = null; });
+    // Safari trackpad pinch sends gesture events instead of ctrl+wheel
+    let gs = null;
+    this.sc.addEventListener("gesturestart", e => { e.preventDefault(); gs = { f0: this._g?.f || 1 }; });
+    this.sc.addEventListener("gesturechange", e => { if (!gs) return; e.preventDefault(); this.gestureZoom(gs.f0 * e.scale, e.clientX, e.clientY); });
+    this.sc.addEventListener("gestureend", e => { e.preventDefault(); gs = null; });
     new ResizeObserver(() => { clearTimeout(this._rz); this._rz = setTimeout(() => { if (this.el.isConnected && this.sc.clientWidth && Math.abs((this._lastW || 0) - this.sc.clientWidth) > 4) { this._lastW = this.sc.clientWidth; this.layout(); } }, 120); }).observe(this.sc);
   }
   showSel() {
     const sel = getSelection(); const range = sel.getRangeAt(0); const text = sel.toString().replace(/\s+/g, " ").trim(); if (!text) return;
     const pg = (sel.anchorNode.parentElement || sel.anchorNode).closest(".page"); if (!pg) return;
     const n = +pg.dataset.n; const rr = range.getBoundingClientRect();
-    this.hideSel();
-    const m = h(`<div class="selmenu" role="toolbar">
-      ${COLORS.map(c => `<button class="dotbtn" data-c="${c}" title="Highlight ${c}"><span class="dot ${c}"></span></button>`).join("")}
+    this.hideSel(); this.lastSel = { page: n, text, book: this.b.id };
+    // compact: inline colour dots, icon buttons with tooltips, one short label on the primary action
+    const m = h(`<div class="selmenu" role="toolbar" aria-label="Selection">
+      ${COLORS.map(c => `<button class="dotbtn" data-c="${c}" title="Highlight (${c})"><span class="dot ${c}"></span></button>`).join("")}
       <span class="sep"></span>
-      <button class="sb" data-a="comment">${icon("message-square-text", 16)}Comment</button>
-      <button class="sb" data-a="note">${icon("square-pen", 16)}New note</button>
-      <button class="sb" data-a="ask">${icon("sparkles", 16)}Ask tutor</button>
-      <button class="sb" data-a="copy" title="Copy">${icon("copy", 16)}</button></div>`);
+      <button class="sb" data-a="comment" title="Comment">${icon("message-square-text", 16)}</button>
+      <button class="sb" data-a="note" title="New note">${icon("square-pen", 16)}</button>
+      <button class="sb" data-a="copy" title="Copy">${icon("copy", 16)}</button>
+      <span class="sep"></span>
+      <button class="sb primary" data-a="ask" title="Ask the tutor about this">${icon("sparkles", 15)}Ask</button></div>`);
     document.body.appendChild(m);
-    place(m, { left: rr.left, right: rr.right, top: rr.top, bottom: rr.bottom, width: rr.width, height: rr.height }, { side: "top", align: "center", gap: 10 });
+    place(m, { left: rr.left, right: rr.right, top: rr.top, bottom: rr.bottom, width: rr.width, height: rr.height }, { side: "top", align: "center", gap: 8 });
     this._sel = m;
     m.onpointerdown = e => e.preventDefault();
     m.onclick = e => {
@@ -504,21 +585,32 @@ export class Reader {
     $$(".hlbox").forEach(x => x.remove());
     const el = this.pageEl(hl.page); const pr = el.getBoundingClientRect();
     const rects = hl._rects || []; const last = rects.at(-1) || { x: 0, y: 0, w: 0, h: 0 };
+    const showC = focus || !!hl.comment;
     const box = h(`<div class="hlbox" role="dialog" aria-label="Highlight">
-      <div class="dots">${COLORS.map(c => `<button class="dotbtn ${hl.color === c ? "on" : ""}" data-c="${c}" title="${c}"><span class="dot ${c}"></span></button>`).join("")}</div>
-      <div class="quote ${hl.color}">${esc(hl.quote)}</div>
-      <textarea placeholder="Add a comment" rows="2">${esc(hl.comment || "")}</textarea>
-      <div class="acts"><button class="btn outline" data-a="note">${icon("square-pen", 16)}New note</button><button class="btn outline" data-a="ask">${icon("sparkles", 16)}Ask</button><button class="btn outline danger" data-a="del">${icon("trash-2", 16)}Delete</button></div></div>`);
+      <div class="hlrow">
+        ${COLORS.map(c => `<button class="dotbtn ${hl.color === c ? "on" : ""}" data-c="${c}" title="${c}"><span class="dot ${c}"></span></button>`).join("")}
+        <span class="sep"></span>
+        <button class="sb ${showC ? "on" : ""}" data-a="comment" title="Comment">${icon("message-square-text", 16)}</button>
+        <button class="sb" data-a="note" title="New note">${icon("square-pen", 16)}</button>
+        <button class="sb" data-a="drag" draggable="true" title="Drag onto a map to make a linked box">${icon("grip-vertical", 16)}</button>
+        <button class="sb danger" data-a="del" title="Delete highlight">${icon("trash-2", 16)}</button>
+        <span class="sep"></span>
+        <button class="sb primary" data-a="ask" title="Ask the tutor about this">${icon("sparkles", 15)}Ask</button>
+      </div>
+      <textarea class="hlc" rows="1" placeholder="Add a comment" ${showC ? "" : "hidden"}>${esc(hl.comment || "")}</textarea></div>`);
     document.body.appendChild(box);
-    // anchor below the passage's paragraph; if the margin is wide, beside the page instead
-    const rr0 = this.el.getBoundingClientRect(); const roomRight = rr0.right - pr.right;
-    if (roomRight > 330) { box.style.left = pr.right + 16 + "px"; box.style.top = clamp(pr.top + rects[0].y - 12, 60, innerHeight - box.offsetHeight - 12) + "px"; }
-    else place(box, { left: pr.left + last.x, right: pr.left + last.x + last.w, top: pr.top + last.y, bottom: pr.top + last.y + last.h + 34, width: last.w, height: last.h }, { align: "center" });
-    const ta = $("textarea", box); if (focus) ta.focus();
+    place(box, { left: pr.left + last.x, right: pr.left + last.x + last.w, top: pr.top + last.y, bottom: pr.top + last.y + last.h, width: last.w, height: last.h }, { align: "center", gap: 6 });
+    const ta = $("textarea", box);
+    const grow = () => { ta.style.height = "auto"; ta.style.height = ta.scrollHeight + "px"; };
+    if (showC) requestAnimationFrame(grow);
+    if (focus) ta.focus();
+    ta.oninput = grow;
     const save = () => { hl.comment = ta.value.trim(); this.drawOverlays(hl.page); };
+    $('[data-a="drag"]', box).addEventListener("dragstart", e => { e.dataTransfer.setData("application/x-lh-passage", JSON.stringify({ book: this.b.id, page: hl.page, quote: hl.quote })); e.dataTransfer.setData("text/plain", hl.quote); });
     box.onclick = e => {
-      const c = e.target.closest("[data-c]")?.dataset.c; if (c) { hl.color = c; $$(".dotbtn", box).forEach(b => b.classList.toggle("on", b.dataset.c === c)); $(".quote", box).className = "quote " + c; this.drawOverlays(hl.page); }
+      const c = e.target.closest("[data-c]")?.dataset.c; if (c) { hl.color = c; $$(".dotbtn", box).forEach(b => b.classList.toggle("on", b.dataset.c === c)); this.drawOverlays(hl.page); }
       const a = e.target.closest("[data-a]")?.dataset.a;
+      if (a === "comment") { ta.hidden = !ta.hidden; e.target.closest("[data-a]").classList.toggle("on", !ta.hidden); if (!ta.hidden) { grow(); ta.focus(); } }
       if (a === "note") { close(); this.ctx.newNote({ text: hl.quote, page: hl.page, book: this.b.id }); }
       if (a === "ask") { close(); this.ctx.askTutor({ text: hl.quote, page: hl.page, book: this.b.id }); }
       if (a === "del") { const i = HIGHLIGHTS.indexOf(hl); HIGHLIGHTS.splice(i, 1); box.remove(); this.drawOverlays(hl.page); toast("Highlight deleted", { action: "Undo", onAction: () => { HIGHLIGHTS.splice(i, 0, hl); this.drawOverlays(hl.page); } }); }
@@ -526,7 +618,7 @@ export class Reader {
     const close = () => { save(); box.remove(); document.removeEventListener("pointerdown", outside, true); };
     const outside = e => { if (!box.contains(e.target)) close(); };
     setTimeout(() => document.addEventListener("pointerdown", outside, true), 0);
-    ta.onkeydown = e => { if (e.key === "Escape") close(); if (!(e.metaKey || e.ctrlKey || e.altKey)) e.stopPropagation(); };
+    ta.onkeydown = e => { if (e.key === "Escape" || (e.key === "Enter" && !e.shiftKey)) { e.preventDefault(); close(); } if (!(e.metaKey || e.ctrlKey || e.altKey)) e.stopPropagation(); };
   }
 
   // ---------- tutor marks from the chat ----------
@@ -638,10 +730,10 @@ export class Reader {
     for (const s of this.ink[n] || []) {
       g.save(); g.lineCap = s.tool === "highlighter" ? "butt" : "round"; g.lineJoin = "round";
       g.strokeStyle = s.color; g.globalAlpha = s.tool === "highlighter" ? .35 : 1; g.lineWidth = s.w * k * this.st.scale / this.st.scale;
-      if (s.sel) { g.shadowColor = "#4f46e5"; g.shadowBlur = 8; }
+      if (s.sel) { g.shadowColor = accent().a; g.shadowBlur = 8; }
       g.beginPath(); s.pts.forEach(([x, y], i) => i ? g.lineTo(x * W, y * H) : g.moveTo(x * W, y * H)); g.stroke(); g.restore();
     }
-    if (lasso) { g.save(); g.setLineDash([6, 5]); g.strokeStyle = "#4f46e5"; g.lineWidth = 1.5 * (devicePixelRatio || 1); g.fillStyle = "rgba(79,70,229,.06)"; g.beginPath(); lasso.forEach(([x, y], i) => i ? g.lineTo(x * W, y * H) : g.moveTo(x * W, y * H)); g.closePath(); g.fill(); g.stroke(); g.restore(); }
+    if (lasso) { g.save(); g.setLineDash([6, 5]); const A = accent(); g.strokeStyle = A.a; g.lineWidth = 1.5 * (devicePixelRatio || 1); g.fillStyle = hexA(A.a, .06); g.beginPath(); lasso.forEach(([x, y], i) => i ? g.lineTo(x * W, y * H) : g.moveTo(x * W, y * H)); g.closePath(); g.fill(); g.stroke(); g.restore(); }
   }
 
   onHide() { this._st = this.sc.scrollTop; this._kp = this.currentPage(); this.hideSel(); }

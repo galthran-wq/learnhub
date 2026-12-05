@@ -9,6 +9,7 @@ The books are `../books/*.pdf`, which are gitignored and never committed:
 - all by Allen B. Downey, CC BY-NC, from greenteapress.com
 
 **Dev switches** are outside the design: the dashed `dev` chip at the bottom left, or URL parameters.
+- `?accent=ink|teal|terracotta|forest|slate`: the accent colour (ink is the default). The dev chip switches it live
 - `?ipad=1`: touch sizes (44 pt) and the Pencil tools
 - `&portrait=1`: an 820 px iPad-portrait frame
 - `?chat=closed` and `?chat=float`: the tutor's starting state
@@ -23,19 +24,21 @@ The books are `../books/*.pdf`, which are gitignored and never committed:
    - `G` go to page, `C` contents and highlights, `V` view menu, `B` bookmark.
    - `F` full screen, `Esc` to leave.
    - `T` tutor, `/` ask about this page.
-   - Tabs: `Alt+1–9`, `Alt+[ ]`, `Alt+W`. On the iPad: `⌘1–9`, `Ctrl+Tab`, `⌘⇧[ ]`, `⌘W`.
+   - Tabs: `Alt+1–9`, `Alt+[ ]`, `Alt+W`. On the iPad: `⌘1–9`, `Ctrl+Tab`, `⌘⇧[ ]`, `⌘W`. These are for tabs only; Home is the grid button at the far left of the tab bar.
 3. **⌘K / Ctrl+K.**
    - Fuzzy search over files and commands, with hotkey hints. Try "swi", "split", "voice", "bkm" or "17".
    - `⌘↵` opens the chosen file beside the current one (split).
    - "Go to page…" also lists the sections.
 4. **Tabs.**
+   - Home isn't a tab: it's the small grid button at the far left.
    - Drag a tab to reorder it.
-   - Drag a tab onto the right half of the page to **split**. The divider has swap and close buttons and keeps each pane at least 320 px wide.
+   - Drag a tab onto the right half of the page to **split**. The divider is a thin line. Hover over it (PC), or tap or long-press it (touch), to show swap and close. Each pane stays at least 320 px wide.
    - "Open beside" in ⌘K and in the ⋯ menus opens a picker; it no longer duplicates the book.
 5. **View menu (V):** zoom, fit width or page, single or two-up (with the cover page alone), scroll or pages, bookmarks, full screen.
-6. **Highlights.**
-   - Select text to get colours, Comment, New note, Ask tutor and Copy.
-   - Click a highlight for its box: colour, comment, and the equal-weight buttons New note, Ask and Delete. Delete has an undo toast.
+   - **Smooth zoom:** pinch, Ctrl/⌘ + wheel, `⌘±` and the View menu steps all zoom around the pointer (or the centre) without a blank flash. See "Smooth zoom" below.
+6. **Highlights.** Both panels are one compact 32 px row: small inline colour dots, icon buttons with tooltips, and a short label only on the primary **Ask**.
+   - Select text: colours · Comment · New note · Copy · **Ask**.
+   - Click a highlight: colours · Comment (opens a one-line field under the row) · New note · drag handle · Delete (with undo) · **Ask**.
 7. **Margin notes never cover the text.**
    - With the tutor closed (`?chat=closed`), notes and comments are cards in the margin.
    - With the tutor docked, in split or on the iPad, they become small markers in the page's own white margin, and a tap opens them.
@@ -71,9 +74,12 @@ The books are `../books/*.pdf`, which are gitignored and never committed:
     - The mouse stands in for the Pencil; a finger scrolls.
     - Simulated Pencil gestures: `D` for double-tap (eraser and back) and `S` for squeeze (a tool palette at the pointer).
 16. **iPad portrait** (`?ipad=1&portrait=1`, or any window under 900 px): the tutor becomes a **bottom sheet**. Drag the grabber to resize it, or drag it down to close.
-17. **Notes and maps.**
-    - The note is a calm document with a pinned-passage chip and a Mermaid diagram.
-    - The map is Excalidraw with boxes linked to passages. "Link to passage" sits inside Excalidraw's own chrome, and the raw URL popover is hidden.
+17. **Notes.** A calm document with a pinned-passage chip and a Mermaid diagram.
+    - Type `/` at the start of a line or after a space for the block menu: heading, lists, code, quote, Mermaid diagram, link to the page you're reading, divider. Typing filters it (`/mer`); ↑↓ and Enter pick.
+18. **Maps** (Excalidraw; there's no manual link tool any more):
+    - Open the map beside the book (drag its tab to the right half). Drag a text selection, a row in Highlights, or the ⠿ handle in a highlight's box onto the map: you get a box linked to that passage.
+    - Or select a box and use `⌘K` → **Link to current page**. It links to your selection in the other pane if there is one, else to the page showing there.
+    - The tutor still makes linked boxes itself. An empty map shows one hint explaining this. Try "+ New → New map".
 
 ## Where every removed or moved control went
 
@@ -104,15 +110,18 @@ The books are `../books/*.pdf`, which are gitignored and never committed:
 | No rename or delete anywhere | ⋯ on every Home item and every chat in history: Rename, Delete (with undo), Open beside, Move |
 | The current iPad top bar (cloud, pen, highlighter, contents, bookmark, split, chat, ⋯) | The tab bar only. The Pencil strip appears only in Pencil mode, and everything else is in ⌘K or the capsule |
 | The iPad's full PencilKit palette (busy floating toolbar) | Compact strip: 5 tools, 4 colours, an options capsule for the selected tool, and an undo capsule |
-| Map: app Link, Mermaid and Σ bar plus Excalidraw's toolbar and the raw-link popover | Excalidraw's chrome only, with "Link to passage" inside it. No raw URL popover, no library button, no desktop hint |
+| Map: app Link, Mermaid and Σ bar plus Excalidraw's toolbar and the raw-link popover | Excalidraw's chrome only. Linking is by dropping a passage from the book onto the map, or ⌘K → "Link to current page". No raw URL popover, no library button, no desktop hint |
+| Home as tab 1 (first ui-v4 draft) | A separate grid button at the far left; `Alt/⌘+1–9` are tabs only |
+| Large selection menu and highlight box with labelled buttons | One compact 32 px icon row, with a label only on "Ask" |
+| Swap and close always visible on the split divider | Shown on divider hover (PC), or tap or long-press (touch) |
 | Toasts at the bottom centre (they collide with the pills) | Toasts at the top centre |
 | `stone-400` text (2.5:1) | Nothing lighter than `stone-500`. Type scale 12 / 14 / 16 / 20 / 28. One quote style (serif with a coloured bar) |
 
 ## Open questions
 
-1. **Showing the reader controls.** Is "pointer at the top edge, a tap or a key" enough, or do you want a tiny always-visible page number in a corner?
-2. **Tutor toggle when the reader controls are hidden.** Today it's `T`, the capsule and ⌘K. Do you also want a small floating ✦ button at the bottom right?
-3. **Tabs.** Should Home be a pinned tab, so `Alt+1` is Home, or a separate button so that `Alt+1` is the first file?
+1. **Accent colour.** Which of the five (ink, teal, terracotta, forest, slate blue) do you want? Switch with the dev chip or `?accent=`.
+2. **Showing the reader controls.** Is "pointer at the top edge, a tap or a key" enough, or do you want a tiny always-visible page number in a corner?
+3. **Tutor toggle when the reader controls are hidden.** Today it's `T`, the capsule and ⌘K. Do you also want a small floating ✦ button at the bottom right?
 4. **Split.** Is drag-to-right-half plus "Open beside" enough? Should a split stay paired in the tab bar, as here, or collapse into one tab?
 5. **Floating tutor.** Is tearing off the docked panel by dragging its header the right gesture, next to `Alt+D`? Should a floating panel remember its size per book?
 6. **Voice orb.** Keep it in the tutor panel, as here, or make it a large centred overlay over the book like ChatGPT?
@@ -122,6 +131,21 @@ The books are `../books/*.pdf`, which are gitignored and never committed:
 10. **Margin notes.** Cards beside the page when there's room, markers otherwise. Should comments also live there, or only as a glyph on the highlight?
 11. **Settings scope.** Only Voice, Tutor (default model, spending, fade tutor marks), Reader defaults and Account. Is anything missing that you'd actually change?
 12. **Voice setup default.** Tutor voice (cascade) is the default and Phonic is marked experimental, per decision 0022. Do you agree?
+
+## Smooth zoom (technique for the real app)
+
+pdf.js re-rendering on every wheel tick or pinch frame is what makes web zoom clunky. The prototype (`js/reader.js`: `anchorAt`, `previewZoom`, `commitZoom`, `gestureZoom`) splits zoom into a cheap preview and one expensive commit:
+
+1. **Anchor.** When a gesture starts, note the pointer (or pinch midpoint, or the viewport centre for ⌘±) and convert it to *page n plus a fraction (fx, fy) within that page*. Keep that anchor for the whole gesture.
+2. **Preview: transform only.** For every wheel, pinch or gesture event, multiply the zoom factor and set `transform: scale(f)` on the page layer, with `transform-origin` at the anchor in layer coordinates (`scrollLeft + x`, `scrollTop + y`). No layout, no pdf.js: the compositor scales the existing bitmaps at 60 fps.
+3. **Settle.** About 150 ms after the last event, remove the transform and rebuild the layout at `scale × f` in the same frame. Then set `scrollLeft`/`scrollTop` so the anchor point is back under the pointer: `page.x + fx·page.w − x`, `page.y + fy·page.h − y`.
+4. **No blank flash.** When the layout is rebuilt, move each page's old `<canvas>` into the new, larger page box. CSS stretches it, so it's slightly blurry but never empty. pdf.js re-renders the visible pages at the new scale, and each sharp canvas replaces the stale one when it's ready.
+5. **Steps animate too.** `⌘±`, the View menu's − / + and Fit width/page use the same preview with `transition: transform 160ms`, then commit when the transition ends (180 ms).
+6. **Inputs.**
+   - Chrome, Edge and Firefox trackpad pinch arrive as `wheel` with `ctrlKey`. Use the factor `exp(−deltaY · 0.006)` with `deltaY` clamped to ±60, and call `preventDefault` (the listener must be non-passive).
+   - Safari's pinch arrives as `gesturestart/gesturechange/gestureend` (use `e.scale`).
+   - Touch pinch uses two-finger `touchmove` (non-passive) on a scroller with `touch-action: pan-x pan-y`, so the browser doesn't zoom the whole page.
+   - On the iPad the native reader does its own zoom; this technique is for the PC and the full-screen web app.
 
 ## Prototype limits
 
