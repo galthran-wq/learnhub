@@ -1,23 +1,29 @@
-"""voice.yaml: which voice pipeline a call uses. Switching provider is a config change only (S9 test 8).
+"""voice.yaml: which voice pipeline a call uses, i.e. the server's defaults. Switching provider is a config change
+only (S9 test 8). The learner's own settings (the web app's Settings page, stored by the api) arrive in the call's
+job metadata and are laid over these with `apply_prefs`.
 
 ```yaml
 mode: cascade                  # cascade | realtime
 cascade:
-  stt: openrouter:deepgram/nova-3                     # <provider>:<model>
-  tts: openrouter:x-ai/grok-voice-tts-1.0:eve         # <provider>:<model>:<voice>
+  stt: elevenlabs:scribe_v2_realtime                  # <provider>:<model>; streaming
+  tts: elevenlabs:eleven_flash_v2_5:<voice_id>        # <provider>:<model>:<voice>; WebSocket streaming
+  fallback_stt: openrouter:deepgram/nova-3            # used when the primary fails (or has no key)
+  fallback_tts: openrouter:x-ai/grok-voice-tts-1.0:eve
   tutor_model: ""                                     # voice profile; "" = the chat's own model
-  language: en
+  language: en                                        # en, de, ... or auto
+  speed: 1.0                                          # TTS speaking speed (ElevenLabs 0.8-1.2)
   endpointing: {min_delay: 0.6, max_delay: 3.0}       # seconds of silence before the turn ends
   interruption: {min_duration: 0.3}
-  narration_after: 3.0                                # progress line after this much silence in a turn
+  max_spoken_sentences: 4                             # a spoken answer stops here even without a `---` line
+  progress_after: 8.0                                 # one spoken line from the tool activity after this much quiet
 realtime:
   provider: phonic                                    # phonic (tested); gemini_live / gpt_live: not reachable
   model: phonic_v1_1
   voice: ""                                           # provider default
   tutor_model: ""
 ```
-Providers: `openrouter` (tested, one key). `deepgram`, `soniox`, `cartesia`, `elevenlabs` map to the LiveKit plugins
-(optional dependency group `extra-providers`, keys from DEEPGRAM_API_KEY etc.): config options, untested.
+Providers: `elevenlabs` (ELEVEN_API_KEY), `openrouter` (OPENROUTER_API_KEY, batch ASR and TTS). `deepgram`, `soniox`,
+`cartesia` map to the LiveKit plugins (optional dependency group `extra-providers`): config options, untested.
 """
 
 from __future__ import annotations
@@ -35,21 +41,25 @@ DEFAULT_PATH = Path(os.environ.get("LEARNHUB_VOICE_CONFIG", "/config/voice.yaml"
 class Cascade:
     stt: str = "openrouter:deepgram/nova-3"
     tts: str = "openrouter:x-ai/grok-voice-tts-1.0:eve"
+    fallback_stt: str = ""
+    fallback_tts: str = ""
     tutor_model: str = ""
     tutor_reasoning: str = ""  # off | minimal | low | ...; "" = the server's setting for that model
     language: str = "en"
+    speed: float = 1.0
     endpointing: dict = field(default_factory=lambda: {"min_delay": 0.6, "max_delay": 3.0})
     interruption: dict = field(default_factory=lambda: {"min_duration": 0.3})
-    narration_after: float = 3.0
+    max_spoken_sentences: int = 4
+    progress_after: float = 8.0
     detector: str = "model"  # model (turn-detector on the transcript) | vad (silence only)
     vad: dict = field(default_factory=lambda: {"min_silence_duration": 0.45, "activation_threshold": 0.5})
 
-    def stt_parts(self) -> tuple[str, str]:
-        p, _, m = self.stt.partition(":")
+    def stt_parts(self, spec: str | None = None) -> tuple[str, str]:
+        p, _, m = (spec or self.stt).partition(":")
         return p, m
 
-    def tts_parts(self) -> tuple[str, str, str]:
-        p, _, rest = self.tts.partition(":")
+    def tts_parts(self, spec: str | None = None) -> tuple[str, str, str]:
+        p, _, rest = (spec or self.tts).partition(":")
         model, _, voice = rest.rpartition(":") if rest.count(":") else (rest, "", "")
         return p, model, voice
 
@@ -86,6 +96,28 @@ def _merge(cls, data: dict | None):
             cur = getattr(obj, k)
             setattr(obj, k, {**cur, **v} if isinstance(cur, dict) and isinstance(v, dict) else v)
     return obj
+
+
+def apply_prefs(cfg: VoiceConfig, prefs: dict | None) -> VoiceConfig:
+    """The learner's voice settings (job metadata `voice`: mode, voice_id, speed, language, tutor_model) over
+    voice.yaml.
+    The voice id replaces the ElevenLabs TTS voice; the others apply to both modes where they make sense."""
+    p = prefs or {}
+    if p.get("mode") in ("cascade", "realtime"):
+        cfg.mode = p["mode"]
+    c = cfg.cascade
+    if isinstance(p.get("voice_id"), str) and p["voice_id"]:
+        prov, model, _ = c.tts_parts()
+        if prov == "elevenlabs":
+            c.tts = f"{prov}:{model}:{p['voice_id']}"
+    if isinstance(p.get("speed"), int | float) and not isinstance(p.get("speed"), bool):
+        c.speed = min(1.2, max(0.8, float(p["speed"])))
+    if isinstance(p.get("language"), str) and p["language"]:
+        c.language = p["language"]
+        cfg.realtime.language = p["language"] if p["language"] != "auto" else cfg.realtime.language
+    if isinstance(p.get("tutor_model"), str) and p["tutor_model"]:
+        c.tutor_model = cfg.realtime.tutor_model = p["tutor_model"]
+    return cfg
 
 
 def load(path: Path | str | None = None) -> VoiceConfig:

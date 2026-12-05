@@ -34,3 +34,16 @@ def test_progress_lines():
     assert progress_line("read_pages", {"source": "b", "start": 70, "end": 75}) == "I'm reading pages 70 to 75."
     assert progress_line("search", {"query": "base case"}) == "Searching the book for base case."
     assert progress_line("navigate", {}) is None
+
+
+def test_learner_prefs_over_voice_yaml(tmp_path):
+    p = tmp_path / "voice.yaml"
+    p.write_text("mode: cascade\ncascade:\n  tts: elevenlabs:eleven_flash_v2_5:DEF\n  language: en\n"
+                 "  fallback_tts: openrouter:x-ai/grok-voice-tts-1.0:eve\n")  # fmt: skip
+    prefs = {"mode": "realtime", "voice_id": "ABC", "speed": 1.5, "language": "de", "tutor_model": "x/y"}
+    c = config.apply_prefs(config.load(p), prefs)
+    assert c.mode == "realtime" and c.cascade.tts == "elevenlabs:eleven_flash_v2_5:ABC"
+    assert c.cascade.speed == 1.2 and c.cascade.language == "de" and c.realtime.language == "de"
+    assert c.cascade.tutor_model == "x/y" and c.realtime.tutor_model == "x/y"
+    assert c.cascade.tts_parts(c.cascade.fallback_tts) == ("openrouter", "x-ai/grok-voice-tts-1.0", "eve")
+    assert config.apply_prefs(config.load(p), None).cascade.tts.endswith(":DEF")
