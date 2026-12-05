@@ -111,6 +111,7 @@ final class PaneInk: NSObject, PKCanvasViewDelegate {
         container.isUserInteractionEnabled = false
         container.overrideUserInterfaceStyle = .light   // white paper: never invert ink for dark mode
         container.accessibilityIdentifier = "inkPane"
+        container.tintColor = UIColor(red: 0.706, green: 0.325, blue: 0.035, alpha: 1)   // the app accent (terracotta #b45309): lasso handles
         canvas.backgroundColor = .clear
         canvas.isOpaque = false
         canvas.overrideUserInterfaceStyle = .light

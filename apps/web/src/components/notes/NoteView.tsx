@@ -169,8 +169,19 @@ export function NoteView({ pane, project, path, bare }: { pane?: Pane; project: 
     return () => ro.disconnect();
   }, [doc === null]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // iPad app: the shell's ink layer over the column (0023)
+  // the column's unscaled height (the wrapper reserves height × zoom)
   const article = useRef<HTMLElement>(null);
+  const [colH, setColH] = useState(0);
+  useLayoutEffect(() => {
+    const a = article.current;
+    if (!a) return;
+    const ro = new ResizeObserver(() => setColH(a.offsetHeight));
+    ro.observe(a);
+    setColH(a.offsetHeight);
+    return () => ro.disconnect();
+  }, [doc === null, missing]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // iPad app: the shell's ink layer over the column (0023)
   const inkLayer = path.replace(/\.md$/, "");
   const { entries: inkTree } = useTree(inkHost ? project : undefined, `${inkLayer}.pkdrawing`);
   const inkExtent = useStore(inkExtents, (m) => m[inkLayer] ?? 0);
@@ -178,7 +189,7 @@ export function NoteView({ pane, project, path, bare }: { pane?: Pane; project: 
   useInkScroller(inkId, outer, () => {
     const el = outer.current, col = article.current;
     if (!el || !col || !el.isConnected || el.clientWidth < 100) return null;
-    // the column's unzoomed wrapper: WebKit's getBoundingClientRect of an element with CSS zoom isn't in viewport px
+    // the column's wrapper (its box is the scaled column)
     const b = el.getBoundingClientRect(), a = (col.parentElement ?? col).getBoundingClientRect();
     const x = a.left - b.left - el.clientLeft + el.scrollLeft, y = a.top - b.top - el.clientTop + el.scrollTop;
     const shas: Record<string, string> | null = inkTree ? {} : null;
@@ -186,7 +197,7 @@ export function NoteView({ pane, project, path, bare }: { pane?: Pane; project: 
     if (shas && e) shas[inkLayer] = e.sha;
     return { id: inkId, project, ...scrollport(el), scale: zoom, zoomable: false, pages: null,
       surfaces: [{ layer: inkLayer, kind: "note" as const, rect: [round(x), round(y), round(a.width), round(a.height)] as [number, number, number, number] }], shas };
-  }, [zoom, doc === null, editorKey, inkTree, inkExtent]);
+  }, [zoom, doc === null, editorKey, inkTree, inkExtent, colH]);
 
   const ink = useInk(project, inkHost ? null : path);
   const anchor = doc?.meta.anchor;
@@ -228,8 +239,9 @@ export function NoteView({ pane, project, path, bare }: { pane?: Pane; project: 
         </div>
         </div>
       )}
-      <div style={{ width: COLUMN * zoom, margin: "0 auto" }}>
-        <article id="note" ref={article} data-note-column style={{ zoom, minHeight: inkHost ? inkExtent + WRITING_ROOM : ink ? ink.h + 160 : undefined }}>
+      {/* scaled, not CSS-zoomed: the column lays out at 720 px on every width, so text never reflows under the ink */}
+      <div style={{ width: COLUMN * zoom, height: colH * zoom, margin: "0 auto" }}>
+        <article id="note" ref={article} data-note-column style={{ transform: zoom === 1 ? undefined : `scale(${zoom})`, transformOrigin: "0 0", minHeight: inkHost ? inkExtent + WRITING_ROOM : ink ? ink.h + 160 : undefined }}>
           <input id="note-title" defaultValue={doc.meta.title} key={`t${editorKey}`} aria-label="Title" readOnly={false}
             onChange={(e) => { titleRef.current = e.target.value; changed(); }}
             onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); editor.current?.editor?.commands.focus("start"); } }}

@@ -64,8 +64,15 @@ enum Keychain {
         q[kSecReturnData as String] = true
         q[kSecMatchLimit as String] = kSecMatchLimitOne
         var out: AnyObject?
-        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let d = out as? Data else { return nil }
-        return String(data: d, encoding: .utf8)
+        if SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let d = out as? Data { return String(data: d, encoding: .utf8) }
+        return (try? String(contentsOf: fallbackURL(host), encoding: .utf8)).flatMap { $0.isEmpty ? nil : $0 }
+    }
+
+    /// Where the token goes when the Keychain refuses it (a build without a signing identity, e.g. the CI
+    /// simulator): a file in the app's sandbox, protected until first unlock.
+    private static func fallbackURL(_ host: String) -> URL {
+        let safe = host.replacingOccurrences(of: ":", with: "_").replacingOccurrences(of: "/", with: "_")
+        return AppConfig.dataDir.appendingPathComponent("session-\(safe).token")
     }
 
     @discardableResult
@@ -74,11 +81,14 @@ enum Keychain {
         var q = query(host)
         q[kSecValueData as String] = Data(token.utf8)
         q[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
-        return SecItemAdd(q as CFDictionary, nil) == errSecSuccess
+        if SecItemAdd(q as CFDictionary, nil) == errSecSuccess { return true }
+        try? Data(token.utf8).write(to: fallbackURL(host), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        return false
     }
 
     static func deleteToken(for host: String) {
         SecItemDelete(query(host) as CFDictionary)
+        try? FileManager.default.removeItem(at: fallbackURL(host))
     }
 
     static func deleteAll() {

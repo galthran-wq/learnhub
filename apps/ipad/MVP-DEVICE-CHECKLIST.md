@@ -6,13 +6,13 @@ About 25 minutes. Install the `learnhub-unsigned-ipa` artifact with Sideloadly (
 1. Open learnhub. The native login shows the server `https://learnhub.5.9.39.154.sslip.io`; enter your password and, if set up, the authenticator code.
 2. The web app's home appears: your projects, as on the PC. **No black native bar, no native buttons.** The top of the screen is the web app's own bar.
 3. Close the app (swipe it away) and reopen it: you are still logged in, straight into the web app.
-4. Open a project, then a book: the **pdf.js reader**, the same toolbar as on the PC (contents, highlights, page field, zoom, layout, bookmarks), with the Pencil tools in the middle of the bar.
+4. Open a project, then a book: the **pdf.js reader** in a tab, the same toolbar as on the PC (contents, highlights, page field, zoom, layout, bookmarks), and the floating Pencil strip at the top of the page.
 
 ## 2. The reader
 5. Scroll with a finger; fling fast. Smooth?
 6. **Pinch** with two fingers on the pages: the book zooms about your fingers. The % in the toolbar follows. Tap the % to fit again.
 7. Layout menu: **Two-up** (spreads), **Book cover**, then **Pages** (flip with a swipe, ← →, the page edges). All as on the PC.
-8. Split (the two-panes button): a second pane. Put the book in one and a note in the other; drag the divider; swap. Open the chat (the speech-bubble button).
+8. Tabs and split, as on the PC: open a note in a second tab, drag a tab to the right half (or ⌘K → Open beside), drag the divider, swap and close from the divider. Open the chat; try it floating. Full screen (⌘K → Full screen, or F on a keyboard): the status bar hides; the Pencil strip stays. With a keyboard: ⌘1–9, Ctrl+Tab, ⌘⇧[ / ], ⌘W switch and close tabs.
 
 ## 3. Pencil ink on PDF pages (the main thing)
 9. **Feel:** write with the Pencil straight on a page, at fit and zoomed in. Latency as good as the old app or better?
@@ -23,8 +23,8 @@ About 25 minutes. Install the `learnhub-unsigned-ipa` artifact with Sideloadly (
 14. **PC:** open the same page on the PC: your ink is there, on the same words (after a few seconds).
 
 ## 4. The Pencil tools (Goodnotes layout)
-15. The bar has **lasso, pen, highlighter, eraser** and **Select text** icons, and nothing else floats over the page except a small **undo / redo** capsule at the top left. No Apple tool palette.
-16. Tap the selected pen again: a small capsule under the bar with **3 sizes and 4 colours**. Same for the highlighter. The eraser's capsule: **Whole strokes / Partial**. Pick some, write, check.
+15. A compact strip floats at the top of the page: **pen, highlighter, eraser, lasso, Select text**, four colours and **Done**; a small **undo / redo** capsule sits at the top left. No Apple tool palette. Done hides the strip (the Pencil keeps writing); the pen button in the undo capsule brings it back.
+16. Tap the selected pen again: a small capsule under the strip with **3 sizes**. Same for the highlighter (its own 4 colours in the strip). The eraser's capsule: **Whole strokes / Partial**. Pick some, write, check.
 17. **Undo / redo** in the capsule: undo a stroke, an erase and a lasso move; redo them. Zoom in between: undo still works.
 18. **Lasso:** pick it, circle some strokes, drag them (also onto the next page). They move and stay after reopening the book. While the lasso is picked, fingers don't scroll that pane (intended).
 19. **Pencil double-tap** (2nd-gen Pencil) or **squeeze** (Pencil Pro): it does what Settings → Apple Pencil says: switch to the eraser and back, switch to the previous tool, or open the colour capsule.
@@ -32,7 +32,7 @@ About 25 minutes. Install the `learnhub-unsigned-ipa` artifact with Sideloadly (
 
 ## 5. Selecting text: all three ways
 21. **Trackpad or mouse** (Magic Keyboard): click-drag over a sentence selects it; double-click selects a word. The selection menu appears (Highlight, New note, Ask tutor). **Ask tutor** puts the quote in the chat. The pointer never draws.
-22. **Pencil:** pick **Select text** in the bar (or press ⌘⇧D on a keyboard). Drag the Pencil over a sentence: it is selected, and the same menu appears. ⌘⇧D again goes back to the pen.
+22. **Pencil:** pick **Select text** in the strip (or press ⌘⇧D on a keyboard). Drag the Pencil over a sentence: it is selected, and the same menu appears. ⌘⇧D again goes back to the pen.
 23. **Finger:** long-press a word, then drag the handles: selected, same menu. A plain finger swipe scrolls and never selects or draws.
 
 ## 6. Notes

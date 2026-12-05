@@ -35,7 +35,7 @@ export function InkFloating() {
         <button aria-label="Redo ink" data-ink-redo-btn disabled={!s.canRedo} onClick={() => inkUndo("redo")} className={cn(iconBtn, "disabled:text-stone-300 disabled:hover:bg-transparent")}><Redo2 /></button>
       </div>
       {s.strip && (
-        <div className="pointer-events-none absolute inset-x-0 top-2 z-30 flex flex-col items-center gap-1.5">
+        <div className="pointer-events-none absolute inset-x-0 top-2 z-30 flex flex-col items-center gap-1.5 pl-[92px] pr-2">
           <div data-ink-occluder data-ink-strip role="toolbar" aria-label="Pencil tools" className={cn(capsule, "pointer-events-auto flex items-center gap-0.5 p-1")}>
             {TOOLS.map(({ tool, label, Icon }) => {
               const on = s.tool === tool;

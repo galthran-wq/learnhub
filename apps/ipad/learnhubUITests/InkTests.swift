@@ -144,6 +144,7 @@ final class InkTests: AppUITestCase {
         _ = server.wait(20, { self.server.tree("ink/markers/") }) { !$0.contains("ink/markers/0001.pkdrawing") }
 
         // a finger stroke on page 1 (the simulator has no Pencil; -uiTestAnyInput), aimed in page pt
+        ink("scroll 0 0")   // the reader reopens where it was left
         d = ink("dump 0")
         let p1 = try XCTUnwrap((d["pages"] as? [[String: Any]])?.first { ($0["n"] as? Int) == 1 })
         let f = rect(p1["domWin"]), s = f.width / 612
