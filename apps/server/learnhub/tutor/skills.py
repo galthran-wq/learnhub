@@ -55,6 +55,25 @@ def load_skills(project_root: Path | None = None) -> dict[str, Skill]:
     return out
 
 
+_STEPWISE = re.compile(r"walk (me )?through|step[- ]by[- ]step|passage by passage", re.I)
+_TOUR = re.compile(
+    r"\btour\b|\boverview\b|\b(explain|summari[sz]e|recap)\b[^.?!\n]{0,30}\bchapter\b|"
+    r"what'?s (in|here in) (this|the) chapter|\bwhat('?s| is) chapter \d+ about\b",
+    re.I,
+)
+
+
+def route_skill(text: str, skills: dict[str, Skill]) -> str | None:
+    """A request the tour skill covers ("explain chapter 1", "give me an overview", "a tour"), so its rules are
+    active from the first model request (one round fewer than a `use_skill` call). Step-by-step requests and
+    requests about a section are left to the model."""
+    t = text or ""
+    about_section = re.search(r"\bsection\b", t, re.I) and "chapter" not in t.lower()
+    if "tour" not in skills or _STEPWISE.search(t) or about_section:
+        return None
+    return "tour" if _TOUR.search(t) else None
+
+
 def slash_command(text: str, skills: dict[str, Skill]) -> str | None:
     """`/walkthrough …` -> "walkthrough" when such a skill exists."""
     m = re.match(r"^\s*/([a-z0-9][a-z0-9-]*)\b", text)

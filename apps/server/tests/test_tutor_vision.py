@@ -171,11 +171,44 @@ def test_check_link_quotes_moves_offsets():
 
 def test_builtin_skills_load():
     skills = load_skills()
-    for name in ("summarize-chapter", "explain-section", "walkthrough"):
+    for name in ("tour", "explain-section", "walkthrough"):
         assert name in skills and skills[name].description and skills[name].origin == "app"
-    s = skills["summarize-chapter"]
+    s = skills["tour"]
     assert s.once is True
     body = s.body.lower()
     assert "highlight" in body and "read_pages" in body and "introduces" in body  # the banned-phrase rule
     assert "first and last" in body  # never only the first and last pages
+    assert "key terms" in body and "dig deeper" in body and "no quiz" in body
+    assert "summarize-chapter" not in skills  # the tour replaced it
     assert all(sk.description and sk.body for sk in skills.values())
+
+
+def test_route_skill():
+    from learnhub.tutor.skills import route_skill
+
+    skills = load_skills()
+    for t in ("Explain me chapter 1", "Can you make me a tour?", "give me an overview first",
+              "what's in this chapter?", "summarize the chapter please"):  # fmt: skip
+        assert route_skill(t, skills) == "tour", t
+    for t in ("walk me through this chapter step by step", "explain this section", "what does this mean?"):
+        assert route_skill(t, skills) is None, t
+
+
+def test_tour_request_activates_the_tour_skill(client, project):
+    upload_book(client, project)
+    script = Script("ok")
+    use_model(client, script)
+    with Device(client, project) as dev:
+        _, events = dev.chat("Explain me chapter 1")
+        _, events2 = dev.chat("what does this mean?")
+    assert done(events)["skill"] == "tour" and done(events)["skill_once"] is True  # no use_skill round needed
+    assert "skill" not in done(events2)
+
+
+def test_venice_system_prompt_gets_a_one_hour_cache_mark():
+    from learnhub.tutor.venice import mark_system_1h
+
+    msgs = [{"role": "system", "content": "rules"}, {"role": "user", "content": "hi"}]
+    out = mark_system_1h(msgs)
+    assert out[0]["content"] == [{"type": "text", "text": "rules", "cache_control": {"type": "ephemeral", "ttl": "1h"}}]
+    assert out[1]["content"] == "hi"
