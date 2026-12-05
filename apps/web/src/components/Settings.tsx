@@ -59,7 +59,7 @@ function Row({ label, hint, children, htmlFor }: { label: string; hint?: React.R
   );
 }
 
-const selectCls = "h-8 max-w-[15rem] rounded-md border border-stone-200 bg-white px-2 text-[13.5px] text-stone-800 focus:border-[var(--accent,#57534e)] focus:outline-none disabled:opacity-50";
+const selectCls = "h-8 max-w-[15rem] rounded-md border border-stone-200 bg-white px-2 text-[13.5px] text-stone-800 focus:border-[var(--accent)] focus:outline-none disabled:opacity-50";
 // the two voice setups, as in the ui-v4 Settings > Voice (cards rather than a select)
 const SETUPS: Record<string, { title: string; text: string; tag: string }> = {
   cascade: { title: "Tutor voice", text: "Your tutor hears and speaks: speech-to-text, the tutor, text-to-speech. It uses the book and its tools.", tag: "Recommended" },
@@ -112,7 +112,7 @@ function VoiceSection() {
           const on = m.id === mode;
           return (
             <button key={m.id} type="button" role="radio" aria-checked={on} data-mode={m.id} onClick={() => { if (!on) void save({ mode: m.id as VoiceSettings["mode"] }); }}
-              className={cn("rounded-lg border px-3 py-2.5 text-left transition-colors", on ? "border-[var(--accent,#57534e)] bg-stone-50" : "border-stone-200 hover:border-stone-300")}>
+              className={cn("rounded-lg border px-3 py-2.5 text-left transition-colors", on ? "border-[var(--accent)] bg-stone-50" : "border-stone-200 hover:border-stone-300")}>
               <b className="block text-[13.5px] font-medium text-stone-900">{info.title}</b>
               <small className="mt-0.5 block text-[12.5px] leading-snug text-stone-500">{info.text}</small>
               {info.tag && <span className="mt-1.5 inline-block rounded bg-stone-100 px-1.5 py-0.5 text-[11.5px] text-stone-600">{info.tag}</span>}
@@ -136,7 +136,7 @@ function VoiceSection() {
             // saved once the slider rests, not on every step
             speedTimer.current = window.setTimeout(() => { void save({ speed: n }).then(() => setSpeed(null)); }, 400);
           }}
-          className="w-36 accent-[var(--accent,#57534e)] disabled:opacity-50" />
+          className="w-36 accent-[var(--accent)] disabled:opacity-50" />
         <span className="w-10 text-right text-[13px] tabular-nums text-stone-600" id="voice-speed-value">{curSpeed.toFixed(2)}×</span>
       </Row>
       <Row label="Language" htmlFor="voice-language" hint="What you speak; the tutor answers in it too.">
