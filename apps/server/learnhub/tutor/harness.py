@@ -73,6 +73,7 @@ HISTORY_ARG_CHARS = 120  # each string argument of a replayed call, clipped
 # page text read in earlier turns is replayed in full, newest first, up to this many characters (~30k tokens):
 # follow-ups don't read the same pages again (prompt caching keeps the repeated prefix cheap)
 HISTORY_PAGES_CHARS = 120_000
+OMITTED_RESULTS = {"read_pages", "search", "read_file", "outline", "map_read", "list_files", "collection_find"}
 
 
 class NotConfigured(Exception):
@@ -1203,7 +1204,8 @@ def _page_replays(ws, msgs: list[dict], read: dict | None = None) -> dict[tuple[
             todo = [p for p in range(start, end + 1) if p not in seen]
             if not todo:
                 out[(m.get("id", "m"), i)] = (
-                    f"[the text of {page_ranges(list(range(start, end + 1)))} is in a later turn]"
+                    f"[the text of {page_ranges(list(range(start, end + 1)))} was read again in a later turn: "
+                    "its full text is there, below]"
                 )
                 continue
             runs: list[list[int]] = []
@@ -1256,6 +1258,11 @@ def _replayed_tools(m: dict, pages: dict | None = None) -> list[ModelMessage]:
         result = status + (f": {t['summary']}" if t.get("summary") else "")
         if t["name"] == "view_page" and status == "done":  # never the image again, only that it was seen
             result = f"[looked at p. {(t.get('args') or {}).get('page', '?')} image]"
+        elif t["name"] in OMITTED_RESULTS and status == "done":
+            # a result that isn't replayed must never look empty (a model took a summary for "returned no text")
+            what = (t.get("summary") or "").strip() or "the result"
+            result = (f"[{t['name']} ({what}) returned its full result in an earlier turn; omitted here to save "
+                      "space: call it again if you need the exact wording]")  # fmt: skip
         full = (pages or {}).get((m.get("id", "m"), i))
         if full is not None:
             returns.append(ToolReturnPart(tool_name=t["name"], content=full, tool_call_id=cid))

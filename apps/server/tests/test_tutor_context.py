@@ -27,6 +27,19 @@ def returns_in(messages) -> list[str]:
     ]
 
 
+def test_omitted_results_never_look_empty():
+    from learnhub.tutor.harness import _replayed_tools
+
+    m = {"id": "a1", "tools": [
+        {"name": "read_pages", "args": {"source": "b", "start": 27}, "status": "done", "summary": "p.27"},
+        {"name": "search", "args": {"query": "x"}, "status": "done", "summary": "3 matches"},
+    ]}  # fmt: skip
+    _, ret = _replayed_tools(m)  # no page text in the budget for it
+    texts = [p.content for p in ret.parts]
+    assert texts[0].startswith("[read_pages (p.27) returned its full result in an earlier turn; omitted")
+    assert "call it again if you need the exact wording" in texts[1]
+
+
 def test_page_ranges():
     assert page_ranges([25, 26, 27, 30]) == "pp. 25–27, 30"
     assert page_ranges([7]) == "p. 7"
