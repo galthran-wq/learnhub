@@ -177,7 +177,7 @@ async def compact(tutor, ws, chat_id: str, *, kind: str = "manual", instructions
         if not fold:
             raise NothingToCompact("Nothing new to compact since the last summary.")
         tutor.ledger.check()
-        before_hist = tutor._history(chat)
+        before_hist = tutor._history(chat, ws=ws)  # with the page text it replays (harness _page_replays)
         model_id = tutor.s.tutor_memory_model
         parts = []
         if prev is not None:
@@ -211,7 +211,7 @@ async def compact(tutor, ws, chat_id: str, *, kind: str = "manual", instructions
         # when known (system prompt and tools included), shifted by the estimated change in the history
         est_before = history_tokens(before_hist)
         after_chat = chatmod.Chat(id=chat.id, title=chat.title, entries=[*chat.entries, entry])
-        est_after = history_tokens(tutor._history(after_chat))
+        est_after = history_tokens(tutor._history(after_chat, ws=ws))
         real = last_context(chat)
         before = real if real and real > est_before else est_before
         entry["tokens_before"] = before
