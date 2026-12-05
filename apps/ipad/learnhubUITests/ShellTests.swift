@@ -106,6 +106,21 @@ final class ShellTests: AppUITestCase {
         let st2 = waitStatus(8) { s in self.num((s["keyboard"] as? [String: Any])?["nativeBottom"]) == 0 && ((s["keyboard"] as? [String: Any])?["kb"] as? String) == "0px" }
         measurements["2b-hidden"] = st2["keyboard"] ?? [:]
         XCTAssertEqual(((st2["keyboard"] as? [String: Any])?["kb"] as? String), "0px", "keyboard hidden: \(st2["keyboard"] ?? [:])")
+        // the page as a whole never stays shifted (WebKit's reveal-the-field scroll) and can't be dragged: no empty
+        // space below the app, no page-level scroll bar
+        let k2 = st2["keyboard"] as? [String: Any] ?? [:]
+        let off = k2["mainOffset"] as? [Double] ?? [-1, -1]
+        XCTAssertEqual(off, [0, 0], "the page is back at the top after the keyboard: \(k2)")
+        let ms = k2["mainScroll"] as? [String: Any] ?? [:]
+        XCTAssertEqual(ms["enabled"] as? Bool, false, "the page itself doesn't scroll: \(ms)")
+        XCTAssertEqual(ms["indicator"] as? Bool, false, "no page-level scroll bar: \(ms)")
+        // a hard upward drag over the empty margin left of the page: the reader may scroll, the page itself doesn't
+        let from = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: webFrame.minX + 30, dy: webFrame.maxY - 60))
+        from.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: webFrame.minX + 30, dy: webFrame.minY + 80)))
+        sleep(2)   // any move of the page refreshes the status (UI tests), so a stale [0, 0] means it never moved
+        let st3 = waitStatus(4) { _ in true }
+        let off3 = (st3["keyboard"] as? [String: Any])?["mainOffset"] as? [Double] ?? [-1, -1]
+        XCTAssertEqual(off3, [0, 0], "a drag doesn't move the page as a whole: \(st3["keyboard"] ?? [:])")
     }
 
     func shot(_ name: String) {

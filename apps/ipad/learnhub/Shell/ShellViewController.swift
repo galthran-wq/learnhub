@@ -96,6 +96,11 @@ final class ShellViewController: UIViewController, WKNavigationDelegate, WKUIDel
         wv.allowsLinkPreview = false
         wv.scrollView.contentInsetAdjustmentBehavior = .never
         wv.scrollView.bounces = false
+        // the page never scrolls as a whole (the web app scrolls its own panes): no drag, no scroll bar. WebKit may
+        // still shift it to reveal a focused field above the keyboard; pinMainScroll() limits that to the keyboard
+        wv.scrollView.isScrollEnabled = false
+        wv.scrollView.showsVerticalScrollIndicator = false
+        wv.scrollView.showsHorizontalScrollIndicator = false
         wv.scrollView.keyboardDismissMode = .interactive
         wv.accessibilityIdentifier = "webApp"
         wv.translatesAutoresizingMaskIntoConstraints = false
@@ -143,6 +148,8 @@ final class ShellViewController: UIViewController, WKNavigationDelegate, WKUIDel
                 MainActor.assumeIsolated {
                     // WebKit's own pinch is off; keep the page at zoom 1 whatever it tries
                     if abs(sv.zoomScale - 1) > 0.001 { sv.setZoomScale(1, animated: false) }
+                    self?.pinMainScroll()
+                    if AppConfig.isUITest, sv.contentOffset != .zero { self?.keyboardMoved() }
                     self?.ink.mainScrolled()
                 }
             },
@@ -271,7 +278,18 @@ final class ShellViewController: UIViewController, WKNavigationDelegate, WKUIDel
         if AppConfig.isUITest { keyboardMoved() }
         guard bottom != keyboardBottom else { return }
         keyboardBottom = bottom
+        pinMainScroll()
         bridge.emit("keyboard", ["bottom": Double(bottom)])
+    }
+
+    /// The whole page may be shifted up by at most what the keyboard covers, and never sideways; with no keyboard it
+    /// sits at the top. Otherwise WebKit's reveal-the-field scroll could stay behind (or go further), showing the empty
+    /// space below the app and a page-level scroll bar.
+    func pinMainScroll() {
+        guard let sv = webView?.scrollView else { return }
+        let o = sv.contentOffset
+        let y = min(max(0, o.y), keyboardBottom)
+        if o.x != 0 || o.y != y { sv.contentOffset = CGPoint(x: 0, y: y) }
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { failed(error) }

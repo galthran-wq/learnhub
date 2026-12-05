@@ -98,6 +98,10 @@ extension ShellViewController: UITextFieldDelegate {
             var o = (v as? [String: Any]) ?? [:]
             for k in ["readout", "walk", "back", "input"] { if let a = o[k] as? [Double] { o[k] = self.r(self.viewportToWindow(a)) } }
             o["nativeBottom"] = Double(self.keyboardBottom)
+            let m = self.webView.scrollView
+            o["mainOffset"] = [Double(m.contentOffset.x), Double(m.contentOffset.y)]
+            o["mainScroll"] = ["enabled": m.isScrollEnabled, "indicator": m.showsVerticalScrollIndicator,
+                               "content": [Double(m.contentSize.width), Double(m.contentSize.height)]]
             o["webFrameWin"] = self.r(self.webView.convert(self.webView.bounds, to: nil))
             done(o)
         }
