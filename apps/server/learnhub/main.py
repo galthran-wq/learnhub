@@ -26,7 +26,9 @@ from .config import Settings, get_settings
 from .hub import Conn, Hub
 from .tutor import chats as chatmod
 from .tutor.harness import Tutor
-from .util import now_iso, slugify
+from .tutor.memory import ensure as memory_ensure
+from .tutor.memory import strip_frontmatter
+from .util import now_iso, redact_logs, slugify
 from .voice import WORKER_SESSION, Voice
 from .workspace import (
     PROJECT_ID,
@@ -82,6 +84,10 @@ class TitleIn(BaseModel):
     title: str = Field(min_length=1, max_length=200)
 
 
+class GuideIn(BaseModel):
+    rebuild: bool = True  # False: resume an unfinished guide instead of starting over
+
+
 class VoiceTokenIn(BaseModel):
     chat_id: str | None = Field(default=None, max_length=64)
     device: str = Field(min_length=1, max_length=100)
@@ -124,6 +130,11 @@ class State:
             self.workspaces[project] = ws
         return ws
 
+    async def on_source_ready(self, ws: Workspace, source_id: str) -> None:
+        """A book finished processing: the tutor reviews it once (the book guide, decision 0024)."""
+        if self.s.guide_auto and self.tutor.guides.configured:
+            await self.tutor.guides.start(ws, source_id)
+
     async def ensure_blobs(self) -> None:
         if not self.blobs_ready:
             await asyncio.to_thread(self.blobs.ensure_ready)
@@ -133,6 +144,7 @@ class State:
 # ---------------------------------------------------------------------------------------------------------------
 def create_app(settings: Settings | None = None) -> FastAPI:
     s = settings or get_settings()
+    redact_logs()  # `?token=` (older voice workers) must not reach the access log
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -141,6 +153,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         st.auth.bootstrap()
         st.spawn(_startup_blobs(st))
         st.spawn(_resume_sources(st))
+        st.spawn(_startup_study(st))
         yield
         for h in list(st.tutor.idle.values()):
             h.cancel()
@@ -242,7 +255,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         root = s.repos_dir / pid
         title = pid
         with contextlib.suppress(OSError):
-            first = (root / "PROJECT.md").read_text().split("\n", 1)[0]
+            first = strip_frontmatter((root / "PROJECT.md").read_text()).lstrip("\n").split("\n", 1)[0]
             if first.startswith("# "):
                 title = first[2:].strip()
         return {"id": pid, "title": title}
@@ -284,7 +297,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if not title:
             raise HTTPException(400, "empty title")
         got = ws.read("PROJECT.md")
-        text = got[0].decode("utf-8", "replace") if got else ""
+        text = strip_frontmatter(got[0].decode("utf-8", "replace")).lstrip("\n") if got else ""
         first, _, rest = text.partition("\n")
         text = f"# {title}\n" + (rest if first.startswith("# ") else text)
         try:
@@ -459,6 +472,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 with contextlib.suppress(OSError, ValueError):
                     meta = json.loads((d / "source.json").read_text())
                     meta.pop("sizes", None)
+                    guide = st.tutor.guides.public(project, d.name)
+                    if guide is not None:
+                        meta["guide"] = guide
                     out.append(meta)
         return out
 
@@ -518,8 +534,28 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         except BaseException:
             tmp.unlink(missing_ok=True)
             raise
-        st.spawn(src.process(ws, sid, tmp, st.emitter(project)))
+        st.spawn(src.process(ws, sid, tmp, st.emitter(project), on_ready=st.on_source_ready))
         return JSONResponse(meta, status_code=202)
+
+    @app.get("/api/p/{project}/sources/{source_id}/guide")
+    def guide_status(project: str, source_id: str, _: Session = auth):
+        ws = ws_of(project)
+        if not PROJECT_ID.match(source_id) or ws.read(f"sources/{source_id}/source.json") is None:
+            raise HTTPException(404, "no such source")
+        return st.tutor.guides.public(project, source_id) or {"status": None}
+
+    @app.post("/api/p/{project}/sources/{source_id}/guide", status_code=202)
+    async def build_guide(project: str, source_id: str, body: GuideIn | None = None, _: Session = auth):
+        """Build (or rebuild) the book guide in the background; progress comes as `guide_progress` events."""
+        ws = ws_of(project)
+        if not PROJECT_ID.match(source_id) or ws.read(f"sources/{source_id}/source.json") is None:
+            raise HTTPException(404, "no such source")
+        try:
+            return await st.tutor.guides.start(ws, source_id, rebuild=body.rebuild if body else True)
+        except LookupError as e:
+            raise HTTPException(409, str(e)) from e
+        except ValueError as e:
+            raise HTTPException(409, str(e)) from e
 
     @app.get("/api/p/{project}/sources/{source_id}")
     def get_source(project: str, source_id: str, _: Session = auth):
@@ -645,7 +681,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # --- the learner's settings (usersettings.py) ---------------------------------------------------------------
     def settings_out() -> dict:
         return {"voice": st.voice.settings.voice(), "voice_defaults": st.voice.defaults(),
-                "voice_options": usersettings.options()}  # fmt: skip
+                "voice_options": usersettings.options(), "tutor": st.voice.settings.tutor()}  # fmt: skip
 
     @app.get("/api/settings")
     def get_user_settings(_: Session = auth):
@@ -655,6 +691,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def put_voice_settings(body: dict = Body(...), _: Session = auth):
         try:
             st.voice.settings.update_voice(body, [m["id"] for m in st.tutor.models.list()])
+        except usersettings.SettingsError as e:
+            raise HTTPException(400, str(e)) from e
+        return settings_out()
+
+    @app.put("/api/settings/tutor")
+    def put_tutor_settings(body: dict = Body(...), _: Session = auth):
+        try:
+            st.voice.settings.update_tutor(body, [m["id"] for m in st.tutor.models.list()])
         except usersettings.SettingsError as e:
             raise HTTPException(400, str(e)) from e
         return settings_out()
@@ -763,6 +807,21 @@ async def _resume_sources(st: State) -> None:
             await st.ensure_blobs()
             tmp = st.s.data_dir / "tmp" / f"resume-{secrets.token_hex(8)}.pdf"
             await asyncio.to_thread(st.blobs.get_to_file, meta["sha256"], tmp)
-            await src.process(ws, meta["id"], tmp, st.emitter(project))
+            await src.process(ws, meta["id"], tmp, st.emitter(project), on_ready=st.on_source_ready)
         except Exception:
             log.exception("could not resume %s", sj)
+
+
+async def _startup_study(st: State) -> None:
+    """Projects still on the single MEMORY.md get one file per memory; book guides a restart cut short resume."""
+    if st.s.repos_dir.is_dir():
+        for root in sorted(st.s.repos_dir.iterdir()):
+            if PROJECT_ID.match(root.name) and (root / ".git").is_dir() and (root / "MEMORY.md").is_file():
+                try:
+                    await memory_ensure(st.workspace(root.name))
+                except Exception:
+                    log.exception("could not convert the memory of %s", root.name)
+    try:
+        await st.tutor.guides.resume_all()
+    except Exception:
+        log.exception("could not resume book guides")

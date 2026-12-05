@@ -77,17 +77,19 @@ def git(cwd: Path, *args: str) -> str:
     ).stdout
 
 
-def read_key() -> str:
+def read_key(name: str = "OPENROUTER_API_KEY", required: bool = True) -> str:
     for line in ENV_FILE.read_text().splitlines():
         k, sep, v = line.partition("=")
-        if sep and k.strip() == "OPENROUTER_API_KEY":
+        if sep and k.strip() == name:
             return v.strip().strip('"').strip("'")
-    raise SystemExit(f"OPENROUTER_API_KEY not found in {ENV_FILE}")
+    if required:
+        raise SystemExit(f"{name} not found in {ENV_FILE}")
+    return ""
 
 
 def total_spend() -> float:
     tot = 0.0
-    for f in (HOME / "runs").glob("**/data/server/costs.jsonl"):
+    for f in [*(HOME / "runs").glob("**/data/server/costs.jsonl"), *(HOME / "runs").glob("*/judge-costs.jsonl")]:
         for ln in f.read_text().splitlines():
             with contextlib.suppress(ValueError):
                 tot += float(json.loads(ln).get("cost") or 0)
@@ -199,8 +201,8 @@ class Services:
                 "256",
                 "-e",
                 f"LEARNHUB_SANDBOX_TOKEN={self.token}",
-                "-v",
-                f"{repos}:/repos:ro",
+                "--mount",  # not -v: the run directory has the model id in it, and venice:<id> has a colon
+                f"type=bind,source={repos},target=/repos,readonly",
                 "-p",
                 f"127.0.0.1:{self.sb_port}:8080",
                 "learnhub-sandbox:latest",
@@ -230,6 +232,7 @@ class Services:
             "LEARNHUB_SANDBOX_TOKEN": self.token,
             "LEARNHUB_TUTOR_REASONING": self.reasoning,
             "OPENROUTER_API_KEY": read_key(),
+            "VENICE_API_KEY": read_key("VENICE_API_KEY", required=False),  # venice:<id> models
         }
         self.logf = (self.root / "server.log").open("w")
         self.proc = subprocess.Popen(

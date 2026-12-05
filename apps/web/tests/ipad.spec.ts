@@ -280,6 +280,32 @@ test("iPad app: the Pencil tool strip, Pencil taps and selection, pointer select
   await expect(page.locator("#sel-menu")).toBeVisible();
 });
 
+test("iPad app: a comment that wraps to two lines shows whole in the highlight box, also when opened again", async ({ page }) => {
+  const COMMENT = "the tail is made of your heaviest users, not random noise. A design that's tuned for the median will fail exactly the people who use it most.";
+  await page.goto(`/p/${project}/read/${source}`);
+  await expect(page.locator('.textLayer[data-page="1"][data-ready="1"]')).toHaveCount(1);
+  await selectText(page, 1, "it is also legal for a function to call itself");
+  await page.click("#sel-comment");
+  await page.fill("#comment-input", COMMENT);
+  const fits = () => page.locator("#comment-input").evaluate((t) => ({ clipped: t.scrollHeight > t.clientHeight + 1, h: t.getBoundingClientRect().height, lh: parseFloat(getComputedStyle(t).lineHeight) || 20 }));
+  let f = await fits();
+  expect(f.clipped, "while typing").toBe(false);
+  expect(f.h).toBeGreaterThan(1.8 * f.lh);
+  await page.keyboard.press("Enter");
+  await expect(page.locator("#note-box")).toHaveCount(0);
+  // opened again on the existing comment: measured after mount (and after the font is in), not one line
+  const hl = page.locator("[data-hl]").first();
+  const b = (await hl.boundingBox())!;
+  await page.mouse.click(b.x + b.width / 2, b.y + b.height / 2);
+  await expect(page.locator("#comment-input")).toHaveValue(COMMENT);
+  await page.evaluate(() => document.fonts.ready);
+  f = await fits();
+  expect(f.clipped, "reopened").toBe(false);
+  expect(f.h).toBeGreaterThan(1.8 * f.lh);
+  await page.screenshot({ path: `${SCREENS}/ipad-comment-two-lines.png` });
+  await page.keyboard.press("Escape");
+});
+
 test("iPad app: a note reports its column to the shell and keeps writing room below the shell's ink", async ({ page }) => {
   await page.goto(`/p/${project}/notes/inked.md`);
   await expect(page.locator("[data-note-editor]")).toContainText("Paragraph 40");

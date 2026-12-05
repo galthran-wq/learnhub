@@ -1,8 +1,8 @@
 """Cost ledger with daily and monthly caps: `<data_dir>/costs.jsonl`, one line per model run (decision 0016).
 
 Line: {at, project, chat?, turn?, kind: turn|memory|compact, model, requests, input_tokens, output_tokens,
-       cache_read_tokens, cost, cost_source: provider|estimate|mixed, partial?}; `partial`: the run ended without a
-       result (an error, a timeout, a stop), so only the responses it got are counted
+       cache_read_tokens, cache_write_tokens?, cost, cost_source: provider|estimate|mixed, partial?}; `partial`: the
+       run ended without a result (an error, a timeout, a stop), so only the responses it got are counted
 """
 
 from __future__ import annotations
@@ -73,9 +73,19 @@ class Ledger:
             )
 
 
-def run_cost(messages, usage, price_in: float, price_out: float) -> tuple[float, str]:
+def run_cost(
+    messages,
+    usage,
+    price_in: float,
+    price_out: float,
+    cache_read: float | None = None,
+    cache_write: float | None = None,
+) -> tuple[float, str]:
     """Cost of one run, per model response: what the provider reported (OpenRouter puts it in provider_details),
-    else an estimate from the catalog prices per million tokens. A reported 0 for a response with tokens counts as
+    else an estimate from the catalog prices per million tokens. Input tokens read from or written to the prompt
+    cache (`input_tokens` counts them too, as the OpenAI usage does) are priced at `cache_read`/`cache_write` (Venice's
+    catalog lists them), else at Anthropic's ratios: a read at 0.1x the input price, a 5-minute write at 1.25x. A
+    reported 0 for a response with tokens counts as
     missing (OpenRouter sometimes reports 0 for Kimi; pydantic-ai drops a 0 from provider_details), so the caps
     stay accurate. Without any responses (a run that failed before its first one), `usage` is estimated.
     cost_source: provider | estimate | mixed."""
@@ -83,7 +93,11 @@ def run_cost(messages, usage, price_in: float, price_out: float) -> tuple[float,
 
     def estimate(u) -> float:
         i, o = getattr(u, "input_tokens", 0) or 0, getattr(u, "output_tokens", 0) or 0
-        return i * price_in / 1e6 + o * price_out / 1e6
+        cr = min(getattr(u, "cache_read_tokens", 0) or 0, i)
+        cw = min(getattr(u, "cache_write_tokens", 0) or 0, i - cr)
+        read = cache_read if cache_read is not None else price_in * 0.1
+        write = cache_write if cache_write is not None else price_in * 1.25
+        return (cr * read + cw * write + (i - cr - cw) * price_in + o * price_out) / 1e6
 
     total, how = 0.0, set()
     for m in messages:
@@ -104,10 +118,11 @@ def run_cost(messages, usage, price_in: float, price_out: float) -> tuple[float,
 
 def responses_usage(responses) -> dict:
     """Token totals of some model responses (a run that ended without a result: errored, timed out, stopped)."""
-    out = {"requests": 0, "input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0}
+    out = {"requests": 0, "input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0, "cache_write_tokens": 0}
     for r in responses:
         out["requests"] += 1
         out["input_tokens"] += r.usage.input_tokens or 0
         out["output_tokens"] += r.usage.output_tokens or 0
         out["cache_read_tokens"] += r.usage.cache_read_tokens or 0
+        out["cache_write_tokens"] += r.usage.cache_write_tokens or 0
     return out

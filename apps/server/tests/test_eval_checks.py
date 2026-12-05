@@ -38,3 +38,33 @@ def test_step_advances_check():
     last = m({"active": True, "step": 3, "total": 3})
     ended = m({"active": False, "step": 3, "total": 3})
     assert score(ended, {"step_advances": True}, prev=last)["step_advances"] is True
+
+
+def test_reference_checks(tmp_path):
+    from evals.checks import BANNED, references
+
+    (tmp_path / "0001.txt").write_text("It is legal for a function to call itself. That is called recursion.\n")
+    pages = str(tmp_path)
+    link = "[recursion](lh://source/designing-data-intensive-applications-by-martin?page=1&q=That%20is%20called%20recursion)"
+    linked = f"A function that calls itself is using {link}, and every such function needs a way to stop."
+    bare = "A function that calls itself is using recursion, and every such function needs a way to stop."
+    r = references(f"{linked}\n\n- {bare}\n- short bullet\n\nWhat stops it?", pages)
+    assert r["substantive"] == 2 and len(r["unanchored"]) == 1 and r["ref_share"] == 0.5
+    # a quotation of the book needs a link; the answer's own words in quotes don't
+    q = references('The book says "it is legal for a function to call itself" here, "not my words at all".', pages)
+    assert q["quotes_unlinked"] == ["it is legal for a function to call itself"]
+    linked_q = references(f'The book says "it is legal for a function to call itself" {link}.', pages)
+    assert not linked_q["quotes_unlinked"]
+    assert BANNED.search("This chapter introduces a framework for reliability")
+    assert not BANNED.search("Twitter fans each tweet out to the followers' timelines")
+
+
+def test_overview_and_figure_checks():
+    judge = {"overview": {"n_specifics": 9}, "figure": {"describes_figure": True, "correct": False}}
+    m = base_metrics(STEP, pages_read_list=list(range(25, 40)), highlights=[{"ok": True}] * 3, banned=[], judge=judge)
+    rub = {"chapter_read": [25, 45, 0.6], "min_highlights": 3, "no_banned": True,
+           "judge_overview": {"min_specifics": 8}, "judge_figure": {"page": 48}}  # fmt: skip
+    c = score(m, rub)
+    assert c["chapter_read"] is True and c["min_highlights"] is True and c["no_banned"] is True
+    assert c["specifics"] is True and c["figure_correct"] is False
+    assert score({**m, "pages_read_list": [25, 26, 44, 45]}, {"chapter_read": [25, 45, 0.6]})["chapter_read"] is False

@@ -15,6 +15,7 @@ const MODELS = [
   { id: "deepseek/deepseek-v4.1-flash", name: "DeepSeek V4.1 Flash", price_in: 0.05, price_out: 0.48, vision: true, tools: true },
   { id: "x-ai/grok-4.7", name: "Grok 4.7", price_in: 2, price_out: 6, vision: true, tools: true },
   { id: "qwen/qwen3.8-max-0902", name: "Qwen3.8 Max (0902)", price_in: 2, price_out: 6, vision: true, tools: true },
+  { id: "venice:claude-opus-5-5", name: "Claude Opus 5.5", provider: "Venice", price_in: 4, price_out: 20, vision: true, tools: true },
 ];
 
 type Msg = { id: string; type?: string; payload?: any };
@@ -50,6 +51,7 @@ async function fakeTutor(page: Page) {
         return ws.send(JSON.stringify({ id: m.id, ok: true, result: { chat_id, turn_id: state.running } }));
       }
       if (m.type === "chat_stop") return ws.send(JSON.stringify({ id: m.id, ok: true, result: { stopped: true } }));
+      if (m.type === "chat_sync") return ws.send(JSON.stringify({ id: m.id, ok: true, result: { chat_id: m.payload.chat_id, running: state.running ? { turn_id: state.running, seq: 0, events: [] } : null } }));
       server.send(raw);
     });
   });
@@ -120,7 +122,9 @@ test("steering: a message sent while the tutor answers is queued, read mid-turn 
   t.emit("chat_done", { turn_id: "t2", message: { id: "a3", role: "assistant", turn_id: "t2", text: "Because each call waits." }, steers_unused: [{ id: late.msg_id, text: "And an example?" }] });
   await expect.poll(() => t.sent.length).toBe(5);
   expect(t.sent[4].payload).toMatchObject({ chat_id: "c1", text: "And an example?" });
-  expect(t.sent[4].payload.msg_id).toBeUndefined();
+  // a new message of its own (every chat_send carries a msg_id: spec 11 §Reconnecting), not the steer's id
+  expect(t.sent[4].payload.msg_id).toBeTruthy();
+  expect(t.sent[4].payload.msg_id).not.toBe(late.msg_id);
   await expect(page.locator('#chat [data-role="user"]').last()).toHaveText("And an example?");
   await expect(page.locator('[data-steer="queued"]')).toHaveCount(0);
 
@@ -141,7 +145,13 @@ test("model picker: the chat's model is changed from the header, new chats take 
   await page.goto(`/p/${project}/read/${source}`);
   const picker = page.locator("#chat-model");
   await expect(picker).toHaveValue(MODELS[0].id);
-  await expect(picker.locator("option")).toHaveText(MODELS.map((m) => new RegExp(`^${m.name.replace(/[()]/g, "\\$&")} · \\$`)));
+  await expect(picker.locator("option")).toHaveText(MODELS.map((m) => new RegExp(`^${m.name.replace(/[()]/g, "\\$&")}${m.provider ? ` · ${m.provider}` : ""} · \\$`)));
+  await expect(picker.locator('option[value="venice:claude-opus-5-5"]')).toHaveText("Claude Opus 5.5 · Venice · $4 / $20 per M tokens");
+  // a Venice model is picked like any other
+  await picker.selectOption("venice:claude-opus-5-5");
+  await expect.poll(() => t.patches).toEqual([{ model: "venice:claude-opus-5-5" }]);
+  await expect(page.locator("#chat-model-name")).toHaveText("Claude Opus 5.5");
+  t.patches.length = 0;
   await picker.selectOption("x-ai/grok-4.7");
   await expect.poll(() => t.patches).toEqual([{ model: "x-ai/grok-4.7" }]);
   await expect(picker).toHaveValue("x-ai/grok-4.7");
@@ -157,12 +167,14 @@ test("model picker: the chat's model is changed from the header, new chats take 
 test("model picker against the real server: the pick is the default, New chat saves nothing", async ({ page }) => {
   const a = await api();
   const status = await (await a.get("/api/tutor")).json();
-  expect(status.models.map((m: { id: string }) => m.id)).toEqual(MODELS.map((m) => m.id));
+  expect(status.models.map((m: { id: string }) => m.id)).toEqual([...MODELS.map((m) => m.id), "venice:claude-sonnet-5-5"]);
+  expect(status.models.find((m: { id: string }) => m.id === "venice:claude-opus-5-5")).toMatchObject({ name: "Claude Opus 5.5", provider: "Venice" });
   expect(status.models.some((m: { id: string }) => /^(anthropic|openai|google)\//.test(m.id))).toBe(false);
   await page.goto(`/p/${project}/read/${source}`);
   const before = (await (await a.get(`/api/p/${project}/chats`)).json()).length;
   await page.click("#new-chat");
   await expect(page.locator("#chat-model")).toBeVisible();
+  await expect(page.locator('#chat-model option[value="venice:claude-opus-5-5"]')).toHaveText(/^Claude Opus 5\.5 · Venice/);
   await page.locator("#chat-model").selectOption("deepseek/deepseek-v4.1-flash");
   // the pick is the default for new chats; New chat itself saves nothing until the first message (no empty chats)
   await expect.poll(async () => (await (await a.get("/api/tutor")).json()).model).toBe("deepseek/deepseek-v4.1-flash");

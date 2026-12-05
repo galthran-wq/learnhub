@@ -68,8 +68,9 @@ def source_json(d: dict) -> bytes:
     return (json.dumps(d, ensure_ascii=False, indent=1) + "\n").encode()
 
 
-async def process(ws, source_id: str, pdf_path: Path, emit, cleanup: bool = True) -> None:
-    """Extract and write pages + update source.json. `ws` is the project's Workspace."""
+async def process(ws, source_id: str, pdf_path: Path, emit, cleanup: bool = True, on_ready=None) -> None:
+    """Extract and write pages + update source.json. `ws` is the project's Workspace. `on_ready(ws, source_id)`, if
+    given, runs once the source is ready (the book guide starts there, decision 0024)."""
     sj_path = f"sources/{source_id}/source.json"
     try:
         info = await asyncio.to_thread(extract, pdf_path)
@@ -88,6 +89,11 @@ async def process(ws, source_id: str, pdf_path: Path, emit, cleanup: bool = True
         await ws.write_many(files, f"add source {source_id}", group=f"sources/{source_id}")
         await emit("file_changed", {"path": sj_path, "sha": ws.sha(sj_path), "by": "you"})
         await emit("source_status", {"id": source_id, "status": "ready", "pages": info["pages"]})
+        if on_ready is not None:
+            try:
+                await on_ready(ws, source_id)
+            except Exception:
+                log.exception("after-ready hook failed for %s", source_id)
     except Exception as e:
         log.exception("extraction failed for %s", source_id)
         cur = ws.read(sj_path)

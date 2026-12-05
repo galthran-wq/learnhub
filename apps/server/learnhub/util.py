@@ -60,3 +60,28 @@ def slugify(text: str, fallback: str = "item", max_len: int = 48) -> str:
 
 def monotonic() -> float:
     return time.monotonic()
+
+
+SECRET_QUERY = re.compile(r"([?&](?:token|access_token|key)=)[^&\s\"']+", re.I)
+
+
+class RedactSecrets:
+    """A logging filter: credentials in query strings (`?token=…`) never reach a log line. uvicorn logs the full
+    request target, WebSocket handshakes included."""
+
+    def filter(self, record) -> bool:
+        if isinstance(record.msg, str) and "=" in record.msg:
+            record.msg = SECRET_QUERY.sub(r"\1[redacted]", record.msg)
+        if isinstance(record.args, tuple):
+            record.args = tuple(SECRET_QUERY.sub(r"\1[redacted]", a) if isinstance(a, str) else a for a in record.args)
+        return True
+
+
+def redact_logs() -> None:
+    import logging
+
+    f = RedactSecrets()
+    for name in ("uvicorn.access", "uvicorn.error", "uvicorn", "learnhub"):
+        lg = logging.getLogger(name)
+        if not any(isinstance(x, RedactSecrets) for x in lg.filters):
+            lg.addFilter(f)

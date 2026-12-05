@@ -7,9 +7,11 @@ from __future__ import annotations
 
 import asyncio
 import ctypes
+import hashlib
 import io
 import json
 import os
+import re
 import threading
 from collections import OrderedDict
 from pathlib import Path
@@ -21,6 +23,8 @@ from ..sources import _pdfium_lock
 from .quotes import DocText, Geometry
 
 MAX_CACHED_PDFS = 6
+RENDER_PX = 1400  # the long side of a page render, px (a crop is rendered sharper, up to 4x)
+RENDER_CACHE_BYTES = 48 * 1024 * 1024
 
 
 def to_display(x: float, y: float, cb: tuple, rot: int) -> tuple[float, float]:
@@ -101,6 +105,9 @@ class Pdfs:
         self.texts: dict[tuple, DocText] = {}
         self.fetch_lock = asyncio.Lock()
         self.thread_lock = threading.Lock()
+        self.render_cache: OrderedDict[tuple, tuple[bytes, dict]] = OrderedDict()
+        self.render_bytes = 0
+        self.figure_cache: dict[tuple, dict | None] = {}
 
     async def path(self, sha: str) -> Path | None:
         p = self.dir / f"{sha}.pdf"
@@ -172,20 +179,59 @@ class Pdfs:
         dt, _ = await self.doc_text(ws, source)
         return await asyncio.to_thread(verify_quote, dt, quote, page, occurrence)
 
-    async def render(
-        self, ws, source: str, page: int, region: list[float] | None = None, max_px: int = 1568
-    ) -> tuple[bytes, dict]:
-        """A PNG of one page (display orientation), with the page's ink layer composited when there is one."""
+    async def _open(self, ws, source: str) -> tuple[dict, Path]:
         got = ws.read(f"sources/{source}/source.json")
         if got is None:
             raise LookupError(f"no source {source!r}")
         meta = json.loads(got[0])
-        n = meta.get("pages") or 0
-        if not 1 <= page <= n:
-            raise LookupError(f"page {page} out of range 1..{n}")
+        if not meta.get("sha256"):
+            raise LookupError("the PDF is not available right now")
         path = await self.path(meta["sha256"])
         if path is None:
             raise LookupError("the PDF is not available right now")
+        return meta, path
+
+    async def figures(self, ws, source: str, page: int) -> dict | None:
+        """What a page holds besides text (`page_figures`), cached per book and page. None when unknown."""
+        try:
+            meta, path = await self._open(ws, source)
+        except LookupError:
+            return None
+        n = meta.get("pages") or 0
+        if not 1 <= page <= n:
+            return None
+        key = (meta["sha256"], page)
+        if key in self.figure_cache:
+            return self.figure_cache[key]
+        text = ""
+        tp = ws.root / "sources" / source / "pages" / f"{page:0{max(4, len(str(n)))}d}.txt"
+        if tp.is_file():
+            text = tp.read_text(encoding="utf-8", errors="replace")
+
+        def work():
+            with _pdfium_lock:
+                return page_figures(self._doc(meta["sha256"], path), page - 1, text)
+
+        try:
+            info = await asyncio.to_thread(work)
+        except Exception:
+            info = None
+        if len(self.figure_cache) > 4000:
+            self.figure_cache.pop(next(iter(self.figure_cache)))
+        self.figure_cache[key] = info
+        return info
+
+    async def render(
+        self, ws, source: str, page: int, region: list[float] | None = None, max_px: int = RENDER_PX
+    ) -> tuple[bytes, dict]:
+        """A PNG of one page (display orientation), with the page's ink layer composited when there is one.
+
+        `region` is [x, y, w, h] as fractions of the page (top-left origin): that part is cropped and rendered at a
+        higher resolution (up to 4x, 288 dpi). The long side of the image is about `max_px`. Renders are cached."""
+        meta, path = await self._open(ws, source)
+        n = meta.get("pages") or 0
+        if not 1 <= page <= n:
+            raise LookupError(f"page {page} out of range 1..{n}")
         ink = None
         width = len(str(n))
         for name in (f"{page:0{max(4, width)}d}.ink.png", f"{page:04d}.ink.png"):
@@ -193,6 +239,13 @@ class Pdfs:
             if p.is_file():
                 ink = p.read_bytes()
                 break
+        box = norm_region(region)
+        key = (meta["sha256"], page, tuple(round(v, 4) for v in box), max_px,
+               hashlib.sha256(ink).hexdigest() if ink else None)  # fmt: skip
+        hit = self.render_cache.get(key)
+        if hit is not None:
+            self.render_cache.move_to_end(key)
+            return hit[0], {**hit[1], "cached": True}
 
         def work():
             from PIL import Image
@@ -202,14 +255,8 @@ class Pdfs:
                 pg = d[page - 1]
                 try:
                     w, h = pg.get_size()
-                    box = [0.0, 0.0, w, h]
-                    if region and len(region) == 4:
-                        x0, y0, x1, y1 = region
-                        box = [max(0.0, min(x0, x1)), max(0.0, min(y0, y1)), min(w, max(x0, x1)), min(h, max(y0, y1))]
-                        if box[2] - box[0] < 4 or box[3] - box[1] < 4:
-                            box = [0.0, 0.0, w, h]
-                    bw, bh = box[2] - box[0], box[3] - box[1]
-                    scale = min(4.0, max_px / max(bw, bh))
+                    bw, bh = box[2] * w, box[3] * h
+                    scale = min(4.0, max_px / max(bw, bh, 1.0))
                     img = pg.render(scale=scale, crop=(0, 0, 0, 0)).to_pil().convert("RGB")
                 finally:
                     pg.close()
@@ -219,14 +266,118 @@ class Pdfs:
                     img = Image.alpha_composite(img.convert("RGBA"), layer).convert("RGB")
                 except Exception:
                     pass
-            if box != [0.0, 0.0, w, h]:
-                img = img.crop(tuple(round(v * scale) for v in box))
+            if box != FULL:
+                W, H = img.size
+                img = img.crop((round(box[0] * W), round(box[1] * H), round((box[0] + box[2]) * W),
+                                round((box[1] + box[3]) * H)))  # fmt: skip
             buf = io.BytesIO()
             img.save(buf, "PNG", optimize=True)
-            return buf.getvalue(), {"page": page, "size_pt": [round(w, 2), round(h, 2)], "region": box,
-                                    "px": list(img.size), "ink": bool(ink)}  # fmt: skip
+            info = {"page": page, "size_pt": [round(w, 2), round(h, 2)], "region": [round(v, 4) for v in box],
+                    "px": list(img.size), "ink": bool(ink)}  # fmt: skip
+            return buf.getvalue(), info
 
-        return await asyncio.to_thread(work)
+        png, info = await asyncio.to_thread(work)
+        self.render_cache[key] = (png, info)
+        self.render_bytes += len(png)
+        while self.render_bytes > RENDER_CACHE_BYTES and len(self.render_cache) > 1:
+            _, (old, _) = self.render_cache.popitem(last=False)
+            self.render_bytes -= len(old)
+        return png, info
+
+
+FULL = [0.0, 0.0, 1.0, 1.0]
+
+
+def norm_region(region) -> list[float]:
+    """[x, y, w, h] fractions of the page, clamped; the whole page for None, a malformed or a tiny region."""
+    try:
+        x, y, w, h = (float(v) for v in region)
+    except (TypeError, ValueError):
+        return list(FULL)
+    x, y = min(max(x, 0.0), 1.0), min(max(y, 0.0), 1.0)
+    w, h = min(max(w, 0.0), 1.0 - x), min(max(h, 0.0), 1.0 - y)
+    if w < 0.03 or h < 0.03:
+        return list(FULL)
+    return [x, y, w, h]
+
+
+CAPTION = re.compile(
+    r"^\s*((?:Figure|Fig\.|Table|Diagram|Chart|Plate|Exhibit|Listing)\s+[0-9IVXLA-Z][\w.\-–]*[.:]?.*)$", re.M
+)
+
+
+def page_figures(doc: pdfium.PdfDocument, p: int, text: str = "") -> dict | None:
+    """Images and vector drawings on page `p` (0-based) big enough to be figures, as boxes in fractions of the
+    page (top-left origin, display orientation), plus the figure and table captions in the page text.
+    None when the page has no figure. Rules and frames (a few path objects) don't count."""
+    page = doc[p]
+    try:
+        cb, rot = page.get_bbox(), page.get_rotation()
+        w, h = page.get_size()
+        area = max(w * h, 1.0)
+        images, paths = [], []
+        for o in page.get_objects(max_depth=3):
+            if o.type not in (R.FPDF_PAGEOBJ_IMAGE, R.FPDF_PAGEOBJ_PATH):
+                continue
+            try:
+                x_l, y_b, x_r, y_t = o.get_bounds()
+            except Exception:
+                continue
+            x0, y0 = to_display(x_l, y_t, cb, rot)
+            x1, y1 = to_display(x_r, y_b, cb, rot)
+            bx = (max(0.0, min(x0, x1)), max(0.0, min(y0, y1)), min(w, max(x0, x1)), min(h, max(y0, y1)))
+            if bx[2] <= bx[0] or bx[3] <= bx[1]:
+                continue
+            (images if o.type == R.FPDF_PAGEOBJ_IMAGE else paths).append(bx)
+    finally:
+        page.close()
+
+    def size(bx):
+        return (bx[2] - bx[0]) * (bx[3] - bx[1])
+
+    def union(bxs):
+        return (min(b[0] for b in bxs), min(b[1] for b in bxs), max(b[2] for b in bxs), max(b[3] for b in bxs))
+
+    boxes, kinds = [], []
+    big = [b for b in images if size(b) >= 0.02 * area]
+    if big:
+        boxes.append(union(big))
+        kinds.append("image")
+    # a drawing: many path objects (a frame or a rule under a header is one or two)
+    drawn = [b for b in paths if (b[2] - b[0]) > 2 or (b[3] - b[1]) > 2]
+    if len(drawn) >= 12:
+        u = union(drawn)
+        if size(u) >= 0.06 * area:
+            boxes.append(u)
+            kinds.append("drawing")
+    captions = [" ".join(m.group(1).split())[:160] for m in CAPTION.finditer(text or "")][:4]
+    if not boxes:
+        return None
+    words = len((text or "").split())
+    return {
+        "kinds": kinds,
+        "boxes": [
+            [round(b[0] / w, 3), round(b[1] / h, 3), round((b[2] - b[0]) / w, 3), round((b[3] - b[1]) / h, 3)]
+            for b in boxes
+        ],  # fmt: skip
+        "captions": captions,
+        "text_words": words,
+    }
+
+
+def figure_hint(info: dict | None) -> str | None:
+    """One line for the model: what kind of figure the page has and its captions."""
+    if not info:
+        return None
+    what = " and ".join(dict.fromkeys(info["kinds"])).replace("image", "an image").replace("drawing", "a drawing")
+    hint = f"this page has a figure ({what}"
+    if info.get("text_words", 0) < 15:
+        hint += ", almost no text: the page is the figure"
+    hint += ")"
+    if info.get("captions"):
+        hint += "; captions: " + " | ".join(info["captions"])
+    boxes = "; ".join("[" + ", ".join(f"{v:g}" for v in b) + "]" for b in info["boxes"])
+    return hint + f"; region {boxes}. The page text doesn't show it: call view_page to see it."
 
 
 def _read_pages(d: Path, n: int) -> list[str]:

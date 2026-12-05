@@ -28,12 +28,34 @@ from ..hub import ToolError
 from ..util import now_iso, slugify
 from ..workspace import BadPath, RecordError, check_path
 from . import maps as mapmod
+from .pdf import figure_hint
 from .quotes import display_text
 from .sandbox import SandboxUnavailable
 
 log = logging.getLogger("learnhub.tutor")
 INK_SUFFIXES = (".pkdrawing", ".ink.png", ".ink.json")
 MAX_READ_CHARS = 60_000
+
+
+@dataclass
+class Mark:
+    """A tutor mark on a passage: an AI highlight (saved) or a transient annotate mark, as a span of the page's
+    canonical text."""
+
+    kind: str
+    page: int
+    start: int
+    end: int
+    id: str | None = None
+    comment: str | None = None
+
+
+def same_passage(a: Mark, page: int, start: int | None, end: int | None) -> bool:
+    """Two spans of one page that overlap by at least half of the shorter one."""
+    if a.page != page or start is None or end is None:
+        return False
+    inter = min(a.end, end) - max(a.start, start)
+    return inter > 0 and inter >= 0.5 * max(1, min(a.end - a.start, end - start))
 
 
 class ToolFailure(Exception):
@@ -76,6 +98,11 @@ class Deps:
     responses: list = field(default_factory=list)  # the turn's model responses so far (harness.RecordResponses)
     voice: bool = False  # a voice call turn (spike S9): the answer is spoken
     raw_text: Any = None  # () -> str: the turn's text exactly as streamed in chat_delta (voice: where the speech is)
+    model_id: str | None = None  # the model this turn runs on (view_page: can it see images?)
+    question: str = ""  # the learner's message (view_page's describer, for a model without image input)
+    images: int = 0  # page images sent to the model this turn (the ledger)
+    marks: list = field(default_factory=list)  # Mark: what this turn has marked (one mark per passage)
+    device_away: bool = False  # a client tool already waited out the grace period this turn: the rest don't wait
 
     @property
     def project(self) -> str:
@@ -195,11 +222,31 @@ async def _verify(d: Deps, source: str, quote: str, page: int | None, occurrence
         raise ToolFailure(str(e)) from e
 
 
-async def _client(d: Deps, type_: str, payload: dict) -> Any:
+AWAY = (
+    "the reader is not visible right now: the learner's device is away (the app is in the background or offline) and "
+    "didn't come back in time. Don't call reader tools again this turn; continue in text, with lh:// page links."
+)
+
+
+async def _client(d: Deps, type_: str, payload: dict, wait: bool = True) -> Any:
+    """A client tool on the device that sent the message. When that device is away (an iPad app in the background),
+    wait up to `tutor_device_grace` s for it to come back, once per turn (spec 11 §Reconnecting)."""
     if not d.device:
         raise ToolError("no_reader", "no reader connected")
     await _voice_gate(d, type_)
-    return await d.tutor.st.hub.request(d.project, d.device, type_, payload, timeout=d.tutor.s.tutor_tool_timeout)
+    hub = d.tutor.st.hub
+    grace = d.tutor.s.tutor_device_grace if wait and not d.device_away else 0.0
+    if d.voice and not d.tutor.st.voice.worker_connected(d.project):
+        grace = 0.0  # the call is over (the app went to the background): nobody is waiting for the screen
+    try:
+        res = await hub.request(d.project, d.device, type_, payload, timeout=d.tutor.s.tutor_tool_timeout, wait=grace)
+    except ToolError as e:
+        if e.code in ("device_away", "device_lost") or (e.code == "no_reader" and d.device_away):
+            d.device_away = True
+            raise ToolError(e.code if e.code != "no_reader" else "device_away", AWAY) from e
+        raise
+    d.device_away = False
+    return res
 
 
 async def _voice_gate(d: Deps, name: str) -> None:
@@ -270,19 +317,28 @@ async def read_pages(ctx: RunContext[Deps], source: str, start: int, end: int | 
     if not (1 <= start <= n) or end < start:
         raise ToolFailure(f"pages must be within 1..{n}")
     end = min(end, start + 9, n)
+    hints = {p: figure_hint(await d.tutor.pdfs.figures(d.ws, source, p)) for p in range(start, end + 1)}
+    txt, end = pages_block(d.ws, source, m, start, end, hints)
+    return Out(txt, f"p.{start}" if start == end else f"p.{start}–{end}")
+
+
+def pages_block(ws, source: str, meta: dict, start: int, end: int, hints: dict | None = None) -> tuple[str, int]:
+    """Pages start..end with numbered lines, fenced, as `read_pages` returns them (and the history replays them).
+    Returns the text and the last page included (a long read stops at MAX_READ_CHARS)."""
     parts, total = [], 0
     for p in range(start, end + 1):
-        t = _page_text(d.ws, source, p, m)
+        t = _page_text(ws, source, p, meta)
         lines = t.rstrip("\n").split("\n")
         body = "\n".join(f"{i + 1:3d}| {ln}" for i, ln in enumerate(lines))
+        if (hints or {}).get(p):
+            body += f"\n[{hints[p]}]"
         parts.append(f"--- page {p} ---\n{body}")
         total += len(body)
         if total > MAX_READ_CHARS:
             parts.append(f"[stopped after page {p}: too much text]")
             end = p
             break
-    txt = fence("\n".join(parts), kind="book", source=source, pages=f"{start}-{end}")
-    return Out(txt, f"p.{start}" if start == end else f"p.{start}–{end}")
+    return fence("\n".join(parts), kind="book", source=source, pages=f"{start}-{end}"), end
 
 
 def _rg_available() -> bool:
@@ -383,7 +439,7 @@ async def list_files(ctx: RunContext[Deps], prefix: str = "") -> dict:
 
 @tool
 async def read_file(ctx: RunContext[Deps], path: str, start_line: int = 1, end_line: int | None = None) -> str:
-    """Read a text file of the workspace (notes, maps, collections, chats, PROJECT.md, MEMORY.md, …).
+    """Read a text file of the workspace (notes, maps, collections, chats, PROJECT.md, memory/, guides/, plans/, …).
 
     Args:
         path: path relative to the project root, e.g. "notes/ch3/recursion.md"
@@ -421,23 +477,60 @@ async def locate_quote(
     return Out(_verified_brief(r), f"{r['status']}" + (f" p.{r['page']}" if r.get("page") else ""))
 
 
+def visible_region(vs: dict | None, source: str, page: int) -> list[float] | None:
+    """The band of `page` the learner has on screen, as a view_page region [0, top, 1, height], or None."""
+    if not isinstance(vs, dict) or vs.get("source") != source:
+        return None
+    for r in vs.get("visible") or []:
+        try:
+            if isinstance(r, dict) and int(r.get("page") or 0) == page:
+                top, bottom = float(r.get("top", 0)), float(r.get("bottom", 1))
+                if bottom - top >= 0.98:
+                    return None
+                return [0.0, max(0.0, top - 0.01), 1.0, min(1.0, bottom - top + 0.02)]
+        except (TypeError, ValueError):
+            continue
+    return None
+
+
 @tool
-async def view_page(ctx: RunContext[Deps], source: str, page: int, region: list[float] | None = None):
-    """Look at a page as an image (figures, formulas, tables, the learner's handwriting on it).
+async def view_page(
+    ctx: RunContext[Deps], source: str, page: int, region: list[float] | None = None, visible: bool = False
+):
+    """Look at a page as an image: figures, diagrams, charts, maps, pictures, tables, equations, code layout, the
+    learner's handwriting. The page text has none of these, so call this before you say anything about them.
 
     Args:
         source: source id
         page: 1-based page
-        region: optional [x0, y0, x1, y1] in pt from the page's top-left, to zoom into part of the page
+        region: optional [x, y, w, h] as fractions of the page (0-1, top-left origin) to zoom into one part, e.g.
+            the region a figure hint gives
+        visible: crop to the part of the page the learner has on screen now (ignored when region is given)
     """
     d = ctx.deps
     _source_meta(d.ws, source)
+    if region is None and visible:
+        region = visible_region(d.view_state, source, page)
     try:
         png, info = await d.tutor.pdfs.render(d.ws, source, page, region)
     except LookupError as e:
         raise ToolFailure(str(e)) from e
-    res = ToolReturn(return_value={"source": source, **info}, content=[BinaryContent(data=png, media_type="image/png")])
-    return Out(res, f"p.{page}" + (" (with ink)" if info.get("ink") else ""))
+    fig = await d.tutor.pdfs.figures(d.ws, source, page)
+    meta = {"source": source, **{k: v for k, v in info.items() if k != "cached"}}
+    if fig and fig.get("captions"):
+        meta["captions"] = fig["captions"]
+    zoom = "" if info["region"] == [0.0, 0.0, 1.0, 1.0] else ", part"
+    summary = f"looked at p.{page} image{zoom}" + (" (with ink)" if info.get("ink") else "")
+    if not d.tutor.sees_images(d.model_id):
+        # this model has no image input: a vision model describes the page, and the text comes back
+        text = await d.tutor.describe_image(d, png, page, fig)
+        return Out({**meta, "description": text, "described_by": d.tutor.s.tutor_vision_model}, summary)
+    d.images += 1
+    res = ToolReturn(
+        return_value=meta,
+        content=[f"Page {page} as the learner sees it:", BinaryContent(data=png, media_type="image/png")],
+    )
+    return Out(res, summary)
 
 
 # ------------------------------------------------------------------------------------------------ client tools
@@ -508,24 +601,40 @@ async def highlight(
         page: the page it is on (1-based)
         occurrence: which match when the quote repeats on the page
         color: highlight colour
-        note: a short comment shown with the highlight
+        note: a short comment shown with the highlight: what the sentence doesn't say itself (why it matters, a
+            consequence, a connection, a question), never a paraphrase of it
+
+    A passage that already has your highlight is updated, not marked twice.
     """
     d = ctx.deps
     r = await _verify(d, source, quote, page, occurrence)
     if r["status"] not in ("ok", "corrected"):
         raise ToolFailure(f"not highlighted: quote {r['status']} ({r['reason']})", verification=_verified_brief(r))
     path = f"annotations/{source}.jsonl"
+    mine = [mk for mk in d.marks if mk.kind == "highlight" and mk.id]
+    old = next((mk for mk in mine + await _ai_highlights(d, source, r["page"])
+                if same_passage(mk, r["page"], r.get("start"), r.get("end"))), None)  # fmt: skip
+    if old is not None:
+        # the passage already has a tutor highlight: update it instead of stacking a second one
+        upd: dict = {"color": color}
+        if note:
+            upd["comment"] = note
+        await d.turn.records(path, [{"op": "update", "id": old.id, "record": upd}])
+        d.marks.append(Mark("highlight", r["page"], r["start"], r["end"], old.id, note or old.comment))
+        return Out({"ok": True, "annotation_id": old.id, "page": r["page"], "status": r["status"],
+                    "note": "this passage already had your highlight: updated it, no second mark"},
+                   f"p.{r['page']} (updated)", f"highlighted {source} p.{r['page']}")  # fmt: skip
     payload = {"source": source, "quote": r["quote"], "page": r["page"], "color": color,
                "prefix": r.get("prefix"), "suffix": r.get("suffix"), "rects": r.get("rects")}  # fmt: skip
     if note:
         payload["note"] = note
     d.turn.expected.add(path)  # the client writes the annotation record; it joins this turn's commit
     try:
-        res = await _client(d, "highlight", payload)
+        res = await _client(d, "highlight", payload, wait=False)
         ann_id = (res or {}).get("annotation_id") if isinstance(res, dict) else None
         shown = True
     except ToolError as e:
-        if e.code != "no_reader":
+        if e.code not in ("no_reader", "device_away"):
             raise
         # nobody is reading: write the annotation ourselves so it's there next time
         ann_id = "ann_" + secrets.token_hex(8)
@@ -539,6 +648,8 @@ async def highlight(
         shown = False
     finally:
         d.turn.expected.discard(path)
+    if ann_id:
+        d.marks.append(Mark("highlight", r["page"], r.get("start") or 0, r.get("end") or 0, ann_id, note))
     out = {"ok": True, "annotation_id": ann_id, "page": r["page"], "status": r["status"]}
     if not shown:
         out["note"] = "no reader connected: saved, the learner will see it when they open the book"
@@ -568,16 +679,23 @@ class AnnotateItem(BaseModel):
 async def annotate(ctx: RunContext[Deps], source: str, items: list[AnnotateItem]) -> dict:
     """Draw transient marks on the learner's pages: arrows between passages, braces over a block, underlines,
     margin notes. They are not saved; clear them with clear_annotations. Quotes are verified first.
+    One mark per passage: a margin note on a passage you highlighted becomes that highlight's comment, and an
+    underline or brace on an already-marked passage is skipped. A margin note adds what the text doesn't say (the
+    why, a consequence, a connection, a question), never a paraphrase of the passage.
 
     Args:
         source: source id
         items: marks; each names its passages by {page, quote}
     """
     d = ctx.deps
-    send, unverified = [], []
-    for it in items:
+    send, unverified, merged, skipped = [], [], [], []
+    path = f"annotations/{source}.jsonl"
+    # a note carries more than an underline: on one passage, the note is kept and the underline skipped
+    order = {"margin_note": 0, "arrow": 1, "brace": 2, "underline": 3}
+    for it in sorted(items, key=lambda x: order.get(x.kind, 9)):
         raw = it.model_dump(by_alias=True, exclude_none=True)
         ok = True
+        spans = {}
         for key in ("span", "at", "from", "to"):
             sp = raw.get(key)
             if not sp:
@@ -585,18 +703,60 @@ async def annotate(ctx: RunContext[Deps], source: str, items: list[AnnotateItem]
             r = await _verify(d, source, sp["quote"], sp["page"])
             if r["status"] in ("ok", "corrected"):
                 raw[key] = {"page": r["page"], "quote": r["quote"]}
+                spans[key] = r
             else:
                 ok = False
                 unverified.append({"kind": it.kind, "quote": sp["quote"], "status": r["status"], "reason": r["reason"]})
-        if ok:
-            send.append(raw)
-    if not send:
-        raise ToolFailure("no mark could be placed", unverified=unverified)
-    res = await _client(d, "annotate", {"source": source, "items": send})
-    out = {"ok": True, "drawn": len(send), "client": res}
+        if not ok:
+            continue
+        target = spans.get("span") or spans.get("at")
+        if target is not None and it.kind in ("underline", "margin_note", "brace"):
+            pg, a, b = target["page"], target.get("start"), target.get("end")
+            marks = d.marks + await _ai_highlights(d, source, pg)
+            old = next((mk for mk in marks if same_passage(mk, pg, a, b)), None)
+            if old is not None and it.kind == "margin_note" and old.kind == "highlight" and old.id:
+                # one mark per passage: the note goes onto the highlight that is already there
+                await d.turn.records(path, [{"op": "update", "id": old.id, "record": {"comment": raw.get("text")}}])
+                old.comment = raw.get("text")
+                merged.append({"kind": it.kind, "into": old.id})
+                continue
+            if old is not None and it.kind in ("underline", "brace") or (old is not None and old.kind == it.kind):
+                skipped.append(
+                    {"kind": it.kind, "quote": target["quote"][:60], "reason": f"already marked ({old.kind})"}
+                )
+                continue
+            d.marks.append(Mark(it.kind, pg, a or 0, b or 0))
+        send.append(raw)
+    if not send and not merged:
+        raise ToolFailure("no mark could be placed", unverified=unverified, skipped=skipped)
+    out: dict = {"ok": True, "drawn": len(send)}
+    if send:
+        out["client"] = await _client(d, "annotate", {"source": source, "items": send})
+    if merged:
+        out["merged"] = merged
+        out["note"] = "a margin note on a passage you had highlighted became that highlight's comment"
+    if skipped:
+        out["skipped"] = skipped
     if unverified:
         out["unverified"] = unverified
-    return Out(out, f"{len(send)} marks")
+    return Out(out, f"{len(send)} marks" + (f", {len(merged)} merged" if merged else ""))
+
+
+async def _ai_highlights(d: Deps, source: str, page: int) -> list[Mark]:
+    """The tutor's saved highlights on a page, as spans of its text."""
+    got = d.ws.read(f"annotations/{source}.jsonl")
+    out = []
+    for ln in got[0].decode("utf-8", "replace").splitlines() if got else []:
+        try:
+            rec = json.loads(ln)
+            if rec.get("author") != "ai" or int(rec["anchor"]["page"]) != page:
+                continue
+            r = await _verify(d, source, rec["anchor"]["quote"], page)
+        except (ValueError, KeyError, TypeError, AttributeError, ToolFailure):
+            continue
+        if r.get("status") in ("ok", "corrected") and r.get("start") is not None:
+            out.append(Mark("highlight", r["page"], r["start"], r["end"], rec.get("id"), rec.get("comment")))
+    return out
 
 
 @tool
@@ -1069,42 +1229,6 @@ async def collection_find(ctx: RunContext[Deps], name: str, query: str = "", lim
     return Out({"path": path, "count": len(recs), "items": recs[: max(1, min(limit, 200))]}, f"{len(recs)} items")
 
 
-# ------------------------------------------------------------------------------------------------ memory
-def replace_section(text: str, section: str, content: str) -> str:
-    """Replace the body of `## <section>` (matched case-insensitively by prefix), or add the section at the end."""
-    lines = text.rstrip("\n").split("\n")
-    want = section.strip().lstrip("#").strip().lower()
-    start = None
-    for i, ln in enumerate(lines):
-        if ln.startswith("## ") and ln[3:].strip().lower().startswith(want):
-            start = i
-            break
-    body = content.strip("\n").split("\n")
-    if start is None:
-        return "\n".join([*lines, "", f"## {section.strip().lstrip('#').strip()}", *body]) + "\n"
-    end = next((j for j in range(start + 1, len(lines)) if lines[j].startswith("## ")), len(lines))
-    return "\n".join([*lines[: start + 1], *body, *([""] if end < len(lines) else []), *lines[end:]]) + "\n"
-
-
-@tool
-async def memory_update(ctx: RunContext[Deps], section: str, content: str) -> dict:
-    """Rewrite one section of MEMORY.md (curated, not a log): "How to teach me", "Position", "Concepts",
-    "Misconceptions", "Next session", "Goal & contract".
-
-    Args:
-        section: the section heading (without ##)
-        content: the section's new full content
-    """
-    d = ctx.deps
-    got = d.ws.read("MEMORY.md")
-    text = got[0].decode("utf-8", "replace") if got else "# Memory\n"
-    new = replace_section(text, section, content)
-    if len(new) > 12_000:
-        raise ToolFailure("MEMORY.md would exceed 12000 characters; condense it")
-    await d.turn.put("MEMORY.md", new.encode())
-    return Out({"ok": True}, section, "memory")
-
-
 # ------------------------------------------------------------------------------------------------ sandbox
 @tool
 async def bash(ctx: RunContext[Deps], cmd: str) -> dict:
@@ -1274,7 +1398,7 @@ async def suggest_replies(ctx: RunContext[Deps], replies: list[str]) -> dict:
 ALL = [
     list_sources, outline, read_pages, search, list_files, read_file, locate_quote, view_page,
     get_view_state, navigate, highlight, annotate, clear_annotations,
-    create_note, edit_note, map_read, map_add, map_add_mermaid, collection_upsert, collection_find, memory_update,
+    create_note, edit_note, map_read, map_add, map_add_mermaid, collection_upsert, collection_find,
     bash, history, undo, use_skill, end_skill, walkthrough_step, walkthrough_end, suggest_replies,
 ]  # fmt: skip
 TOOLS = [Tool(f, takes_ctx=True) for f in ALL]

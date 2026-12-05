@@ -67,6 +67,10 @@ final class ShellViewController: UIViewController, WKNavigationDelegate, WKUIDel
             DispatchQueue.main.async { self?.onAuthLost?() }
             return ["ok": true]
         }
+        // back from the background (spec 11 §Reconnecting): WebKit may not fire visibilitychange after a long
+        // suspension, so the web app is told to reconnect its live channel and resync the chat
+        NotificationCenter.default.addObserver(self, selector: #selector(lhAppBecameActive),
+                                               name: UIApplication.didBecomeActiveNotification, object: nil)
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -182,6 +186,7 @@ final class ShellViewController: UIViewController, WKNavigationDelegate, WKUIDel
     @objc func lhTabNext() { bridge.emit("tab_step", ["dir": 1]) }
     @objc func lhTabPrev() { bridge.emit("tab_step", ["dir": -1]) }
     @objc func lhTabClose() { bridge.emit("tab_close", [String: Any]()) }
+    @objc func lhAppBecameActive() { bridge.emit("app_active", [String: Any]()) }
 
     static let viewportScript = """
     (function () {

@@ -47,10 +47,21 @@ class Settings(BaseSettings):
     openrouter_api_key: str | None = Field(
         default=None, validation_alias=AliasChoices("OPENROUTER_API_KEY", "LEARNHUB_OPENROUTER_API_KEY")
     )
+    # other providers, by a prefix on the model id (tutor/providers.py): `venice:<id>` runs on Venice
+    venice_api_key: str | None = Field(
+        default=None, validation_alias=AliasChoices("VENICE_API_KEY", "LEARNHUB_VENICE_API_KEY")
+    )
+    venice_base_url: str = "https://api.venice.ai/api/v1"
     tutor_model: str = "moonshotai/kimi-k3.1-pro"  # the default for new chats until the learner picks another
-    # the models the learner can pick from (OpenRouter ids); anthropic/, openai/ and google/ are never offered (403)
-    tutor_models: str = "moonshotai/kimi-k3.1-pro,deepseek/deepseek-v4.1-flash,x-ai/grok-4.7,qwen/qwen3.8-max-0902"
+    # the models the learner can pick from: OpenRouter ids (anthropic/, openai/ and google/ are never offered there:
+    # 403) and prefixed ids of other providers (venice:claude-opus-5-5)
+    tutor_models: str = (
+        "moonshotai/kimi-k3.1-pro,deepseek/deepseek-v4.1-flash,x-ai/grok-4.7,qwen/qwen3.8-max-0902,"
+        "venice:claude-opus-5-5,venice:claude-sonnet-5-5"
+    )
     tutor_memory_model: str = "deepseek/deepseek-v4.1-flash"  # memory consolidation and chat compaction (global)
+    # describes page images for a tutor model without image input (view_page)
+    tutor_vision_model: str = "deepseek/deepseek-v4.1-flash"
     tutor_base_url: str = "https://openrouter.ai/api/v1"
     # USD per million tokens, used only when the provider reports no cost (OpenRouter does)
     tutor_price_input: float = 2.0
@@ -64,7 +75,16 @@ class Settings(BaseSettings):
     tutor_reasoning: str = "moonshotai/kimi-k3.1-pro=low"  # evals: same quality, about half the turn time
     tutor_history_messages: int = 30  # recent messages sent verbatim; older ones are compacted into a summary
     tutor_tool_timeout: float = 20.0  # client tools (navigate, highlight, …)
-    memory_idle_seconds: float = 900.0  # consolidate MEMORY.md after a chat is idle this long (0 = never on idle)
+    memory_idle_seconds: float = 900.0  # consolidate the memory after a chat is idle this long (0 = never on idle)
+    # book guide (decision 0024): one call per chapter, then a synthesis; a hard budget per book
+    tutor_guide_model: str = "venice:claude-opus-5-5"
+    guide_budget_usd: float = 5.0
+    guide_chunk_tokens: int = 40_000  # the most book text in one call; longer chapters split at sections
+    guide_figures: bool = True  # include up to ~15 figure pages per book as images
+    guide_auto: bool = True  # build the guide when a book finishes processing
+    tutor_intake: bool = True  # the intake on the first chat about a book with no recorded goals
+    # seconds a client tool waits for the learner's device to come back (an iPad app in the background), once per turn
+    tutor_device_grace: float = 45.0
 
     # sandbox for the `bash` tool (decision 0009): the `sandbox` Compose service (gVisor), see tutor/sandbox.py
     sandbox_url: str = "http://sandbox:8080"

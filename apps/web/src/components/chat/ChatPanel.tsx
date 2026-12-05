@@ -1,10 +1,10 @@
 // The conversation with the tutor, written like a document rather than a messenger: no bubbles for the tutor, quote
 // cards with page chips, a quote tray. ui-v4 header: ‹ Chats, the title, new chat, close (floating adds dock and
-// minimise). The model chip (with today's spend) and the voice button sit by the composer. In iPad portrait (or any
+// minimise). The model chip and the voice button sit by the composer. In iPad portrait (or any
 // window under 900 px) the docked tutor is a bottom sheet over the book. PC: the side panel; iPad shell: a panel route.
-import { useEffect, useRef, useState } from "react";
-import { ArrowUp, AudioLines, ChevronDown, ChevronLeft, ChevronRight, Ellipsis, History, MessageSquare, MessageSquarePlus, Mic, Minus, PanelRight, Pencil, PictureInPicture2, Square, SquarePen, Trash2, X } from "lucide-react";
-import { chat, chatModel, errorText, loadChats, newChat, openChat, removeQuote, send, setChatOpen, setModel, showChat, stop, takeRestore, walkStep, type ChatMsg, type ChatQuote, type ToolLine, type TutorModel } from "@/lib/chat";
+import { Fragment, useEffect, useRef, useState } from "react";
+import { Quote as QuoteIcon, ArrowUp, AudioLines, ChevronDown, ChevronLeft, ChevronRight, Ellipsis, History, MessageSquare, MessageSquarePlus, Mic, Minus, PanelRight, Pencil, PictureInPicture2, Square, SquarePen, Trash2, X } from "lucide-react";
+import { addNote, addQuote, chat, chatModel, compact, contextSize, errorText, fmtTokens, loadChats, newChat, openChat, removeQuote, send, setChatOpen, setModel, showChat, stop, takeRestore, viaProvider, walkStep, type ChatMsg, type ChatQuote, type Compaction, type ToolLine, type TutorModel } from "@/lib/chat";
 import { coarse, device, shell } from "@/lib/host";
 import { openTarget, openUrl } from "@/lib/open";
 import { useProject } from "@/lib/project";
@@ -12,7 +12,7 @@ import { keyboard } from "@/lib/keyboard";
 import { useStore } from "@/lib/store";
 import { toast } from "@/lib/toast";
 import { bumpMarks, chatDock, FLOAT_MIN_H, FLOAT_MIN_W, setChatMin, setFloatRect, setFsChat, toggleDock, tutorMarks, ui } from "@/lib/ui";
-import { keyLabel } from "@/lib/commands";
+import { commands, keyLabel, registerCommands, slashCommands } from "@/lib/commands";
 import { cn, shortDate, trunc } from "@/lib/utils";
 import { clearCallError, loadVoiceConfig, startCall, voice } from "@/lib/voice";
 import { deleteWithUndo, renameChat } from "@/lib/manage";
@@ -23,11 +23,29 @@ import { Quote } from "../reader/Side";
 import { Markdown } from "./Markdown";
 import { interleave, ToolGroup } from "./ToolCalls";
 import { CallDock } from "./VoiceOrb";
+import { runSlash, SlashMenu, useSlashMenu } from "./SlashMenu";
 
 // the side panel's width: dragged by its left edge, remembered, double-click resets
 const CHAT_W = 380, CHAT_W_MIN = 320, CHAT_W_KEY = "lh.chatWidth";
 const clampChatWidth = (w: number) => Math.round(Math.max(CHAT_W_MIN, Math.min(w, Math.max(CHAT_W_MIN, innerWidth * 0.6))));
 const storedChatWidth = () => clampChatWidth(Number(localStorage.getItem(CHAT_W_KEY)) || CHAT_W);
+
+/** A slim line while the live channel is down (spec 11 §Reconnecting): the tutor's turn runs on on the server, and
+ *  the chat catches up when the socket is back. Shown only after a moment, so a quick reconnect doesn't flicker. */
+function Reconnecting({ link }: { link: "open" | "connecting" | "closed" }) {
+  const [shown, setShown] = useState(false);
+  useEffect(() => {
+    if (link === "open") { setShown(false); return; }
+    const t = setTimeout(() => setShown(true), 1200);
+    return () => clearTimeout(t);
+  }, [link]);
+  if (!shown) return null;
+  return (
+    <div id="chat-reconnecting" role="status" className="flex shrink-0 items-center gap-2 border-b border-stone-200/70 bg-stone-50 px-5 py-1 text-meta text-stone-500">
+      <span className="size-1.5 animate-pulse rounded-full bg-stone-400" />Reconnecting…
+    </div>
+  );
+}
 
 /** `floating` (spec 12): a card over the content instead of the docked side panel (always so in full screen). */
 export function ChatPanel({ project, variant = "side", floating = false }: { project: string; variant?: "side" | "panel"; floating?: boolean }) {
@@ -51,6 +69,7 @@ export function ChatPanel({ project, variant = "side", floating = false }: { pro
   const msgs = all.filter((m) => m.steer !== "queued");
   const queued = all.filter((m) => m.steer === "queued");
   const turn = id ? s.turns[id] : undefined;
+  const comps = (id && s.compactions[id]) || [];
   const title = (id && s.chats?.find((c) => c.id === id)?.title) || "New chat";
   const v = useStore(voice);
   const layout = useLayout();
@@ -67,20 +86,75 @@ export function ChatPanel({ project, variant = "side", floating = false }: { pro
   };
   // open the most recent chat the first time
   useEffect(() => { if (s.chats && s.chats.length && s.activeId === null && !s.pendingNew.length) void openChat(s.chats[0].id); }, [s.chats]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { list.current?.scrollTo({ top: 1e9, behavior: "smooth" }); }, [msgs.length, queued.length, turn?.text, turn?.tools.length, id]);
+  // follow new text only while the reader is at the bottom; scrolling up stops it, "Latest" or sending resumes it
+  const stick = useRef(true);
+  const [away, setAway] = useState(false);
+  const toBottom = (smooth = false) => { const el = list.current; if (el) el.scrollTo({ top: el.scrollHeight, behavior: smooth ? "smooth" : "auto" }); };
+  const onListScroll = () => {
+    const el = list.current; if (!el) return;
+    const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+    stick.current = atBottom; setAway(!atBottom);
+  };
+  const lastRole = msgs[msgs.length - 1]?.role;
+  useEffect(() => { stick.current = true; setAway(false); toBottom(); }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (lastRole === "user") { stick.current = true; setAway(false); toBottom(true); } }, [msgs.length, queued.length]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (stick.current) toBottom(); }, [msgs.length, queued.length, turn?.text, turn?.tools.length]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (s.tray.length) input.current?.focus(); }, [s.tray.length]);
   // unread steers of a stopped turn come back into the composer
   useEffect(() => { const r = takeRestore(); if (r) setText((t) => [r, t].filter(Boolean).join("\n\n")); }, [s.restore]);
 
-  const submit = () => {
+  // the composer text, set from code (slash commands): the textarea follows its height
+  const setComposer = (t: string) => {
+    setText(t);
+    requestAnimationFrame(() => { const el = input.current; if (el) { el.style.height = "auto"; if (t) el.style.height = el.scrollHeight + "px"; el.focus(); } });
+  };
+  const slash = useSlashMenu(text, setComposer);
+  const submit = async () => {
+    if (text.trimStart().startsWith("/") && (await runSlash(text, setComposer))) return;
     const t = text.trim() || (s.tray.length ? "Explain this." : "");
     if (!t) return;
     void send(t);
     setText("");
     if (input.current) input.current.style.height = "auto";
   };
+  // the tutor's own commands: in the composer's slash menu and the ⌘K palette (lib/commands.ts)
+  const callRef = useRef(call); callRef.current = call;
+  useEffect(() => registerCommands([
+    { id: "tutor.compact", group: "Tutor", title: "Compact the chat's context", keywords: "summarize summary context tokens shorten",
+      slash: { name: "compact", args: "[instructions]", run: (a) => compact(a) }, when: () => !!chat.get().activeId, run: () => compact() },
+    { id: "tutor.voice", group: "Tutor", title: "Start a voice call", keywords: "talk speak call", keys: "Alt+V", slash: { name: "voice" },
+      when: () => !!voice.get().config && (voice.get().status === "idle" || voice.get().status === "error"), run: () => { void callRef.current(); } },
+    { id: "tutor.help", group: "Tutor", title: "List the commands", palette: false, slash: { name: "help" },
+      run: () => addNote("Commands: type them at the start of a message.\n" + slashCommands(commands.get()).map((c) => `/${c.slash!.name}${c.slash!.args ? ` ${c.slash!.args}` : ""}: ${c.title}`).join("\n")) },
+  ]), []);
   const onLink = (href: string) => { openUrl(href); if (href.includes("q=")) bumpMarks(); };
-  const openQuote = (q: ChatQuote) => { openTarget({ kind: "source", source: q.source, page: q.page, quote: q.quote }); bumpMarks(); };
+  const openQuote = (q: ChatQuote) => {
+    if (q.from === "tutor") { document.querySelector(`[data-msg-id="${q.message_id}"]`)?.scrollIntoView({ block: "center", behavior: "smooth" }); return; }
+    openTarget({ kind: "source", source: q.source, page: q.page, quote: q.quote }); bumpMarks();
+  };
+  // selecting text in a tutor answer offers "Quote": it goes to the tray like a book passage
+  const [pick, setPick] = useState<{ x: number; y: number; quote: string; message_id?: string } | null>(null);
+  useEffect(() => {
+    const onSel = () => {
+      const sel = document.getSelection();
+      const el = list.current;
+      if (!sel || sel.isCollapsed || !el || !sel.rangeCount) { setPick(null); return; }
+      const r = sel.getRangeAt(0);
+      const node = r.commonAncestorContainer instanceof Element ? r.commonAncestorContainer : r.commonAncestorContainer.parentElement;
+      const msg = node?.closest<HTMLElement>('[data-role="assistant"]');
+      const quote = sel.toString().trim();
+      if (!msg || !el.contains(msg) || !quote) { setPick(null); return; }
+      const box = r.getBoundingClientRect(), host = el.getBoundingClientRect();
+      setPick({ x: Math.min(Math.max(box.left + box.width / 2 - host.left, 40), host.width - 40), y: box.top - host.top + el.scrollTop, quote, message_id: msg.dataset.msgId });
+    };
+    document.addEventListener("selectionchange", onSel);
+    return () => document.removeEventListener("selectionchange", onSel);
+  }, []);
+  const quotePick = () => {
+    if (!pick) return;
+    addQuote({ source: "", page: 0, quote: pick.quote.slice(0, 4000), from: "tutor", message_id: pick.message_id });
+    document.getSelection()?.removeAllRanges(); setPick(null); input.current?.focus();
+  };
   const lastAssistant = [...msgs].reverse().find((m) => m.role === "assistant");
   const srcTitle = (sid: string) => d.sources?.find((x) => x.id === sid)?.title;
   const [width, setWidthState] = useState(storedChatWidth);
@@ -210,6 +284,7 @@ export function ChatPanel({ project, variant = "side", floating = false }: { pro
         {fl && <Tip label="Minimise"><Button size="icon-sm" id="chat-min" aria-label="Minimise the tutor" onClick={() => setChatMin(true)} className="shrink-0 text-stone-500"><Minus /></Button></Tip>}
         {variant === "side" && <Tip label="Close" keys="T"><Button size="icon-sm" onClick={close} aria-label="Close tutor" className="shrink-0"><X /></Button></Tip>}
       </div>
+      <Reconnecting link={s.link} />
 
       {history ? (
         <div className="min-h-0 flex-1 overflow-auto p-2" id="chat-list">
@@ -230,7 +305,7 @@ export function ChatPanel({ project, variant = "side", floating = false }: { pro
           {s.chats?.length === 0 && <div className="px-3 py-4 text-ui text-stone-500">No chats yet.</div>}
         </div>
       ) : (
-        <div ref={list} id="chat" className="min-h-0 flex-1 overflow-auto px-5 py-5 text-body leading-[1.65] text-stone-800">
+        <div ref={list} id="chat" onScroll={onListScroll} className="relative min-h-0 flex-1 overflow-auto px-5 py-5 text-body leading-[1.65] text-stone-800">
           {s.tutor && !s.tutor.configured && <p className="mb-4 rounded-lg bg-amber-50 px-3 py-2 text-ui leading-snug text-amber-900" id="tutor-not-configured">The tutor is not configured yet. Add <code className="rounded bg-amber-100 px-1">OPENROUTER_API_KEY</code> to the server's environment and restart it.</p>}
           {msgs.length === 0 && !turn && (
             <div className="text-ui text-stone-500">
@@ -238,7 +313,16 @@ export function ChatPanel({ project, variant = "side", floating = false }: { pro
             </div>
           )}
           <div className="space-y-5">
-            {msgs.map((m) => <Item key={m.id} m={m} title={srcTitle} onLink={onLink} onQuote={openQuote} current={m === lastAssistant && s.walk?.chatId === id && !readerShown} last={m === msgs[msgs.length - 1]} busy={!!turn} />)}
+            {msgs.map((m) => <Fragment key={m.id}>
+              <Item m={m} title={srcTitle} onLink={onLink} onQuote={openQuote} current={m === lastAssistant && s.walk?.chatId === id && !readerShown} last={m === msgs[msgs.length - 1]} busy={!!turn} />
+              {comps.filter((c) => c.upto === m.id).map((c) => <CompactDivider key={c.upto + c.at} c={c} />)}
+            </Fragment>)}
+            {comps.filter((c) => !msgs.some((m) => m.id === c.upto)).map((c) => <CompactDivider key={c.upto + c.at} c={c} />)}
+            {id && s.compacting[id] && (
+              <div data-compacting={s.compacting[id]} className="flex items-center gap-2 py-0.5 text-meta text-stone-500">
+                <span className="h-px flex-1 bg-stone-200" /><span className="animate-pulse">{s.compacting[id] === "queued" ? "Compacting after this answer…" : "Compacting context…"}</span><span className="h-px flex-1 bg-stone-200" />
+              </div>
+            )}
             {turn && (
               <div data-role="assistant" data-streaming className="chat-prose">
                 <Flow text={turn.text} tools={turn.tools} onLink={onLink} title={srcTitle} />
@@ -250,11 +334,25 @@ export function ChatPanel({ project, variant = "side", floating = false }: { pro
             )}
             {queued.map((m) => <Item key={m.id} m={m} title={srcTitle} onLink={onLink} onQuote={openQuote} current={false} last={false} busy />)}
           </div>
+          {pick && (
+            <button type="button" id="chat-quote" onMouseDown={(e) => e.preventDefault()} onClick={quotePick}
+              style={{ left: pick.x, top: Math.max(pick.y - 38, 4) }}
+              className="absolute z-20 flex -translate-x-1/2 items-center gap-1 rounded-full border border-stone-200 bg-white px-3 py-1 text-meta font-medium text-stone-800 shadow-[var(--sh-sm)] hover:bg-stone-50 [@media(pointer:coarse)]:py-2">
+              <QuoteIcon className="size-3.5 text-accent" aria-hidden /> Quote
+            </button>
+          )}
+          {away && (
+            <button type="button" id="chat-latest" onClick={() => { stick.current = true; setAway(false); toBottom(true); }}
+              className="sticky bottom-1 left-full z-10 mt-2 flex items-center gap-1 rounded-full border border-stone-200 bg-white/95 px-3 py-1.5 text-meta text-stone-700 shadow-sm hover:bg-stone-50 [@media(pointer:coarse)]:py-2.5">
+              <ChevronDown className="size-3.5" aria-hidden /> Latest
+            </button>
+          )}
         </div>
       )}
 
       {inCall ? <CallDock otherChat={v.chatId && v.chatId !== id ? (s.chats?.find((c) => c.id === v.chatId)?.title || "another chat") : null} onShowChat={() => { if (v.chatId) { void openChat(v.chatId); setHistory(false); } }} /> : (
-      <form className="p-2.5 pt-1" onSubmit={(e) => { e.preventDefault(); submit(); }}>
+      <form className="relative p-2.5 pt-1" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
+        <SlashMenu menu={slash} />
         {s.tray.length > 0 && (
           <div className="mb-2 space-y-1.5" id="quote-tray">
             <div className="text-meta text-stone-500">Asking about {s.tray.length > 1 ? `${s.tray.length} passages` : "this passage"}. Select more text and choose "Add to question".</div>
@@ -264,11 +362,12 @@ export function ChatPanel({ project, variant = "side", floating = false }: { pro
         <div className="rounded-[14px] border border-stone-300 bg-white focus-within:border-stone-400 focus-within:shadow-[0_0_0_3px_var(--accent-soft)]">
           <textarea ref={input} id="tutor-input" rows={1} value={text} aria-label="Message the tutor"
             onChange={(e) => { setText(e.target.value); e.target.style.height = "auto"; e.target.style.height = e.target.scrollHeight + "px"; }}
-            onKeyDown={(e) => { e.stopPropagation(); if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); } }}
+            onKeyDown={(e) => { e.stopPropagation(); if (slash.onKey(e)) return; if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void submit(); } }}
+            aria-autocomplete="list" aria-expanded={slash.open} aria-controls={slash.open ? "chat-slash-menu" : undefined}
             placeholder={turn ? "Add to your question…" : s.tray.length ? "What do you want to know?" : "Ask the tutor"}
             className={cn("block max-h-36 min-h-10 w-full resize-none rounded-[14px] bg-transparent px-3 pb-1 pt-2.5 text-body leading-6 outline-none placeholder:text-stone-500")} />
           <div className="flex items-center gap-1 px-1.5 pb-1.5" data-composer-footer>
-            {(s.tutor?.models?.length ?? 0) > 1 && <ModelPicker models={s.tutor!.models!} value={chatModel(s, id)} onChange={(m) => void setModel(m)} costs={s.tutor?.costs} />}
+            {(s.tutor?.models?.length ?? 0) > 1 && <ModelPicker models={s.tutor!.models!} value={chatModel(s, id)} onChange={(m) => void setModel(m)} context={contextSize(s, id)} />}
             <div className="flex-1" />
             {/* the voice slot (voice v2 puts its mic here) */}
             {turn && <Tip label="Stop"><Button type="button" size="icon-sm" variant="outline" aria-label="Stop" id="chat-stop" onClick={() => void stop()} className="rounded-full"><Square className="!size-3 fill-current" /></Button></Tip>}
@@ -322,7 +421,7 @@ function Flow({ text, tools, onLink, title }: { text: string; tools?: ToolLine[]
 }
 
 function Item({ m, title, onLink, onQuote, current, last, busy }: { m: ChatMsg; title: (source: string) => string | undefined; onLink: (h: string) => void; onQuote: (q: ChatQuote) => void; current: boolean; last: boolean; busy: boolean }) {
-  if (m.role === "system") return <div data-role="system" className={cn("text-meta", m.error ? "text-red-600" : "text-stone-500")}>{m.text}</div>;
+  if (m.role === "system") return <div data-role="system" className={cn("whitespace-pre-line text-meta", m.error ? "text-red-600" : "text-stone-500")}>{m.text}</div>;
   if (m.role === "tool") return <div data-role="action" className="text-meta text-stone-500">{m.text}</div>;
   if (m.role === "user" && m.control) return <ControlDivider c={m.control} />;
   if (m.role === "user") return (
@@ -336,7 +435,7 @@ function Item({ m, title, onLink, onQuote, current, last, busy }: { m: ChatMsg; 
   const w = m.walkthrough;
   const stepHead = w && w.active !== false; // every step message; not the one that ends the walkthrough
   return (
-    <div data-role="assistant" className="chat-prose">
+    <div data-role="assistant" data-msg-id={m.id} className="chat-prose">
       {stepHead && (
         <div className="mb-1 flex items-center gap-2 text-meta text-stone-500" data-step={w.step}>
           <span className="font-medium uppercase tracking-wide">Step {w.step} of {w.total}</span>
@@ -380,21 +479,41 @@ function ControlDivider({ c }: { c: NonNullable<ChatMsg["control"]> }) {
   );
 }
 
+/** Where the chat's context was compacted (contract 11 §Compaction): a thin divider; tap to read the summary. */
+function CompactDivider({ c }: { c: Compaction }) {
+  const [open, setOpen] = useState(false);
+  const sizes = c.tokens_before != null && c.tokens_after != null ? ` · ~${fmtTokens(c.tokens_before)} tokens → ${fmtTokens(c.tokens_after)}` : "";
+  return (
+    <div data-role="compaction" data-kind={c.kind}>
+      <button type="button" aria-expanded={open} onClick={() => setOpen((o) => !o)} className={cn("flex w-full items-center gap-2 text-meta text-stone-500 hover:text-stone-700", coarse ? "min-h-11" : "py-0.5")}>
+        <span className="h-px flex-1 bg-stone-200" />
+        <span className="min-w-0 truncate">{c.kind === "auto" ? "Context compacted automatically" : "Context compacted"}{sizes}</span>
+        <ChevronDown className={cn("size-3 shrink-0 transition-transform", open && "rotate-180")} />
+        <span className="h-px flex-1 bg-stone-200" />
+      </button>
+      {open && (
+        <div data-compaction-summary className="mt-1.5 rounded-lg border border-stone-200 bg-stone-50/60 px-3 py-2 text-ui leading-snug text-stone-700">
+          {c.instructions && <div className="mb-1 text-meta text-stone-500">Asked to: {c.instructions}</div>}
+          <Markdown text={c.text} onLink={openUrl} />
+        </div>
+      )}
+    </div>
+  );
+}
+
 /** The tutor model of this chat (contract 11 §Models). */
-function ModelPicker({ models, value, onChange, costs }: { models: TutorModel[]; value?: string; onChange: (id: string) => void; costs?: { today?: number; month?: number } }) {
-  const spend = costs?.today != null ? `$${costs.today.toFixed(2)} today${costs.month != null ? ` · $${costs.month.toFixed(2)} this month` : ""}` : null;
-  const price = (m: TutorModel) => (m.price_in != null && m.price_out != null ? ` · $${fmtPrice(m.price_in)} / $${fmtPrice(m.price_out)} per M tokens` : "");
+function ModelPicker({ models, value, onChange, context }: { models: TutorModel[]; value?: string; onChange: (id: string) => void; context?: { tokens: number; compacted: boolean } | null }) {
+  const price = (m: TutorModel) => (viaProvider(m) ? ` · ${viaProvider(m)}` : "") + (m.price_in != null && m.price_out != null ? ` · $${fmtPrice(m.price_in)} / $${fmtPrice(m.price_out)} per M tokens` : "");
   const cur = models.find((m) => m.id === value);
   // a compact label over an invisible native select: the system picker (also on the iPad) lists names and prices
   return (
     <label title={cur ? `Tutor model for this chat: ${cur.id}${price(cur)}` : "Tutor model for this chat"}
       className={cn("relative flex h-7 min-w-0 max-w-[12rem] shrink cursor-pointer items-center gap-0.5 rounded-md px-1.5 text-meta text-stone-600 hover:bg-stone-100 focus-within:ring-2 focus-within:ring-accent-line", coarse && "h-10 text-ui")}>
       <span className="truncate" id="chat-model-name">{cur?.name ?? value ?? "Model"}</span>
-      {costs?.today != null && costs.today > 0 && <span className="shrink-0 tabular-nums text-stone-500">· ${costs.today.toFixed(2)}</span>}
       <ChevronDown className="size-3.5 shrink-0 text-stone-500" />
       <select id="chat-model" aria-label="Tutor model" value={cur ? value : ""} onChange={(e) => onChange(e.target.value)} className="absolute inset-0 cursor-pointer opacity-0">
         {!cur && <option value="" disabled>{value ?? "Model"}</option>}
-        {spend && <option value="__spend" disabled>{`Spent: ${spend}`}</option>}
+        {context && <option value="__context" disabled data-context={context.tokens}>{`Context: ${context.compacted ? "~" : ""}${fmtTokens(context.tokens)} tokens${context.compacted ? " after compacting" : ""} · /compact to shrink`}</option>}
         {models.map((m) => <option key={m.id} value={m.id}>{m.name}{price(m)}</option>)}
       </select>
     </label>
@@ -408,7 +527,7 @@ export function QuoteCard({ q, onOpen, onRemove }: { q: ChatQuote; onOpen: (q: C
     <div data-quote-card className="group flex items-start gap-2 rounded-lg bg-white px-2 py-2 text-ui leading-snug shadow-[var(--sh-sm)]">
       <button type="button" onClick={() => onOpen(q)} className="min-w-0 flex-1 text-left">
         <Quote className="line-clamp-3">{trunc(q.quote, 220)}</Quote>
-        <span className="mt-1 block pl-3 text-meta font-medium text-accent-strong">p. {pageLabel(q.source, q.page)}</span>
+        <span className="mt-1 block pl-3 text-meta font-medium text-accent-strong">{q.from === "tutor" ? "From the tutor's answer" : `p. ${pageLabel(q.source, q.page)}`}</span>
       </button>
       {onRemove && <button type="button" aria-label="Remove quote" onClick={onRemove} className="rounded p-0.5 text-stone-500 hover:bg-stone-100 hover:text-stone-700"><X className="size-3.5" /></button>}
     </div>

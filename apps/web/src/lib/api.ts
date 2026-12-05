@@ -39,7 +39,10 @@ export interface SourceInfo {
   v: number; id: string; title: string; filename?: string; sha256: string; size?: number; blob: string;
   status: "processing" | "ready" | "error"; added?: string; pages?: number; sizes?: [number, number][];
   toc?: { title: string; page: number | null; level: number }[]; error?: string; existing?: boolean;
+  /** The book guide (decision 0024): the tutor's review of the whole book, chapter by chapter. */
+  guide?: GuideStatus;
 }
+export interface GuideStatus { status: "queued" | "running" | "done" | "partial" | "over_budget" | "error" | null; done?: number; total?: number; cost?: number; estimate?: number | null; message?: string }
 export interface TreeEntry { path: string; sha: string; size: number }
 export interface RecordOp { op: "add" | "update" | "delete"; id: string; record?: Record<string, unknown> }
 export interface ChatSummary { id: string; title: string; source?: string; model?: string; updated?: string }
@@ -47,8 +50,10 @@ export interface ChatSummary { id: string; title: string; source?: string; model
 export interface VoiceConfig { enabled: boolean; mode: "cascade" | "realtime"; provider: string }
 /** Voice settings (per account, server data dir); null = the server's default (voice.yaml). */
 export interface VoiceSettings { mode: "cascade" | "realtime" | null; voice_id: string | null; speed: number | null; language: string | null; tutor_model: string | null }
+/** Tutor settings: the model new chats start on (null = the one picked last). */
+export interface TutorSettings { default_model: string | null }
 export interface SettingsResponse {
-  voice: VoiceSettings; voice_defaults: VoiceSettings;
+  voice: VoiceSettings; voice_defaults: VoiceSettings; tutor?: TutorSettings;
   voice_options: { modes: { id: string; label: string }[]; languages: { id: string; label: string }[]; speed: { min: number; max: number; step: number } };
 }
 export interface TtsVoice { id: string; name: string; description?: string; preview_url?: string; labels?: Record<string, string> }
@@ -97,6 +102,8 @@ export const api = {
   },
 
   async sources(p: string) { return json<SourceInfo[]>(await req("GET", `/api/p/${encodeURIComponent(p)}/sources`)); },
+  /** Build the book guide again (rebuild) or finish an unfinished one; progress comes as `guide_progress`. */
+  async buildGuide(p: string, id: string, rebuild = true) { return json<GuideStatus>(await req("POST", `/api/p/${encodeURIComponent(p)}/sources/${encodeURIComponent(id)}/guide`, { json: { rebuild } })); },
   async source(p: string, id: string) { return json<SourceInfo>(await req("GET", `/api/p/${encodeURIComponent(p)}/sources/${encodeURIComponent(id)}`)); },
   upload(p: string, file: File, onProgress?: (f: number) => void): Promise<SourceInfo> {
     // XHR for upload progress (fetch has no upload progress events)
@@ -122,10 +129,11 @@ export const api = {
     return json<VoiceToken>(await req("POST", `/api/p/${encodeURIComponent(p)}/voice/token`, { json: body }));
   },
   async settings() { return json<SettingsResponse>(await req("GET", "/api/settings")); },
+  async setTutorSettings(body: Partial<TutorSettings>) { return json<SettingsResponse>(await req("PUT", "/api/settings/tutor", { json: body })); },
   async setVoiceSettings(body: Partial<VoiceSettings>) { return json<SettingsResponse>(await req("PUT", "/api/settings/voice", { json: body })); },
   async ttsVoices() { return json<{ voices: TtsVoice[] }>(await req("GET", "/api/voice/voices")); },
   async chats(p: string) { return json<ChatSummary[]>(await req("GET", `/api/p/${encodeURIComponent(p)}/chats`)); },
-  async chat(p: string, id: string) { return json<{ id: string; title: string; model?: string; messages: unknown[] }>(await req("GET", `/api/p/${encodeURIComponent(p)}/chats/${encodeURIComponent(id)}`)); },
+  async chat(p: string, id: string) { return json<{ id: string; title: string; model?: string; messages: unknown[]; compactions?: unknown[] }>(await req("GET", `/api/p/${encodeURIComponent(p)}/chats/${encodeURIComponent(id)}`)); },
   async newChat(p: string, source?: string, model?: string) { return json<ChatSummary>(await req("POST", `/api/p/${encodeURIComponent(p)}/chats`, { json: { ...(source ? { source } : {}), ...(model ? { model } : {}) } })); },
   /** The chat's tutor model (the picker in the chat header); new chats default to the last one picked. */
   async setChatModel(p: string, id: string, model: string) { return json<ChatSummary>(await req("PATCH", `/api/p/${encodeURIComponent(p)}/chats/${encodeURIComponent(id)}`, { json: { model } })); },

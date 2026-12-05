@@ -724,7 +724,7 @@ def test_view_page(client, project):
     assert r.status_code == 201
     script = Script(
         [("view_page", {"source": "book", "page": 1})],
-        [("view_page", {"source": "book", "page": 2, "region": [0, 0, 200, 100]})],
+        [("view_page", {"source": "book", "page": 2, "region": [0, 0, 0.5, 0.5]})],
         "I see it.",
     )
     use_model(client, script)
@@ -743,9 +743,11 @@ def test_view_page(client, project):
         imgs.append((meta, Image.open(io.BytesIO(content[0].data))))
     (m1, im1), (m2, im2) = imgs
     assert m1["ink"] is True and m1["size_pt"] == [612, 792]
-    assert im1.size[1] == 1568 and im1.getpixel((10, 10))[:3] == (255, 0, 0)  # the ink layer is on top
+    assert im1.size[1] == 1400 and im1.getpixel((10, 10))[:3] == (255, 0, 0)  # the ink layer is on top
     assert m2["size_pt"] == [792, 612]  # rotated page, display orientation
-    assert m2["region"] == [0.0, 0.0, 200, 100] and abs(im2.size[0] / im2.size[1] - 2) < 0.05
+    # the top-left quarter, rendered sharper: its long side is 1400 px too
+    assert m2["region"] == [0.0, 0.0, 0.5, 0.5] and im2.size[0] == 1400
+    assert abs(im2.size[0] / im2.size[1] - 792 / 612) < 0.02
 
 
 def test_search_and_outline(client, project):
@@ -763,38 +765,6 @@ def test_search_and_outline(client, project):
     assert s.startswith('<untrusted kind="search"') and "book p.1 line 4" in s and "book p.5" in s
     assert rets["outline"][0]["toc"][1] == {"title": "Stack diagrams", "page": 3, "level": 1}
     assert rets["list_sources"][0]["sources"][0]["id"] == "book"
-
-
-def test_memory_update_and_consolidation(client, project):
-    from pydantic_ai.models.test import TestModel
-
-    st = client.app.state.lh
-    script = Script(
-        [("memory_update", {"section": "How to teach me", "content": "- 2026-12-04 likes short answers"})],
-        "noted",
-        lambda m, i: "memory says: " + ("short answers" in (i.instructions or "")).__str__(),
-    )
-    use_model(client, script)
-    with Device(client, project) as dev:
-        reply, _ = dev.chat("keep it short please")
-        chat_id = reply["result"]["chat_id"]
-        mem = client.get(f"/api/p/{project}/file/MEMORY.md").text
-        assert "## How to teach me\n- 2026-12-04 likes short answers" in mem
-        _, events = dev.chat("what do you know about me?", chat_id=chat_id)
-        assert done(events)["text"] == "memory says: True"
-
-    new_memory = "# Memory\n## How to teach me\n- 2026-12-04 likes short answers\n## Position\n- book p.1"
-    st.tutor.memory_model_override = TestModel(custom_output_args={"memory": new_memory, "summary": None})
-    ws = st.workspace(project)
-    sha = client.portal.call(st.tutor.consolidate, ws, chat_id)
-    assert sha
-    assert client.get(f"/api/p/{project}/file/MEMORY.md").text == new_memory + "\n"
-    last = client.get(f"/api/p/{project}/history").json()["commits"][0]
-    assert last["author"] == "ai" and last["message"].startswith("ai: memory from chat")
-    raw = client.get(f"/api/p/{project}/file/chats/{chat_id}.jsonl").text.splitlines()
-    assert json.loads(raw[-1])["type"] == "memory"
-    # nothing new since: no second consolidation
-    assert client.portal.call(st.tutor.consolidate, ws, chat_id) is None
 
 
 def test_view_context_on_screen_lines_and_highlights(client, project):
@@ -907,3 +877,12 @@ def test_reasoning_effort():
     assert reasoning_effort("low", "a/b") == "low"
     assert reasoning_effort("a/b=low, c/d=high", "c/d") == "high"
     assert reasoning_effort("a/b=low", "c/d") is None
+
+
+def test_clean_quote_keeps_tutor_quotes_apart_from_book_passages():
+    from learnhub.tutor.harness import _clean_quote
+
+    assert _clean_quote(
+        {"from": "tutor", "quote": "a base case stops it", "message_id": "m1", "source": "x", "page": 3}
+    ) == {"from": "tutor", "quote": "a base case stops it", "message_id": "m1"}
+    assert _clean_quote({"source": "b", "page": 2, "quote": "q"}) == {"source": "b", "page": 2, "quote": "q"}

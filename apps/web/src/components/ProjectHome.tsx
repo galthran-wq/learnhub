@@ -15,6 +15,7 @@ import { mapTitleFromPath, newMapText } from "@/lib/maps";
 import { createFolder, createNote, moveNote } from "@/lib/noteOps";
 import type { NoteEntry } from "@/lib/notes";
 import { useProject, viewTitle } from "@/lib/project";
+import { useTutorNotes } from "@/lib/tutorNotes";
 import { go } from "@/lib/router";
 import { useStore } from "@/lib/store";
 import { toast } from "@/lib/toast";
@@ -31,6 +32,16 @@ export function lastRead(project: string): string | null {
   try { return JSON.parse(localStorage.getItem(`lh.lastRead.${project}`) ?? "null")?.source ?? null; } catch { return null; }
 }
 
+/** The book card's line while the tutor reviews the book, or when the review stopped (the book guide, 0024). */
+function reviewing(s: SourceInfo): string | null {
+  const g = s.guide;
+  if (!g || s.status !== "ready") return null;
+  if (g.status === "queued") return "Tutor will review the book…";
+  if (g.status === "running") return `Tutor is reviewing the book… ${g.done ?? 0}/${g.total ?? "?"} chapters`;
+  if (g.status === "partial") return `Tutor's review stopped at ${g.done ?? 0}/${g.total ?? "?"} chapters`;
+  return null;
+}
+
 const folderOf = (path: string) => path.split("/").slice(1, -1).join("/");
 const parentOf = (f: string) => f.split("/").slice(0, -1).join("/");
 
@@ -43,6 +54,8 @@ export function ProjectHome({ pane, onOpen }: { pane?: Pane; onOpen?: (v: View) 
   const file = useRef<HTMLInputElement>(null);
   const [uploads, setUploads] = useState<{ name: string; progress: number; error?: string }[]>([]);
   const [folder, setFolder] = useState("");
+  const tn = useTutorNotes(d.project);
+  const [memOpen, setMemOpen] = useState(false);
 
   const upload = async (files: FileList | null) => {
     for (const f of [...(files ?? [])]) {
@@ -140,8 +153,9 @@ export function ProjectHome({ pane, onOpen }: { pane?: Pane; onOpen?: (v: View) 
               const lp = lastPage(d.project, s.id);
               const pct = lp && s.pages ? Math.round((lp / s.pages) * 100) : 0;
               return (
-                <Item key={s.id} data={{ "data-source": s.id, "data-status": s.status }} name={s.title}
+                <Item key={s.id} data={{ "data-source": s.id, "data-status": s.status, ...(s.guide?.status ? { "data-guide": s.guide.status } : {}) }} name={s.title}
                   sub={s.status === "processing" ? "Preparing…" : s.status === "error" ? "Could not read this PDF" : lp ? `p. ${pageLabel(s.id, lp)} · ${pct}%` : `${s.pages ?? "?"} pages`}
+                  note={reviewing(s)}
                   menu={s.status === "processing" ? undefined : bookMenu(s)}
                   onOpen={() => open({ kind: "source", source: s.id, page: lp ?? undefined })}>
                   <Cover s={s} progress={pct} />
@@ -165,6 +179,33 @@ export function ProjectHome({ pane, onOpen }: { pane?: Pane; onOpen?: (v: View) 
             </button>
           </Grid>
         )}
+
+        {!folder && tn.visible && <>
+          <SecHead title={memOpen ? <span className="flex items-center gap-1.5"><button className="font-semibold text-stone-500 hover:text-stone-900" data-crumb-tutor onClick={() => setMemOpen(false)}>Tutor notes</button><ChevronRight className="size-4 text-stone-500" />Memory</span> : "Tutor notes"} count={memOpen ? tn.memories.length + 1 : tn.top.length} />
+          <Grid>
+            {(memOpen ? [...tn.top.filter((n) => n.kind === "memory-index"), ...tn.memories] : tn.top).map((n) => (
+              n.kind === "memory-index" && !memOpen ? (
+                <Item key={n.path} data={{ "data-tutor-note": n.path }} name="Memory" sub={`${tn.memories.length} memor${tn.memories.length === 1 ? "y" : "ies"}`} onOpen={() => setMemOpen(true)} bare>
+                  <div className="flex aspect-[3/4] items-end">
+                    <div className="relative aspect-[5/4] w-full">
+                      <div className="absolute left-0 top-0 h-[14%] w-2/5 rounded-t-md bg-[#ddd3e6]" />
+                      <div className="absolute inset-x-0 bottom-0 top-[10%] rounded-[2px_8px_8px_8px] bg-gradient-to-b from-[#ebe4f0] to-[#e0d7e8] shadow-[var(--sh-sm)]" />
+                      <Sparkles className="absolute bottom-3 right-3 size-4 text-stone-500" />
+                    </div>
+                  </div>
+                </Item>
+              ) : (
+                <Item key={n.path} data={{ "data-tutor-note": n.path, "data-kind": n.kind }} name={n.kind === "memory-index" ? "Index" : n.title} sub={n.sub} onOpen={() => open({ kind: "note", path: n.path })}>
+                  <div className="flex h-full flex-col bg-[#fdfbff] bg-[linear-gradient(transparent_23px,rgba(120,113,108,.08)_24px)] bg-[length:100%_24px] bg-[position:0_40px] p-3.5">
+                    <span className="flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wide text-accent"><Sparkles className="size-3" />Tutor</span>
+                    <b className="mt-1 font-serif text-ui font-semibold leading-tight text-stone-900">{n.kind === "memory-index" ? "Memory index" : n.title}</b>
+                    <p className="mt-1 line-clamp-5 text-meta leading-6 text-stone-700">{n.excerpt}</p>
+                  </div>
+                </Item>
+              )
+            ))}
+          </Grid>
+        </>}
 
         <SecHead title={folder ? <span className="flex items-center gap-1.5"><button className="font-semibold text-stone-500 hover:text-stone-900" data-crumb-up onClick={() => setFolder(parentOf(folder))}>Notes</button><ChevronRight className="size-4 text-stone-500" />{folder.split("/").join(" / ")}</span> : "Notes"} count={folder ? notesHere.length : d.notes?.length} />
         <Grid>
@@ -237,16 +278,17 @@ function SecHead({ title, count, action }: { title: React.ReactNode; count?: num
     </div>
   );
 }
-const Grid = ({ children }: { children: React.ReactNode }) => <div className="mb-11 grid grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-x-6 gap-y-7">{children}</div>;
+const Grid = ({ children }: { children: React.ReactNode }) => <div className="mb-11 grid grid-cols-[repeat(auto-fill,minmax(150px,1fr))] items-start gap-x-6 gap-y-7">{children}</div>;
 
 /** A card on Home: a thumbnail (cover, note page, folder, map), the name, a subline and the ⋯ menu. */
-function Item({ name, sub, menu, onOpen, children, data, bare }: { name: string; sub: string; menu?: MenuItem[]; onOpen: () => void; children: React.ReactNode; data?: Record<string, string>; bare?: boolean }) {
+function Item({ name, sub, note, menu, onOpen, children, data, bare }: { name: string; sub: string; note?: string | null; menu?: MenuItem[]; onOpen: () => void; children: React.ReactNode; data?: Record<string, string>; bare?: boolean }) {
   return (
     <div className="group relative min-w-0" {...data}>
       <button className="block w-full text-left" onClick={onOpen} aria-label={name}>
         <div className={cn("relative aspect-[3/4] overflow-hidden transition-[transform,box-shadow] duration-150 group-hover:-translate-y-0.5", bare ? "" : "rounded-md bg-white shadow-[var(--sh-sm)] group-hover:shadow-[var(--sh)]")}>{children}</div>
         <div className="mt-2.5 truncate pr-7 text-ui font-medium text-stone-900">{name}</div>
         <div className="truncate pr-7 text-meta text-stone-500">{sub}</div>
+        {note && <div className="mt-0.5 flex items-start gap-1 pr-2 text-meta leading-snug text-accent" data-guide-progress><Sparkles className="mt-[3px] size-3 shrink-0" /><span>{note}</span></div>}
       </button>
       {menu && (
         <Menu align="end" label={`${name}: more`} items={menu} trigger={

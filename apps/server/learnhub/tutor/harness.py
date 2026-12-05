@@ -4,13 +4,20 @@ Client -> server: `chat_send {chat_id?, text, quotes, source?, device, walkthrou
 `{chat_id, turn_id, steer?}`, `chat_stop {chat_id, turn_id}`. Server -> clients (broadcast): `chat_delta`, `chat_tool`,
 `chat_steer`, `chat_done`, `chat_error`, all with `{chat_id, turn_id}`.
 
+Turns are detached from connections (spec 11 §Reconnecting): a socket closing never cancels one (only `chat_stop`,
+a voice barge-in or an error end it). Each running turn keeps its events so far (`chat_delta`, `chat_tool`,
+`chat_steer`, `chat_user`, numbered by `seq`), and `chat_sync {chat_id, turn_id?, since?}` replays them to a client
+that (re)connects: `{chat_id, running: {turn_id, seq, events} | null}`.
+
 A `chat_send` while the chat's turn is running steers it (steering.py): the message is read at the model's next
 request, broadcast as `chat_steer`, and stored between the assistant text before and after it.
 
 A turn: the user message and the assistant message are written to `chats/<id>.jsonl` inside `Workspace.ai_turn`, so
 the turn, and everything its tools changed, is one `ai: …` commit. Costs go to the ledger; caps are checked before
-each turn. After a chat has been idle for `memory_idle_seconds`, MEMORY.md is consolidated from it (and long chats
-get a summary for the model), see `consolidate`.
+each turn. After a chat has been idle for `memory_idle_seconds`, the memory (memory.py) is consolidated from it, see
+`consolidate`. Long chats are compacted into a summary for the model (compact.py: after a turn, or `/compact` as
+`chat_compact {chat_id, instructions?}`). Turns about a book carry its guide and study plan, and start the intake
+when nothing records the learner's goals for it (decision 0024).
 """
 
 from __future__ import annotations
@@ -21,9 +28,8 @@ import json
 import logging
 import re
 import secrets
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
-from pydantic import BaseModel
 from pydantic_ai import Agent, AgentRunResultEvent, SkipModelRequest
 from pydantic_ai.capabilities import AbstractCapability, ProcessHistory
 from pydantic_ai.messages import (
@@ -44,15 +50,24 @@ from ..hub import Conn, ToolError
 from ..util import now_iso
 from ..workspace import Conflict
 from . import chats as chatmod
+from . import compact as compactmod
+from . import guide as guidemod
+from . import memory as memmod
+from . import plan as planmod
 from .ledger import CostCapReached, Ledger, responses_usage, run_cost
-from .links import link_pages
+from .links import check_link_quotes, link_named, link_pages, named_index
 from .models import Models
-from .pdf import Pdfs
-from .prompts import CONSOLIDATE, SYSTEM, TITLE, VOICE
+from .pdf import Pdfs, figure_hint
+from .prompts import DESCRIBE_PAGE, SYSTEM, TITLE, VOICE
+from .providers import PROVIDERS, provider_settings
+from .providers import api_key as provider_key
+from .providers import base_url as provider_base_url
+from .providers import split as split_provider
 from .quotes import display_text
 from .sandbox import Sandbox
-from .skills import load_skills, slash_command
+from .skills import load_skills, route_skill, slash_command
 from .steering import Steering, steer_processor
+from .studytools import STUDY_TOOLS
 from .tools import TOOLS, Deps, fence
 
 log = logging.getLogger("learnhub.tutor")
@@ -64,15 +79,14 @@ ANN_QUOTE_CHARS = 120
 ANN_COMMENT_CHARS = 300
 HISTORY_TOOLS_MAX = 12  # tool calls replayed per earlier assistant message (the latest ones)
 HISTORY_ARG_CHARS = 120  # each string argument of a replayed call, clipped
+# page text read in earlier turns is replayed in full, newest first, up to this many characters (~30k tokens):
+# follow-ups don't read the same pages again (prompt caching keeps the repeated prefix cheap)
+HISTORY_PAGES_CHARS = 120_000
+OMITTED_RESULTS = {"read_pages", "search", "read_file", "outline", "map_read", "list_files", "collection_find"}
 
 
 class NotConfigured(Exception):
     pass
-
-
-class Consolidated(BaseModel):
-    memory: str
-    summary: str | None = None
 
 
 @dataclass
@@ -134,6 +148,8 @@ class Running:
     steering: Steering
     spoken: str | None = None  # voice: the part of the answer actually played when the learner cut in (chat_stop)
     saving: bool = False  # the turn is being written and committed: too late to cancel it
+    seq: int = 0  # the number of the turn's latest event
+    events: list = field(default_factory=list)  # [{type, payload}] the turn's events so far, for chat_sync replays
 
 
 class Tutor:
@@ -144,9 +160,10 @@ class Tutor:
         self.pdfs = Pdfs(state)
         self.sandbox = Sandbox(self.s)
         self.models = Models(self.s)
+        self.guides = guidemod.Guides(self)
         self.agent: Agent[Deps, str] = Agent(
             deps_type=Deps,
-            tools=TOOLS,
+            tools=TOOLS + STUDY_TOOLS,
             name="tutor",
             capabilities=[ProcessHistory(steer_processor), RecordResponses(), EndAfterReplies()],
         )
@@ -155,8 +172,13 @@ class Tutor:
         self.memory_model_override = None
         self.running: dict[tuple[str, str], Running] = {}
         self.idle: dict[tuple[str, str], asyncio.TimerHandle | asyncio.Task] = {}
-        state.hub.on("chat_send", self.on_chat_send)
-        state.hub.on("chat_stop", self.on_chat_stop)
+        self.named_refs: dict[tuple, dict] = {}  # figure, table and chapter references per source (links.py)
+        # a turn (and the chat_send that starts or steers it) outlives the socket it came on
+        state.hub.on("chat_send", self.on_chat_send, detached=True)
+        state.hub.on("chat_stop", self.on_chat_stop, detached=True)
+        state.hub.on("chat_sync", self.on_chat_sync)
+        state.hub.on("chat_compact", self.on_chat_compact)
+        self.compact_locks: dict[tuple[str, str], asyncio.Lock] = {}  # compact.py: one compaction per chat at a time
 
     # ---------------------------------------------------------------------------------------------- config
     @property
@@ -165,6 +187,7 @@ class Tutor:
             self.model_override is not None
             or bool(self.model_overrides)
             or bool((self.s.openrouter_api_key or "").strip())
+            or any(provider_key(self.s, p) for p in PROVIDERS.values())
         )
 
     def model(self, name: str | None = None, memory: bool = False):
@@ -174,10 +197,23 @@ class Tutor:
             return self.model_overrides[name]
         if self.model_override is not None:
             return self.model_override
+        name = name or self.s.tutor_model
+        provider, bare = split_provider(name)
+        if provider is not None:  # `venice:<id>` and the like (providers.py): an OpenAI-compatible endpoint
+            from pydantic_ai.providers.openai import OpenAIProvider
+
+            from .venice import VeniceChatModel
+
+            pkey = provider_key(self.s, provider)
+            if not pkey:
+                raise NotConfigured(f"{provider.label} not configured: add {provider.env}")
+            # a one-hour cache breakpoint on the system prompt (venice.py)
+            return VeniceChatModel(
+                bare, provider=OpenAIProvider(base_url=provider_base_url(self.s, provider), api_key=pkey)
+            )
         key = (self.s.openrouter_api_key or "").strip()
         if not key:
             raise NotConfigured(NOT_CONFIGURED)
-        name = name or self.s.tutor_model
         if "openrouter.ai" in self.s.tutor_base_url:
             from pydantic_ai.models.openrouter import OpenRouterModel
             from pydantic_ai.providers.openrouter import OpenRouterProvider
@@ -188,7 +224,9 @@ class Tutor:
 
         return OpenAIChatModel(name, provider=OpenAIProvider(base_url=self.s.tutor_base_url, api_key=key))
 
-    def model_settings(self, model_id: str | None = None, effort: str | None = None) -> dict:
+    def model_settings(self, model_id: str | None = None, effort: str | None = None, cache_key: str | None = None):
+        if self.model_override is None and split_provider(model_id)[0] is not None:
+            return provider_settings(self.s, effort or reasoning_effort(self.s.tutor_reasoning, model_id), cache_key)
         if self.model_override is not None or "openrouter.ai" not in self.s.tutor_base_url:
             return {"max_tokens": self.s.tutor_max_tokens}
         out = {
@@ -208,19 +246,71 @@ class Tutor:
     def skills(self, ws):
         return load_skills(ws.root)
 
+    def sees_images(self, model_id: str | None) -> bool:
+        """Whether a model takes image input (OpenRouter's input_modalities); unknown counts as yes."""
+        if model_id is None or model_id in self.model_overrides or self.model_override is not None:
+            return True
+        return self.models.info(model_id).get("vision") is not False
+
+    async def describe_image(self, deps: Deps, png: bytes, page: int, fig: dict | None) -> str:
+        """A page image in words, by the vision model (`tutor_vision_model`), for a tutor model without image input.
+        Costs go to the ledger as `kind: vision`."""
+        from pydantic_ai import BinaryContent
+
+        self.ledger.check()
+        name = self.s.tutor_vision_model
+        hint = figure_hint(fig) or "no figure detected by the PDF parser"
+        prompt = [
+            f"Page {page}. Parser hint: {hint}\nThe learner's message: " + fence(deps.question[:1500], kind="message"),
+            BinaryContent(data=png, media_type="image/png"),
+        ]
+        settings: dict = {"max_tokens": 3000}
+        if name not in self.model_overrides and "openrouter.ai" in self.s.tutor_base_url:
+            settings.update({"openrouter_usage": {"include": True}, "openrouter_reasoning": {"enabled": False}})
+        res = await Agent(instructions=DESCRIBE_PAGE, name="vision").run(
+            prompt, model=self.model(name), model_settings=settings
+        )
+        with contextlib.suppress(Exception):
+            cost, how = run_cost(res.all_messages(), res.usage, *self.models.prices(name))
+            self.ledger.add({"project": deps.project, "chat": deps.chat.id, "turn": deps.turn_id, "kind": "vision",
+                             "model": name, "requests": res.usage.requests, "input_tokens": res.usage.input_tokens,
+                             "output_tokens": res.usage.output_tokens, "images": 1, "cost": cost,
+                             "cost_source": how})  # fmt: skip
+        return res.output if isinstance(res.output, str) else str(res.output)
+
     async def status(self) -> dict:
         await self.models.refresh()
         return {
             "configured": self.configured,
-            "model": self.models.default(),  # the default for new chats: the last one picked
+            "model": self.models.default(),  # the default for new chats: the one set in Settings, else the last pick
+            "default_model": self.models.fixed_default(),  # the one set in Settings (None: the last pick)
             "models": self.models.list(),
             "memory_model": self.s.tutor_memory_model,
             "costs": self.ledger.totals(),
+            "balances": await self.models.balances(),  # [{provider, usd}]: Venice's, for the settings page
             "message": None if self.configured else NOT_CONFIGURED,
         }
 
     async def emit(self, project: str, type_: str, payload: dict) -> None:
+        cur = self.running.get((project, payload.get("chat_id") or "")) if type_ in REPLAYED else None
+        if cur is not None and payload.get("turn_id") == cur.turn_id:
+            # numbered and kept, so a client that reconnects mid-turn gets exactly what it missed (chat_sync)
+            cur.seq += 1
+            payload = {**payload, "seq": cur.seq}
+            cur.events.append({"type": type_, "payload": payload})
         await self.st.hub.broadcast(project, type_, payload)
+
+    async def on_chat_sync(self, conn: Conn, p: dict) -> dict:
+        """{chat_id, turn_id?, since?} -> {chat_id, running: {turn_id, seq, events} | null}: the chat's running turn
+        as events (`since`: only the events after that seq, when `turn_id` is still the running turn). `null`: no
+        turn is running, so a client that was following one reloads the chat file (the turn's final message)."""
+        chat_id = str(p.get("chat_id") or "")
+        cur = self.running.get((conn.project, chat_id))
+        if cur is None:
+            return {"chat_id": chat_id, "running": None}
+        since = p.get("since") if p.get("turn_id") == cur.turn_id and isinstance(p.get("since"), int) else 0
+        return {"chat_id": chat_id, "running": {"turn_id": cur.turn_id, "seq": cur.seq,
+                                                "events": _merged(cur.events, since)}}  # fmt: skip
 
     # ---------------------------------------------------------------------------------------------- chats (REST)
     async def create_chat(
@@ -410,6 +500,48 @@ class Tutor:
         cur.task.cancel()
         return {"stopped": True}
 
+    async def on_chat_compact(self, conn: Conn, p: dict) -> dict:
+        """`/compact [instructions]` (compact.py): reply `{chat_id, status: "started"|"queued"}` at once; the result
+        is broadcast as `chat_compact`. While the chat's turn runs, the compaction waits for it to end."""
+        ws = self.st.workspace(conn.project)
+        chat_id = p.get("chat_id")
+        if not isinstance(chat_id, str) or not _valid_chat_id(chat_id):
+            raise ToolError("bad_request", "bad chat_id")
+        instructions = " ".join(str(p.get("instructions") or "").split())[:2000] or None
+        if not self.configured:
+            raise ToolError("not_configured", NOT_CONFIGURED)
+        try:
+            self.ledger.check()
+        except CostCapReached as e:
+            raise ToolError("cost_cap", str(e)) from e
+        chat = chatmod.load(ws, chat_id)
+        if chat is None or not chat.messages:
+            raise ToolError("nothing_to_compact", "This chat has no messages to compact yet.")
+        cur = self.running.get((conn.project, chat_id))
+        if cur is None and not compactmod.since_summary_has(chat):
+            raise ToolError("nothing_to_compact", "Nothing new to compact since the last summary.")
+        status = "queued" if cur is not None else "started"
+        self.st.spawn(self._compact_now(ws, chat_id, instructions, cur.task if cur is not None else None))
+        return {"chat_id": chat_id, "status": status}
+
+    async def _compact_now(self, ws, chat_id: str, instructions: str | None, wait: asyncio.Task | None) -> None:
+        base = {"chat_id": chat_id}
+        if wait is not None:
+            await self.emit(ws.project, "chat_compact", {**base, "status": "queued"})
+            await asyncio.wait([wait])
+        await self.emit(ws.project, "chat_compact", {**base, "status": "running"})
+        try:
+            entry = await compactmod.compact(self, ws, chat_id, kind="manual", instructions=instructions)
+        except (compactmod.NothingToCompact, CostCapReached, LookupError, NotConfigured) as e:
+            await self.emit(ws.project, "chat_compact", {**base, "status": "error", "message": str(e)})
+            return
+        except Exception as e:
+            log.exception("compaction failed")
+            msg = f"Could not compact: {_error_text(e)}"
+            await self.emit(ws.project, "chat_compact", {**base, "status": "error", "message": msg})
+            return
+        await self.emit(ws.project, "chat_compact", {**base, "status": "done", "compaction": compactmod.public(entry)})
+
     # ---------------------------------------------------------------------------------------------- one turn
     async def run_turn(
         self,
@@ -438,6 +570,8 @@ class Tutor:
             return len(text_parts), len(deps.tools) if deps is not None else 0
 
         steering.on_take = on_take
+        with contextlib.suppress(Exception):
+            await memmod.ensure(ws)  # a project still on the single MEMORY.md
         try:
             async with ws.ai_turn() as turn:
                 fresh = chatmod.load(ws, chat.id)  # memory consolidation may have touched it since chat_send
@@ -459,7 +593,8 @@ class Tutor:
                     # the text since it (the assistant message the turn is stored as from there)
                     deps.text_offset = lambda: len("".join(text_parts[_since_steer(steering) :]).lstrip())
                     skills = self.skills(ws)
-                    deps.skill = slash_command(user["text"], skills) or chat.active_skill()
+                    deps.skill = (slash_command(user["text"], skills) or chat.active_skill()
+                                  or route_skill(user["text"], skills))  # fmt: skip
                     prev_wt = next((m.get("walkthrough") for m in reversed(chat.messages)
                                     if m.get("role") == "assistant"), None)  # fmt: skip
                     if prev_wt and prev_wt.get("active"):
@@ -468,45 +603,56 @@ class Tutor:
                         walk_move(deps, user.get("walkthrough") or typed_walk(user["text"]))
                     deps.voice = bool(voice)
                     deps.raw_text = lambda: "".join(text_parts)
+                    deps.question = user.get("text") or ""
                     deps.view_state = await self._view_state(project, device, timeout=1.0 if voice else 3.0)
                     if deps.view_state:
                         user["view_state"] = deps.view_state
+                    study = self._study(ws, deps, user, chat, skills, bool(voice))
                     on_screen = await self._on_screen(ws, deps.view_state)
-                    prompt = self._user_prompt(ws, user, deps, on_screen)
-                    history = self._history(chat, exclude=user["id"])
-                    instructions = self._instructions(ws, deps, skills)
+                    figures = await self._figures_in_view(ws, deps.view_state)
+                    in_context: dict[str, set[int]] = {}
+                    history = self._history(chat, exclude=user["id"], ws=ws, read=in_context)
+                    prompt = self._user_prompt(ws, user, deps, on_screen, figures, in_context)
+                    instructions = self._instructions(ws, deps, skills, study)
                     if voice:
                         instructions.append(VOICE)
                         # a voice profile may run the call on another allowed model (spike S9: latency)
                         if voice.get("model") and self.models.resolve(voice["model"]) == voice["model"]:
                             model_id = voice["model"]
                     model = self.model(model_id)
+                    deps.model_id = model_id
                     async with self.agent.run_stream_events(
                         prompt,
                         model=model,
                         deps=deps,
                         message_history=history,
                         instructions=instructions,
-                        model_settings=self.model_settings(model_id, (voice or {}).get("reasoning")),
+                        model_settings=self.model_settings(model_id, (voice or {}).get("reasoning"), chat.id),
                         usage_limits=UsageLimits(request_limit=self.s.tutor_max_requests_per_turn),
                     ) as events:
                         part_open = False
+
+                        async def delta(t: str) -> None:
+                            await self.emit(project, "chat_delta", {**base, "text": t})
+
+                        live = LiveText(text_parts, delta)
+                        tools_at = 0  # len(deps.tools) when the latest text part started
                         async for ev in events:
                             if deps.ended and isinstance(ev, PartStartEvent | PartDeltaEvent):
                                 continue  # the turn ended after suggest_replies (EndAfterReplies)
                             if isinstance(ev, PartStartEvent) and isinstance(ev.part, TextPart):
-                                sep = "\n\n" if text_parts and text_parts[-1].strip() else ""
-                                text_parts.append(sep + ev.part.content)
                                 part_open = True
-                                if sep + ev.part.content:
-                                    await self.emit(project, "chat_delta", {**base, "text": sep + ev.part.content})
+                                await live.start(ev.part.content, after_tool=len(deps.tools) > tools_at)
+                                tools_at = len(deps.tools)
                             elif isinstance(ev, PartDeltaEvent) and isinstance(ev.delta, TextPartDelta) and part_open:
-                                text_parts.append(ev.delta.content_delta)
-                                await self.emit(project, "chat_delta", {**base, "text": ev.delta.content_delta})
+                                await live.add(ev.delta.content_delta)
                             elif isinstance(ev, PartStartEvent):
                                 part_open = False
+                                await live.settle()
                             elif isinstance(ev, AgentRunResultEvent):
+                                await live.settle()
                                 result = ev.result
+                        await live.settle()
                 except asyncio.CancelledError:
                     stopped = True
                     task = asyncio.current_task()
@@ -535,6 +681,8 @@ class Tutor:
                             before["tools"] = tools[k0 : tk.tools_at]
                         if before["text"] or before.get("tools"):
                             with contextlib.suppress(Exception):
+                                await self._check_links(ws, before)
+                            with contextlib.suppress(Exception):
                                 self._link_pages(ws, before, deps, user, chat)
                             chat.entries.append(before)
                         chat.entries.append(tk.message)
@@ -548,6 +696,9 @@ class Tutor:
                         assistant["tools"] = tools[k0:]
                     # text written again after a tool call (seen after suggest_replies) keeps one copy
                     assistant["text"] = drop_repeat(assistant["text"], assistant.get("tools"))
+                    assistant["text"] = tidy_blank_lines(assistant["text"], assistant.get("tools"))
+                    with contextlib.suppress(Exception):
+                        await self._check_links(ws, assistant)
                     with contextlib.suppress(Exception):
                         self._link_pages(ws, assistant, deps, user, chat)
                     if deps is not None:
@@ -585,15 +736,25 @@ class Tutor:
                             u = result.usage
                             usage = {"requests": u.requests, "input_tokens": u.input_tokens,
                                      "output_tokens": u.output_tokens,
-                                     "cache_read_tokens": u.cache_read_tokens}  # fmt: skip
+                                     "cache_read_tokens": u.cache_read_tokens,
+                                     "cache_write_tokens": u.cache_write_tokens}  # fmt: skip
                         else:
                             usage = responses_usage(responses)
                         cost, how = run_cost(responses or result.new_messages(), result.usage if result else None,
-                                             *self.models.prices(model_id))  # fmt: skip
+                                             *self.models.prices(model_id),
+                                             *self.models.cache_prices(model_id))  # fmt: skip
+                        images = deps.images if deps is not None else 0
+                        if images and how != "provider":
+                            # page images: their tokens are in input_tokens (priced above); some providers also
+                            # charge per image (OpenRouter's pricing.image)
+                            cost = round(cost + images * self.models.image_price(model_id), 6)
                         assistant["cost"] = cost
+                        if responses and responses[0].usage.input_tokens:
+                            # how full the context is: the first request's input (system prompt, tools, history)
+                            assistant["context"] = responses[0].usage.input_tokens
                         self.ledger.add({
                             "project": project, "chat": chat.id, "turn": turn_id, "kind": "turn", "model": model_id,
-                            **usage, "cost": cost, "cost_source": how,
+                            **usage, "cost": cost, "cost_source": how, **({"images": images} if images else {}),
                             **({} if result is not None else {"partial": True}),
                         })  # fmt: skip
                     chat.entries.append(assistant)
@@ -602,6 +763,9 @@ class Tutor:
                         chat.model = latest.model
                     if latest is not None and latest.titled:  # titled or renamed meanwhile (title_chat, PATCH)
                         chat.title, chat.titled = latest.title, True
+                    if latest is not None:  # a compaction written meanwhile (compact.py) is kept
+                        chat.entries.extend(e for e in latest.entries
+                                            if e.get("type") == "summary" and e not in chat.entries)  # fmt: skip
                     await turn.put(chatmod.chat_path(chat.id), chat.dumps())
         except Exception as e:  # the commit itself failed
             log.exception("could not save the turn")
@@ -619,8 +783,44 @@ class Tutor:
             done["steers_unused"] = [{"id": m["id"], "text": m["text"]} for m in unused]
         await self.emit(project, "chat_done", done)
         self._schedule_consolidation(ws, chat.id)
+        if not error and compactmod.needs_auto(chat, self.s.tutor_history_messages):
+            self.st.spawn(compactmod.auto_compact(self, ws, chat.id))
         if first and not error and not chat.titled and assistant.get("text"):
             self.st.spawn(self.title_chat(ws, chat.id))
+
+    async def _check_links(self, ws, msg: dict) -> None:
+        """The answer's lh://source links: each `q` phrase verified against the book (links.check_link_quotes)."""
+        if "lh://source/" not in (msg.get("text") or ""):
+            return
+
+        async def verify(source: str, phrase: str, page: int | None) -> dict:
+            return await self.pdfs.verify(ws, source, phrase, page)
+
+        calls = msg.get("tools") or []
+        with_offset = [c for c in calls if isinstance(c.get("offset"), int)]
+        text, offs, stats = await asyncio.wait_for(
+            check_link_quotes(msg["text"], verify, [c["offset"] for c in with_offset]), 20
+        )
+        msg["text"] = text
+        for c, o in zip(with_offset, offs, strict=True):
+            c["offset"] = o
+        if stats["moved"] or stats["dropped"] or stats["corrected"]:
+            log.info("answer links: %s", stats)
+
+    def _named_index(self, ws, source: str, meta: dict) -> dict:
+        """Figure / table captions and chapters of a source (links.named_index), cached per source.json version."""
+        from .tools import _page_text
+
+        got = ws.read(f"sources/{source}/source.json")
+        key = (ws.project, source, got[1] if got else None)
+        idx = self.named_refs.get(key)
+        if idx is None:
+            n = int(meta.get("pages") or 0)
+            idx = named_index(((p, _page_text(ws, source, p, meta)) for p in range(1, n + 1)), meta.get("toc") or [])
+            if len(self.named_refs) > 16:
+                self.named_refs.pop(next(iter(self.named_refs)))
+            self.named_refs[key] = idx
+        return idx
 
     def _link_pages(self, ws, assistant: dict, deps: Deps | None, user: dict, chat: chatmod.Chat) -> None:
         """Bare "p. 12" / "pp. 25–28" left in the answer become lh:// links to the book in view (or the chat's)."""
@@ -630,10 +830,14 @@ class Tutor:
         source = (vs or {}).get("source") or user.get("source") or chat.source
         if not source or not assistant.get("text"):
             return
-        pages = int(_source_meta(ws, source).get("pages") or 0)
+        meta = _source_meta(ws, source)
+        pages = int(meta.get("pages") or 0)
         calls = assistant.get("tools") or []
         with_offset = [c for c in calls if isinstance(c.get("offset"), int)]
-        text, offs = link_pages(assistant["text"], source, pages, [c["offset"] for c in with_offset])
+        text, offs = assistant["text"], [c["offset"] for c in with_offset]
+        with contextlib.suppress(Exception):
+            text, offs = link_named(text, source, self._named_index(ws, source, meta), offs)
+        text, offs = link_pages(text, source, pages, offs)
         assistant["text"] = text
         for c, o in zip(with_offset, offs, strict=True):
             c["offset"] = o
@@ -646,18 +850,47 @@ class Tutor:
         except ToolError:
             pass
         conn = self.st.hub.find(project, device)
-        return conn.view_state if conn is not None and isinstance(conn.view_state, dict) else None
+        if conn is not None and isinstance(conn.view_state, dict):
+            return conn.view_state
+        last = self.st.hub.last_view.get((project, device))  # the device is away: what it showed last
+        return last if isinstance(last, dict) else None
 
     # ---------------------------------------------------------------------------------------------- context
-    def _instructions(self, ws, deps: Deps, skills) -> list[str]:
+    def _study(self, ws, deps: Deps, user: dict, chat: chatmod.Chat, skills, voice: bool) -> dict:
+        """The book this turn is about (the one on screen, else the chat's), its page, and whether the intake runs:
+        it starts by itself (the `plan` skill) when nothing records the learner's goals for that book, once per
+        chat, unless another skill is active or this is a voice call."""
+        vs = deps.view_state or {}
+        book = vs.get("source") or user.get("source") or chat.source
+        page = None
+        if book and vs.get("source") == book:
+            with contextlib.suppress(TypeError, ValueError):
+                page = int(vs.get("page") or 0) or None
+        out = {"book": book, "page": page, "intake": None}
+        if not book or "plan" not in skills:
+            return out
+        kind = planmod.intake_needed(ws, book)
+        if deps.skill == "plan":  # /plan, or the intake still running in this chat
+            out["intake"] = kind or ("book" if planmod.project_goal_recorded(ws) else "project")
+        else:
+            tried = any(m.get("intake") or m.get("skill") == "plan" for m in chat.messages if m.get("id") != user["id"])
+            # another skill this turn (typed, running, or routed from the wording, e.g. a tour) goes first; the intake
+            # starts at the next turn without one
+            if kind and self.s.tutor_intake and deps.skill is None and not voice and not tried:
+                deps.skill = "plan"
+                out["intake"] = kind
+        if out["intake"]:
+            user["intake"] = out["intake"]  # stored with the message: the intake starts by itself once per chat
+        return out
+
+    def _instructions(self, ws, deps: Deps, skills, study: dict | None = None) -> list[str]:
+        """The system prompt, the stable parts first (rules, skills, sources, PROJECT.md, memory, the book's guide
+        and plan) and what changes from turn to turn last (the active skill, the walkthrough and intake state), so
+        prompt caching keeps most of it."""
+        study = study or {}
         parts = [SYSTEM]
         lines = [f"- {s.name}: {s.description}" for s in skills.values()]
         parts.append("## Skills (teaching modes)\n" + ("\n".join(lines) if lines else "(none)"))
-        if deps.skill and deps.skill in skills:
-            parts.append(f"## Active skill: {deps.skill}\nThese rules apply now (re-sent every turn):\n\n"
-                         f"{skills[deps.skill].body}")  # fmt: skip
-            if deps.walkthrough:
-                parts.append(walk_note(deps))
         srcs = []
         base = ws.root / "sources"
         if base.is_dir():
@@ -666,11 +899,37 @@ class Tutor:
                     m = json.loads(f.read_text())
                     srcs.append(f"- {m.get('id')}: {m.get('title')} ({m.get('pages') or '?'} pages, {m.get('status')})")
         parts.append("## Sources in this project\n" + ("\n".join(srcs) if srcs else "(none yet)"))
-        for name in ("PROJECT.md", "MEMORY.md"):
-            got = ws.read(name)
-            if got:
-                t = got[0].decode("utf-8", "replace")[:12_000]
-                parts.append(f"## {name}\n{t}")
+        got = ws.read("PROJECT.md")
+        if got:
+            parts.append("## PROJECT.md\n" + memmod.strip_frontmatter(got[0].decode("utf-8", "replace"))[:8_000])
+        with contextlib.suppress(Exception):
+            parts.append(memmod.context(ws))
+        book = study.get("book")
+        has_guide = False
+        if book:
+            with contextlib.suppress(Exception):
+                g = guidemod.context(ws, book, study.get("page"))
+                if g:
+                    has_guide = True
+                    parts.append(
+                        f"## Book guide: {book} (guides/{book}.md, your working notes; the learner may "
+                        "have edited them)\nFor tours and overviews, take what came before and where to dig "
+                        "deeper from here, and what matters to this learner from the plan.\n\n" + g
+                    )
+            with contextlib.suppress(Exception):
+                pl = planmod.plan_context(ws, book)
+                if pl:
+                    parts.append(f"## Study plan for {book} (plans/{book}.md)\n{pl}")
+        if deps.skill and deps.skill in skills:
+            parts.append(f"## Active skill: {deps.skill}\nThese rules apply now (re-sent every turn):\n\n"
+                         f"{skills[deps.skill].body}")  # fmt: skip
+            if deps.walkthrough:
+                parts.append(walk_note(deps))
+        if study.get("intake") and book:
+            title = book
+            with contextlib.suppress(Exception):
+                title = json.loads(ws.read(f"sources/{book}/source.json")[0]).get("title") or book
+            parts.append(planmod.intake_note(study["intake"], book, title, has_guide))
         return parts
 
     async def _on_screen(self, ws, vs: dict | None) -> str | None:
@@ -697,8 +956,40 @@ class Tutor:
         lines = visible_lines(pt.raw, pt.boxes, top * h, bottom * h)
         return display_text("\n".join(lines)) if lines else None
 
-    def _user_prompt(self, ws, user: dict, deps: Deps, on_screen: str | None = None) -> str:
+    async def _figures_in_view(self, ws, vs: dict | None) -> list[str]:
+        """Hints for the figures on the visible pages (PDFium's image and path objects, captions from the text)."""
+        if not vs or not vs.get("source"):
+            return []
+        src = str(vs["source"])
+        bands = {}
+        for r in vs.get("visible") or []:
+            with contextlib.suppress(TypeError, ValueError, AttributeError):
+                bands[int(r.get("page"))] = (float(r.get("top", 0)), float(r.get("bottom", 1)))
+        pages = sorted(bands) or ([int(vs["page"])] if vs.get("page") else [])
+        out = []
+        for pg in pages[:3]:
+            try:
+                fig = await self.pdfs.figures(ws, src, pg)
+            except Exception:
+                fig = None
+            hint = figure_hint(fig)
+            if not hint:
+                continue
+            seen = ""
+            if pg in bands:
+                top, bottom = bands[pg]
+                on = [b for b in fig["boxes"] if b[1] < bottom and b[1] + b[3] > top]
+                seen = " The figure is in view now." if on else " The figure is on this page but not in view."
+            out.append(f"Page {pg}: {hint}{seen}")
+        return out
+
+    def _user_prompt(self, ws, user: dict, deps: Deps, on_screen: str | None = None,
+                     figures: list[str] | None = None, in_context: dict | None = None) -> str:  # fmt: skip
         ctx = []
+        if in_context:
+            ctx.append("Pages already read in this chat, their text is in the conversation above (don't read them "
+                       "again): " + "; ".join(f"{src} {page_ranges(sorted(pg))}"
+                                              for src, pg in sorted(in_context.items())) + ".")  # fmt: skip
         vs = deps.view_state
         if vs and vs.get("source"):
             desc = f"The learner is looking at source {vs.get('source')}, page {vs.get('page')}"
@@ -721,6 +1012,8 @@ class Tutor:
                 ctx.append("On screen now (the part of that page in view, from the top of the screen down):\n"
                            + fence(on_screen[:ON_SCREEN_CAP], kind="book", source=vs["source"],
                                    page=vs.get("page")))  # fmt: skip
+            if figures:
+                ctx.append("Figures on the visible pages (the page text doesn't contain them):\n" + "\n".join(figures))
             with contextlib.suppress(Exception):
                 anns = self._visible_annotations(ws, vs)
                 if anns:
@@ -738,6 +1031,11 @@ class Tutor:
         elif user.get("source"):
             ctx.append(f"The chat is about source {user['source']}.")
         for q in user.get("quotes") or []:
+            if q.get("from") == "tutor":
+                ctx.append(
+                    "The learner quoted this part of your earlier answer:\n" + fence(q.get("quote", ""), kind="quote")
+                )
+                continue
             ctx.append("The learner attached this passage:\n" + fence(q.get("quote", ""), kind="quote",
                        source=q.get("source"), page=q.get("page")))  # fmt: skip
         wt = user.get("walkthrough")
@@ -779,22 +1077,23 @@ class Tutor:
             out.append(f"- … {more} more")
         return "\n".join(out)
 
-    def _history(self, chat: chatmod.Chat, exclude: str | None = None) -> list[ModelMessage]:
-        """The chat so far for the model: the recent messages, and before them the summary of older ones. An
+    def _history(self, chat: chatmod.Chat, exclude: str | None = None, ws=None,
+                 read: dict | None = None) -> list[ModelMessage]:  # fmt: skip
+        """The chat so far for the model: the latest summary (compact.py) and the messages after it. An
         assistant message's tool calls are replayed compactly (clipped arguments; the result as its one-line summary
-        and the id or path it made), so a follow-up like "move that highlight" knows what "that" is."""
-        msgs = [m for m in chat.messages if m.get("id") != exclude and (m.get("text") or m.get("tools"))]
-        n = self.s.tutor_history_messages
+        and the id or path it made), so a follow-up like "move that highlight" knows what "that" is. The text of
+        pages read in earlier turns comes back in full, newest first, within HISTORY_PAGES_CHARS (each page once);
+        `read` gets {source: pages} of what is in. Page images never come back, only a stub."""
+        # after a compaction (compact.py): its summary, then only the messages after it
+        summ, msgs = compactmod.window(chat, self.s.tutor_history_messages, exclude)
         out: list[ModelMessage] = []
-        if len(msgs) > n:
-            summ = chat.latest("summary")
-            if summ:
-                out.append(ModelRequest(parts=[UserPromptPart(content="Summary of the earlier conversation:\n"
-                                                                      + summ["text"])]))  # fmt: skip
-                out.append(ModelResponse(parts=[TextPart(content="Understood.")]))
-            msgs = msgs[-n:]
+        if summ:
+            out.append(ModelRequest(parts=[UserPromptPart(content="Summary of the earlier conversation:\n"
+                                                                  + summ["text"])]))  # fmt: skip
+            out.append(ModelResponse(parts=[TextPart(content="Understood.")]))
         while msgs and msgs[0].get("role") != "user":
             msgs = msgs[1:]
+        pages = _page_replays(ws, msgs, read) if ws is not None else {}
         for m in msgs:
             if m["role"] == "user":
                 t = m["text"]
@@ -803,10 +1102,13 @@ class Tutor:
                     t = f"[walkthrough: {m['walkthrough']}" + (f" → step {to['step']}" if to.get("active") else "") \
                         + f"] {t}"  # fmt: skip
                 for q in m.get("quotes") or []:
+                    if q.get("from") == "tutor":
+                        t += "\n(quoting your answer)\n" + fence(q.get("quote", ""), kind="quote")
+                        continue
                     t += "\n" + fence(q.get("quote", ""), kind="quote", source=q.get("source"), page=q.get("page"))
                 out.append(ModelRequest(parts=[UserPromptPart(content=t)]))
             else:
-                out.extend(_replayed_tools(m))
+                out.extend(_replayed_tools(m, pages))
                 text = m.get("text") or "(no text)"
                 if m.get("stopped") and isinstance(m.get("spoken"), str):  # a voice answer the learner cut off
                     text = (m["spoken"].strip() or "(nothing yet)") + " [the learner interrupted here]"
@@ -895,8 +1197,9 @@ class Tutor:
         self.idle[key] = asyncio.get_running_loop().call_later(self.s.memory_idle_seconds, fire)
 
     async def consolidate(self, ws, chat_id: str) -> str | None:
-        """Rewrite MEMORY.md from the chat's messages since the last consolidation (and summarize long chats).
-        One `ai: memory …` commit. Returns the commit sha (None if nothing to do)."""
+        """Update the memory from the chat's messages since the last consolidation: the memory model returns a few
+        create/update/delete operations on memory/ (never a rewrite of everything). Long chats are summarized for the
+        model by compact.py, not here. One `ai: memory …` commit. Returns the commit sha (None if nothing to do)."""
         if not self.configured or (ws.project, chat_id) in self.running:
             return None
         chat = chatmod.load(ws, chat_id)
@@ -913,14 +1216,13 @@ class Tutor:
         except CostCapReached:
             return None
         transcript = "\n\n".join(f"{m['role'].upper()} ({m.get('at', '')}): {m.get('text', '')}" for m in new)
-        got = ws.read("MEMORY.md")
-        memory = got[0].decode("utf-8", "replace") if got else "# Memory\n"
-        want_summary = len(chat.messages) > self.s.tutor_history_messages
-        prompt = (f"Current MEMORY.md:\n{memory}\n\nTranscript:\n" + fence(transcript[-60_000:], kind="chat")
-                  + ("\n\nAlso write `summary`: the whole conversation so far, for the tutor." if want_summary else
-                     "\n\nLeave `summary` empty."))  # fmt: skip
+        with contextlib.suppress(Exception):
+            await memmod.ensure(ws)
+        prompt = f"Memories now:\n{memmod.consolidation_input(ws)}\n\nTranscript:\n" + fence(
+            transcript[-60_000:], kind="chat"
+        )
         try:
-            agent = Agent(output_type=Consolidated, instructions=CONSOLIDATE, name="memory")
+            agent = Agent(output_type=memmod.Consolidation, instructions=memmod.CONSOLIDATE, name="memory")
             res = await agent.run(prompt, model=self.model(self.s.tutor_memory_model, memory=True),
                                   model_settings={"max_tokens": 6000})  # fmt: skip
         except Exception:
@@ -930,30 +1232,97 @@ class Tutor:
         self.ledger.add({"project": ws.project, "chat": chat_id, "kind": "memory", "model": self.s.tutor_memory_model,
                          "requests": res.usage.requests, "input_tokens": res.usage.input_tokens,
                          "output_tokens": res.usage.output_tokens, "cost": cost, "cost_source": how})  # fmt: skip
-        out: Consolidated = res.output
-        text = out.memory.strip()
-        if not text.startswith("#") or len(text) > 12_000:
-            log.warning("consolidation output rejected (%d chars)", len(text))
-            return None
+        out: memmod.Consolidation = res.output
         async with ws.ai_turn(f"memory from chat {chat.title}") as turn:
             chat = chatmod.load(ws, chat_id) or chat
-            if text + "\n" != memory:
-                await turn.put("MEMORY.md", (text + "\n").encode())
-            if want_summary and out.summary:
-                chat.entries.append({"type": "summary", "upto": ids[-1], "text": out.summary.strip(), "at": now_iso()})
+            await memmod.apply_ops(turn, ws, out.ops)
             chat.entries.append({"type": "memory", "upto": ids[-1], "at": now_iso()})
             await turn.put(chatmod.chat_path(chat_id), chat.dumps())
         return turn.commit
 
 
 # ---------------------------------------------------------------------------------------------------------- helpers
-def _replayed_tools(m: dict) -> list[ModelMessage]:
-    """An earlier assistant message's tool calls as a call/return pair for the history: the latest
-    HISTORY_TOOLS_MAX calls, string arguments clipped, each result one line ("done: p.66, annotation_id ann_…")."""
+def _history_tools(m: dict) -> tuple[int, list[dict]]:
+    """The calls of an earlier assistant message that the history replays (the latest HISTORY_TOOLS_MAX)."""
     tools = [t for t in m.get("tools") or [] if isinstance(t, dict) and t.get("name")]
+    return max(0, len(tools) - HISTORY_TOOLS_MAX), tools[-HISTORY_TOOLS_MAX:]
+
+
+def page_ranges(pages: list[int]) -> str:
+    """[25, 26, 27, 30] -> "pp. 25–27, 30"."""
+    runs: list[list[int]] = []
+    for p in pages:
+        if runs and p == runs[-1][1] + 1:
+            runs[-1][1] = p
+        else:
+            runs.append([p, p])
+    body = ", ".join(f"{a}" if a == b else f"{a}–{b}" for a, b in runs)
+    return ("p. " if len(pages) == 1 else "pp. ") + body
+
+
+def _page_replays(ws, msgs: list[dict], read: dict | None = None) -> dict[tuple[str, int], str]:
+    """The page text to replay for earlier `read_pages` calls, {(message id, call index): text}: newest calls
+    first, each page once (at its latest read), within HISTORY_PAGES_CHARS. `read` collects {source: pages}."""
+    from .tools import _source_meta, pages_block
+
+    out: dict[tuple[str, int], str] = {}
+    covered: dict[str, set[int]] = {}
+    used = 0
+    for m in reversed(msgs):
+        if m.get("role") != "assistant":
+            continue
+        _, tools = _history_tools(m)
+        for i in range(len(tools) - 1, -1, -1):
+            t = tools[i]
+            a = t.get("args") or {}
+            if t["name"] != "read_pages" or t.get("status") != "done" or used >= HISTORY_PAGES_CHARS:
+                continue
+            try:
+                src, start = str(a["source"]), int(a["start"])
+                meta = _source_meta(ws, src)
+                end = min(int(a.get("end") or start), start + 9, int(meta.get("pages") or 0))
+            except Exception:
+                continue
+            seen = covered.setdefault(src, set())
+            todo = [p for p in range(start, end + 1) if p not in seen]
+            if not todo:
+                out[(m.get("id", "m"), i)] = (
+                    f"[the text of {page_ranges(list(range(start, end + 1)))} was read again in a later turn: "
+                    "its full text is there, below]"
+                )
+                continue
+            runs: list[list[int]] = []
+            for p in todo:
+                if runs and p == runs[-1][1] + 1:
+                    runs[-1][1] = p
+                else:
+                    runs.append([p, p])
+            parts, got = [], []
+            for a0, b0 in runs:
+                text, last = pages_block(ws, src, meta, a0, b0)
+                if used + len(text) > HISTORY_PAGES_CHARS:
+                    break
+                parts.append(text)
+                got += list(range(a0, last + 1))
+                used += len(text)
+            if not parts:
+                continue
+            seen.update(got)
+            out[(m.get("id", "m"), i)] = "\n".join(parts)
+    if read is not None:
+        for src, pg in covered.items():
+            if pg:
+                read[src] = pg
+    return out
+
+
+def _replayed_tools(m: dict, pages: dict | None = None) -> list[ModelMessage]:
+    """An earlier assistant message's tool calls as a call/return pair for the history: the latest
+    HISTORY_TOOLS_MAX calls, string arguments clipped, each result one line ("done: p.66, annotation_id ann_…"),
+    or for `read_pages` the page text when `pages` has it (_page_replays)."""
+    skipped, tools = _history_tools(m)
     if not tools:
         return []
-    skipped, tools = max(0, len(tools) - HISTORY_TOOLS_MAX), tools[-HISTORY_TOOLS_MAX:]
 
     def clip(v):
         if isinstance(v, str):
@@ -970,6 +1339,17 @@ def _replayed_tools(m: dict) -> list[ModelMessage]:
         calls.append(ToolCallPart(tool_name=t["name"], args=clip(t.get("args") or {}), tool_call_id=cid))
         status = {"done": "done", "error": "error"}.get(t.get("status"), "not finished")
         result = status + (f": {t['summary']}" if t.get("summary") else "")
+        if t["name"] == "view_page" and status == "done":  # never the image again, only that it was seen
+            result = f"[looked at p. {(t.get('args') or {}).get('page', '?')} image]"
+        elif t["name"] in OMITTED_RESULTS and status == "done":
+            # a result that isn't replayed must never look empty (a model took a summary for "returned no text")
+            what = (t.get("summary") or "").strip() or "the result"
+            result = (f"[{t['name']} ({what}) returned its full result in an earlier turn; omitted here to save "
+                      "space: call it again if you need the exact wording]")  # fmt: skip
+        full = (pages or {}).get((m.get("id", "m"), i))
+        if full is not None:
+            returns.append(ToolReturnPart(tool_name=t["name"], content=full, tool_call_id=cid))
+            continue
         for k, v in (t.get("ref") or {}).items():
             result += f", {k} {v}"
         if i == 0 and skipped:
@@ -1039,6 +1419,93 @@ def repeat_share(tail: str, head: str) -> float:
     sm = SequenceMatcher(None, h, t, autojunk=False)
     got = sum(b.size for b in sm.get_matching_blocks() if b.size >= REPEAT_BLOCK)
     return got / len(t)
+
+
+class LiveText:
+    """The turn's text as it streams (`chat_delta`): text parts joined by one blank line, a part's leading blank
+    lines dropped, and a part that starts after a tool call held back (HOLD_CHARS, or until the part ends) until
+    it is clear it doesn't write the answer again. A repeat is never shown: it and the rest of its part are dropped
+    (the stored message drops it too, drop_repeat). `parts` is the turn's text_parts, appended as shown."""
+
+    HOLD_CHARS = 240
+
+    def __init__(self, parts: list[str], emit):
+        self.parts, self.emit = parts, emit
+        self.hold: list[str] | None = None
+        self.drop = False
+        self.fresh = True  # nothing of the current part shown yet
+
+    def text(self) -> str:
+        return "".join(self.parts)
+
+    async def start(self, content: str, after_tool: bool = False) -> None:
+        await self.settle()
+        self.drop, self.fresh = False, True
+        if after_tool and self.text().strip():
+            self.hold = []
+        await self.add(content)
+
+    async def add(self, t: str) -> None:
+        if self.drop or not t:
+            return
+        if self.fresh:
+            t = t.lstrip("\n")
+            if not t.strip():
+                return
+            self.fresh = False
+            cur = self.text()
+            if cur.strip():
+                cur_nl = len(cur) - len(cur.rstrip("\n"))
+                t = "\n" * max(0, 2 - cur_nl) + t
+        if self.hold is not None:
+            self.hold.append(t)
+            if sum(len(x) for x in self.hold) >= self.HOLD_CHARS:
+                await self.settle()
+            return
+        await self._out(t)
+
+    async def _out(self, t: str) -> None:
+        self.parts.append(t)
+        await self.emit(t)
+
+    async def settle(self) -> None:
+        if self.hold is None:
+            return
+        held, self.hold = "".join(self.hold), None
+        if len(held.strip()) >= REPEAT_MIN_CHARS and repeat_share(held, self.text()) >= REPEAT_COVERAGE:
+            self.drop = True
+            return
+        if held:
+            await self._out(held)
+
+
+_FENCE = re.compile(r"```[\s\S]*?(?:```|$)")
+
+
+def tidy_blank_lines(text: str, tools: list[dict] | None = None) -> str:
+    """Runs of blank lines (left where text was dropped) become one, outside code blocks; `tools[].offset` moves
+    with the text."""
+    calls = [c for c in tools or [] if isinstance(c.get("offset"), int)]
+    out, pos, removed = [], 0, []  # removed: (position in the old text, chars removed there)
+
+    def plain(seg: str, base: int) -> None:
+        last = 0
+        for m in re.finditer(r"\n[ \t]*\n(?:[ \t]*\n)+", seg):
+            out.append(seg[last : m.start()] + "\n\n")
+            removed.append((base + m.end(), len(m.group(0)) - 2))
+            last = m.end()
+        out.append(seg[last:])
+
+    for m in _FENCE.finditer(text):
+        plain(text[pos : m.start()], pos)
+        out.append(m.group(0))
+        pos = m.end()
+    plain(text[pos:], pos)
+    if not removed:
+        return text
+    for c in calls:
+        c["offset"] -= sum(n for end, n in removed if end <= c["offset"])
+    return "".join(out)
 
 
 def drop_repeat(text: str, tools: list[dict] | None = None) -> str:
@@ -1149,6 +1616,23 @@ def reasoning_effort(spec: str, model: str) -> str | None:
     return None
 
 
+REPLAYED = ("chat_delta", "chat_tool", "chat_steer", "chat_user")  # the running turn's events kept for chat_sync
+
+
+def _merged(events: list[dict], since: int) -> list[dict]:
+    """The events after `since`, consecutive chat_delta joined into one (carrying the last one's seq)."""
+    out: list[dict] = []
+    for e in events:
+        if e["payload"]["seq"] <= since:
+            continue
+        last = out[-1] if out else None
+        if e["type"] == "chat_delta" and last is not None and last["type"] == "chat_delta":
+            last["payload"] = {**e["payload"], "text": last["payload"]["text"] + e["payload"]["text"]}
+        else:
+            out.append({"type": e["type"], "payload": dict(e["payload"])})
+    return out
+
+
 def _valid_chat_id(s: str) -> bool:
     return bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", s))
 
@@ -1200,7 +1684,13 @@ def _clean_voice(v) -> dict | None:
 
 
 def _clean_quote(q: dict) -> dict:
-    out = {k: q.get(k) for k in ("source", "page", "quote", "prefix", "suffix", "anchor") if q.get(k) is not None}
+    out = {
+        k: q.get(k)
+        for k in ("source", "page", "quote", "prefix", "suffix", "anchor", "message_id")
+        if q.get(k) is not None
+    }
+    if q.get("from") == "tutor":  # a part of one of the tutor's own answers, not a book passage
+        out = {"from": "tutor", **{k: out[k] for k in ("quote", "message_id") if k in out}}
     if isinstance(out.get("quote"), str):
         out["quote"] = out["quote"][:4000]
     return out

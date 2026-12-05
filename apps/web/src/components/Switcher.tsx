@@ -79,7 +79,7 @@ function PaletteBody({ onOpen }: { onOpen: (v: View) => void }) {
     const match = (it: Item) => !ql || (!it.label && `${it.title} ${it.keywords ?? ""}`.toLowerCase().includes(ql));
     const asItem = (c: Command, group: string): Item => ({ cmd: c, title: c.title, group, hint: c.hint, keywords: c.keywords });
     if (kids) return kids.filter((c) => !c.when || c.when()).map((c) => asItem(c, top!.title)).filter(match);
-    const cmds = all.filter((c) => (!c.when || c.when()) && !c.query);
+    const cmds = all.filter((c) => (!c.when || c.when()) && !c.query && c.palette !== false);
     const dynamic = ql ? all.flatMap((c) => { const r = c.query && (!c.when || c.when()) ? c.query(q.trim()) : null; return r ? [asItem(r, "Commands")] : []; }) : [];
     const cur = activePane().view;
     const rec: Item[] = recent.filter((r) => vkey(r) !== vkey(cur)).slice(0, 4).map((v) => ({ view: v, title: viewTitle(d, v), group: "Recent" }));

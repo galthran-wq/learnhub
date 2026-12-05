@@ -65,7 +65,7 @@ def test_tree(client, project):
     client.put(f"/api/p/{project}/file/notes/x/y.md", content=b"y", headers={"If-None-Match": "*"})
     t = client.get(f"/api/p/{project}/tree").json()
     paths = [e["path"] for e in t]
-    assert paths == [".gitattributes", "MEMORY.md", "PROJECT.md", "notes/x/y.md"]
+    assert paths == [".gitattributes", "PROJECT.md", "memory/MEMORY.md", "notes/x/y.md"]
     assert {"path": "notes/x/y.md", "sha": git_blob_sha(b"y"), "size": 1} in t
     assert [e["path"] for e in client.get(f"/api/p/{project}/tree?prefix=notes").json()] == ["notes/x/y.md"]
 

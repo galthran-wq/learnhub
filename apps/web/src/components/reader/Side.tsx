@@ -103,7 +103,18 @@ export function NoteBox({ a, focus, source, onColor, onClose, onDelete, onAsk, o
   const latest = useRef(text); latest.current = text;
   // the comment box grows with its text (a several-line comment shows whole, scrolling past 40 % of the window)
   const area = useRef<HTMLTextAreaElement>(null);
-  useLayoutEffect(() => { const t = area.current; if (!t) return; t.style.height = "auto"; t.style.height = `${t.scrollHeight + 2}px`; }, [text, commentOn]);
+  const fit = () => { const t = area.current; if (!t) return; t.style.height = "auto"; t.style.height = `${t.scrollHeight + 2}px`; };
+  useLayoutEffect(fit, [text, commentOn]);
+  // again once the web font is in and whenever the box's width changes (the text wraps differently)
+  useEffect(() => {
+    const t = area.current;
+    if (!t) return;
+    let w = t.clientWidth;
+    const ro = new ResizeObserver(() => { if (t.clientWidth !== w) { w = t.clientWidth; fit(); } });
+    ro.observe(t);
+    void document.fonts?.ready.then(() => fit());
+    return () => ro.disconnect();
+  }, [commentOn]); // eslint-disable-line react-hooks/exhaustive-deps
   const closeRef = useRef(onClose); closeRef.current = onClose;
   useEffect(() => {
     const down = (e: PointerEvent) => { if (box.current && !box.current.contains(e.target as Node)) closeRef.current(latest.current.trim()); };
