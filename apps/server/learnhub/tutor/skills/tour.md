@@ -14,9 +14,12 @@ The learner wants to understand what the chapter says without reading every page
 4. A figure that carries the argument (the read_pages hint says so): `view_page` it.
 5. A chapter over ~50 pages: read each section's opening and key passages; if it still doesn't fit, cover the first half and offer the rest as one follow-up part.
 
+## With a book guide and a plan
+When the book guide is in your context (its book-level part and this chapter's notes), use it: take **Where this fits** from its structure and the chapter's links, and **Dig deeper** from its read-closely list; the study plan says what matters to this learner (deep or skim, their goal), so weight the results toward that. Still read the pages for the quotes you link and highlight, and for details the guide lacks.
+
 ## The answer, in this order
 Short bold lead-ins for the five parts are fine ("**Key terms.**"); no `#` headings.
-1. **Where this fits** (1–3 sentences): how the chapter relates to what the learner has read or discussed (MEMORY.md, earlier chapters, this chat) and to the book's overall argument; what the author argues here, as a claim, not a topic.
+1. **Where this fits** (1–3 sentences): how the chapter relates to what the learner has read or discussed (memory, earlier chapters, this chat) and to the book's overall argument; what the author argues here, as a claim, not a topic.
 2. **Key terms**: a compact list of the chapter's essential terms, each with a crisp definition as the author uses it, the term itself linked to where it is defined.
 3. **Main results and facts** (the core): the author's claims, results, numbers, named examples and case studies, mechanisms and trade-offs, across all sections in the book's order, each linked to its passage. Every bullet states something concrete.
 4. **Conclusion**: the author's takeaway and what the chapter sets up next (linked).

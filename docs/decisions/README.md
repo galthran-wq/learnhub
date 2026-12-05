@@ -32,6 +32,7 @@ Each file is one decision: why we made it, what else we considered, and what wou
 | [0021](0021-pdfium-not-pymupdf.md) | Server PDF work uses PDFium (pypdfium2), not PyMuPDF (AGPL) | accepted |
 | [0022](0022-voice-mode.md) | Voice mode: self-hosted LiveKit, cascade around the tutor by default, Phonic optional | proposed |
 | [0023](0023-ipad-app-is-the-web-app.md) | The iPad app is the web app; Pencil ink is a native PencilKit layer per scroll container | accepted |
+| [0024](0024-book-guide-intake-plan.md) | Book guide (chunked, budgeted), intake and study plan; memory as an index of files; PROJECT.md holds the project goal | accepted |
 
 ## Template
 ```markdown

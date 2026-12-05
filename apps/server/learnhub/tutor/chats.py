@@ -14,7 +14,7 @@ the chat runs on, see models.py; `titled`: the memory model wrote the title afte
    at}`: the messages up to `upto` compacted for the model (compact.py; the messages stay in the file). The model gets
   the latest summary and the messages after it. Without `kind` (written before 2026-12-05 by the memory
   consolidation) it covered the whole chat and went in only for chats over the history cap.
-- `{type: "memory", upto, at}`: MEMORY.md was consolidated from the messages up to here
+- `{type: "memory", upto, at}`: the memory was consolidated from the messages up to here
 
 The server is the only writer; files are rewritten whole inside the AI turn's commit.
 """

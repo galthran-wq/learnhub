@@ -7,6 +7,7 @@ import { ArrowLeftRight, MessageSquare, Minimize2, X } from "lucide-react";
 import type { Route } from "@/lib/router";
 import { go, href } from "@/lib/router";
 import { ProjectProvider, useProject, viewTitle } from "@/lib/project";
+import { useStudyCommands } from "@/lib/studyCommands";
 import { chat, chatModel, loadChats, newChat, openChat, setChatOpen, setChatProject, setCurrentSourceGetter, setModel } from "@/lib/chat";
 import { keyLabel, registerCommands, type Command } from "@/lib/commands";
 import { fromLabel } from "@/lib/labels";
@@ -153,6 +154,7 @@ function WorkspaceInner({ route, project }: { route: Route; project: string }) {
   }, []);
 
   useAppCommands();
+  useStudyCommands(project, d.sources);
 
   const main = useRef<HTMLDivElement>(null);
   const two = layout.sides.length === 2;

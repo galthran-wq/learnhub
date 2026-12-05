@@ -39,7 +39,10 @@ export interface SourceInfo {
   v: number; id: string; title: string; filename?: string; sha256: string; size?: number; blob: string;
   status: "processing" | "ready" | "error"; added?: string; pages?: number; sizes?: [number, number][];
   toc?: { title: string; page: number | null; level: number }[]; error?: string; existing?: boolean;
+  /** The book guide (decision 0024): the tutor's review of the whole book, chapter by chapter. */
+  guide?: GuideStatus;
 }
+export interface GuideStatus { status: "queued" | "running" | "done" | "partial" | "over_budget" | "error" | null; done?: number; total?: number; cost?: number; estimate?: number | null; message?: string }
 export interface TreeEntry { path: string; sha: string; size: number }
 export interface RecordOp { op: "add" | "update" | "delete"; id: string; record?: Record<string, unknown> }
 export interface ChatSummary { id: string; title: string; source?: string; model?: string; updated?: string }
@@ -99,6 +102,8 @@ export const api = {
   },
 
   async sources(p: string) { return json<SourceInfo[]>(await req("GET", `/api/p/${encodeURIComponent(p)}/sources`)); },
+  /** Build the book guide again (rebuild) or finish an unfinished one; progress comes as `guide_progress`. */
+  async buildGuide(p: string, id: string, rebuild = true) { return json<GuideStatus>(await req("POST", `/api/p/${encodeURIComponent(p)}/sources/${encodeURIComponent(id)}/guide`, { json: { rebuild } })); },
   async source(p: string, id: string) { return json<SourceInfo>(await req("GET", `/api/p/${encodeURIComponent(p)}/sources/${encodeURIComponent(id)}`)); },
   upload(p: string, file: File, onProgress?: (f: number) => void): Promise<SourceInfo> {
     // XHR for upload progress (fetch has no upload progress events)

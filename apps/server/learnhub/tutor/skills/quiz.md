@@ -25,4 +25,4 @@ Short free-recall practice on the section in view (or the one the learner names)
 - Two misses on the same idea: explain it directly and briefly, `navigate` to the passage, and move on.
 
 ## Finishing
-After the last question: one line with the score in words ("3 of 4, the miss was about …"), the one passage worth rereading as a link, and `end_skill`. Record a misconception or a level change with `memory_update` only on clear evidence (levels go up only after 2+ correct answers on the idea).
+After the last question: one line with the score in words ("3 of 4, the miss was about …"), the one passage worth rereading as a link, and `end_skill`. Record a misconception or a level change with `memory_write` only on clear evidence (levels go up only after 2+ correct answers on the idea).

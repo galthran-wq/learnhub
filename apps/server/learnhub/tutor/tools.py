@@ -418,7 +418,7 @@ async def list_files(ctx: RunContext[Deps], prefix: str = "") -> dict:
 
 @tool
 async def read_file(ctx: RunContext[Deps], path: str, start_line: int = 1, end_line: int | None = None) -> str:
-    """Read a text file of the workspace (notes, maps, collections, chats, PROJECT.md, MEMORY.md, …).
+    """Read a text file of the workspace (notes, maps, collections, chats, PROJECT.md, memory/, guides/, plans/, …).
 
     Args:
         path: path relative to the project root, e.g. "notes/ch3/recursion.md"
@@ -1208,42 +1208,6 @@ async def collection_find(ctx: RunContext[Deps], name: str, query: str = "", lim
     return Out({"path": path, "count": len(recs), "items": recs[: max(1, min(limit, 200))]}, f"{len(recs)} items")
 
 
-# ------------------------------------------------------------------------------------------------ memory
-def replace_section(text: str, section: str, content: str) -> str:
-    """Replace the body of `## <section>` (matched case-insensitively by prefix), or add the section at the end."""
-    lines = text.rstrip("\n").split("\n")
-    want = section.strip().lstrip("#").strip().lower()
-    start = None
-    for i, ln in enumerate(lines):
-        if ln.startswith("## ") and ln[3:].strip().lower().startswith(want):
-            start = i
-            break
-    body = content.strip("\n").split("\n")
-    if start is None:
-        return "\n".join([*lines, "", f"## {section.strip().lstrip('#').strip()}", *body]) + "\n"
-    end = next((j for j in range(start + 1, len(lines)) if lines[j].startswith("## ")), len(lines))
-    return "\n".join([*lines[: start + 1], *body, *([""] if end < len(lines) else []), *lines[end:]]) + "\n"
-
-
-@tool
-async def memory_update(ctx: RunContext[Deps], section: str, content: str) -> dict:
-    """Rewrite one section of MEMORY.md (curated, not a log): "How to teach me", "Position", "Concepts",
-    "Misconceptions", "Next session", "Goal & contract".
-
-    Args:
-        section: the section heading (without ##)
-        content: the section's new full content
-    """
-    d = ctx.deps
-    got = d.ws.read("MEMORY.md")
-    text = got[0].decode("utf-8", "replace") if got else "# Memory\n"
-    new = replace_section(text, section, content)
-    if len(new) > 12_000:
-        raise ToolFailure("MEMORY.md would exceed 12000 characters; condense it")
-    await d.turn.put("MEMORY.md", new.encode())
-    return Out({"ok": True}, section, "memory")
-
-
 # ------------------------------------------------------------------------------------------------ sandbox
 @tool
 async def bash(ctx: RunContext[Deps], cmd: str) -> dict:
@@ -1413,7 +1377,7 @@ async def suggest_replies(ctx: RunContext[Deps], replies: list[str]) -> dict:
 ALL = [
     list_sources, outline, read_pages, search, list_files, read_file, locate_quote, view_page,
     get_view_state, navigate, highlight, annotate, clear_annotations,
-    create_note, edit_note, map_read, map_add, map_add_mermaid, collection_upsert, collection_find, memory_update,
+    create_note, edit_note, map_read, map_add, map_add_mermaid, collection_upsert, collection_find,
     bash, history, undo, use_skill, end_skill, walkthrough_step, walkthrough_end, suggest_replies,
 ]  # fmt: skip
 TOOLS = [Tool(f, takes_ctx=True) for f in ALL]

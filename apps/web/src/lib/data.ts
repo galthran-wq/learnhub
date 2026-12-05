@@ -1,6 +1,6 @@
 // Data hooks over the file API, kept fresh by the live channel (file_changed, source_status).
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, type RecordOp, type SourceInfo, type TreeEntry } from "./api";
+import { api, type GuideStatus, type RecordOp, type SourceInfo, type TreeEntry } from "./api";
 import { live } from "./live";
 
 export function useLive(project: string | undefined, type: string, fn: (payload: any) => void) {
@@ -44,6 +44,11 @@ export function useSources(project: string | undefined) {
   const load = useCallback(() => { if (project) api.sources(project).then(setSources).catch(() => setSources([])); }, [project]);
   useEffect(() => { setSources(null); load(); }, [load]);
   useLive(project, "source_status", load);
+  // the book guide's progress (decision 0024): patch the card's status in place
+  useLive(project, "guide_progress", (g: { source: string } & GuideStatus) => {
+    const { source, ...guide } = g;
+    setSources((ss) => ss?.map((s) => (s.id === source ? { ...s, guide } : s)) ?? ss);
+  });
   useFileChanges(project, (p) => /^sources\/[^/]+\/source\.json$/.test(p), load);
   return { sources, reload: load };
 }

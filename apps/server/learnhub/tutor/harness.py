@@ -9,9 +9,10 @@ request, broadcast as `chat_steer`, and stored between the assistant text before
 
 A turn: the user message and the assistant message are written to `chats/<id>.jsonl` inside `Workspace.ai_turn`, so
 the turn, and everything its tools changed, is one `ai: …` commit. Costs go to the ledger; caps are checked before
-each turn. After a chat has been idle for `memory_idle_seconds`, MEMORY.md is consolidated from it, see
+each turn. After a chat has been idle for `memory_idle_seconds`, the memory (memory.py) is consolidated from it, see
 `consolidate`. Long chats are compacted into a summary for the model (compact.py: after a turn, or `/compact` as
-`chat_compact {chat_id, instructions?}`).
+`chat_compact {chat_id, instructions?}`). Turns about a book carry its guide and study plan, and start the intake
+when nothing records the learner's goals for it (decision 0024).
 """
 
 from __future__ import annotations
@@ -24,7 +25,6 @@ import re
 import secrets
 from dataclasses import dataclass
 
-from pydantic import BaseModel
 from pydantic_ai import Agent, AgentRunResultEvent, SkipModelRequest
 from pydantic_ai.capabilities import AbstractCapability, ProcessHistory
 from pydantic_ai.messages import (
@@ -46,11 +46,14 @@ from ..util import now_iso
 from ..workspace import Conflict
 from . import chats as chatmod
 from . import compact as compactmod
+from . import guide as guidemod
+from . import memory as memmod
+from . import plan as planmod
 from .ledger import CostCapReached, Ledger, responses_usage, run_cost
 from .links import check_link_quotes, link_named, link_pages, named_index
 from .models import Models
 from .pdf import Pdfs, figure_hint
-from .prompts import CONSOLIDATE, DESCRIBE_PAGE, SYSTEM, TITLE, VOICE
+from .prompts import DESCRIBE_PAGE, SYSTEM, TITLE, VOICE
 from .providers import PROVIDERS, provider_settings
 from .providers import api_key as provider_key
 from .providers import base_url as provider_base_url
@@ -59,6 +62,7 @@ from .quotes import display_text
 from .sandbox import Sandbox
 from .skills import load_skills, route_skill, slash_command
 from .steering import Steering, steer_processor
+from .studytools import STUDY_TOOLS
 from .tools import TOOLS, Deps, fence
 
 log = logging.getLogger("learnhub.tutor")
@@ -78,10 +82,6 @@ OMITTED_RESULTS = {"read_pages", "search", "read_file", "outline", "map_read", "
 
 class NotConfigured(Exception):
     pass
-
-
-class Consolidated(BaseModel):
-    memory: str
 
 
 @dataclass
@@ -153,9 +153,10 @@ class Tutor:
         self.pdfs = Pdfs(state)
         self.sandbox = Sandbox(self.s)
         self.models = Models(self.s)
+        self.guides = guidemod.Guides(self)
         self.agent: Agent[Deps, str] = Agent(
             deps_type=Deps,
-            tools=TOOLS,
+            tools=TOOLS + STUDY_TOOLS,
             name="tutor",
             capabilities=[ProcessHistory(steer_processor), RecordResponses(), EndAfterReplies()],
         )
@@ -542,6 +543,8 @@ class Tutor:
             return len(text_parts), len(deps.tools) if deps is not None else 0
 
         steering.on_take = on_take
+        with contextlib.suppress(Exception):
+            await memmod.ensure(ws)  # a project still on the single MEMORY.md
         try:
             async with ws.ai_turn() as turn:
                 fresh = chatmod.load(ws, chat.id)  # memory consolidation may have touched it since chat_send
@@ -577,12 +580,13 @@ class Tutor:
                     deps.view_state = await self._view_state(project, device, timeout=1.0 if voice else 3.0)
                     if deps.view_state:
                         user["view_state"] = deps.view_state
+                    study = self._study(ws, deps, user, chat, skills, bool(voice))
                     on_screen = await self._on_screen(ws, deps.view_state)
                     figures = await self._figures_in_view(ws, deps.view_state)
                     in_context: dict[str, set[int]] = {}
                     history = self._history(chat, exclude=user["id"], ws=ws, read=in_context)
                     prompt = self._user_prompt(ws, user, deps, on_screen, figures, in_context)
-                    instructions = self._instructions(ws, deps, skills)
+                    instructions = self._instructions(ws, deps, skills, study)
                     if voice:
                         instructions.append(VOICE)
                         # a voice profile may run the call on another allowed model (spike S9: latency)
@@ -822,15 +826,41 @@ class Tutor:
         return conn.view_state if conn is not None and isinstance(conn.view_state, dict) else None
 
     # ---------------------------------------------------------------------------------------------- context
-    def _instructions(self, ws, deps: Deps, skills) -> list[str]:
+    def _study(self, ws, deps: Deps, user: dict, chat: chatmod.Chat, skills, voice: bool) -> dict:
+        """The book this turn is about (the one on screen, else the chat's), its page, and whether the intake runs:
+        it starts by itself (the `plan` skill) when nothing records the learner's goals for that book, once per
+        chat, unless another skill is active or this is a voice call."""
+        vs = deps.view_state or {}
+        book = vs.get("source") or user.get("source") or chat.source
+        page = None
+        if book and vs.get("source") == book:
+            with contextlib.suppress(TypeError, ValueError):
+                page = int(vs.get("page") or 0) or None
+        out = {"book": book, "page": page, "intake": None}
+        if not book or "plan" not in skills:
+            return out
+        kind = planmod.intake_needed(ws, book)
+        if deps.skill == "plan":  # /plan, or the intake still running in this chat
+            out["intake"] = kind or ("book" if planmod.project_goal_recorded(ws) else "project")
+        else:
+            tried = any(m.get("intake") or m.get("skill") == "plan" for m in chat.messages if m.get("id") != user["id"])
+            # another skill this turn (typed, running, or routed from the wording, e.g. a tour) goes first; the intake
+            # starts at the next turn without one
+            if kind and self.s.tutor_intake and deps.skill is None and not voice and not tried:
+                deps.skill = "plan"
+                out["intake"] = kind
+        if out["intake"]:
+            user["intake"] = out["intake"]  # stored with the message: the intake starts by itself once per chat
+        return out
+
+    def _instructions(self, ws, deps: Deps, skills, study: dict | None = None) -> list[str]:
+        """The system prompt, the stable parts first (rules, skills, sources, PROJECT.md, memory, the book's guide
+        and plan) and what changes from turn to turn last (the active skill, the walkthrough and intake state), so
+        prompt caching keeps most of it."""
+        study = study or {}
         parts = [SYSTEM]
         lines = [f"- {s.name}: {s.description}" for s in skills.values()]
         parts.append("## Skills (teaching modes)\n" + ("\n".join(lines) if lines else "(none)"))
-        if deps.skill and deps.skill in skills:
-            parts.append(f"## Active skill: {deps.skill}\nThese rules apply now (re-sent every turn):\n\n"
-                         f"{skills[deps.skill].body}")  # fmt: skip
-            if deps.walkthrough:
-                parts.append(walk_note(deps))
         srcs = []
         base = ws.root / "sources"
         if base.is_dir():
@@ -839,11 +869,37 @@ class Tutor:
                     m = json.loads(f.read_text())
                     srcs.append(f"- {m.get('id')}: {m.get('title')} ({m.get('pages') or '?'} pages, {m.get('status')})")
         parts.append("## Sources in this project\n" + ("\n".join(srcs) if srcs else "(none yet)"))
-        for name in ("PROJECT.md", "MEMORY.md"):
-            got = ws.read(name)
-            if got:
-                t = got[0].decode("utf-8", "replace")[:12_000]
-                parts.append(f"## {name}\n{t}")
+        got = ws.read("PROJECT.md")
+        if got:
+            parts.append("## PROJECT.md\n" + memmod.strip_frontmatter(got[0].decode("utf-8", "replace"))[:8_000])
+        with contextlib.suppress(Exception):
+            parts.append(memmod.context(ws))
+        book = study.get("book")
+        has_guide = False
+        if book:
+            with contextlib.suppress(Exception):
+                g = guidemod.context(ws, book, study.get("page"))
+                if g:
+                    has_guide = True
+                    parts.append(
+                        f"## Book guide: {book} (guides/{book}.md, your working notes; the learner may "
+                        "have edited them)\nFor tours and overviews, take what came before and where to dig "
+                        "deeper from here, and what matters to this learner from the plan.\n\n" + g
+                    )
+            with contextlib.suppress(Exception):
+                pl = planmod.plan_context(ws, book)
+                if pl:
+                    parts.append(f"## Study plan for {book} (plans/{book}.md)\n{pl}")
+        if deps.skill and deps.skill in skills:
+            parts.append(f"## Active skill: {deps.skill}\nThese rules apply now (re-sent every turn):\n\n"
+                         f"{skills[deps.skill].body}")  # fmt: skip
+            if deps.walkthrough:
+                parts.append(walk_note(deps))
+        if study.get("intake") and book:
+            title = book
+            with contextlib.suppress(Exception):
+                title = json.loads(ws.read(f"sources/{book}/source.json")[0]).get("title") or book
+            parts.append(planmod.intake_note(study["intake"], book, title, has_guide))
         return parts
 
     async def _on_screen(self, ws, vs: dict | None) -> str | None:
@@ -1111,9 +1167,9 @@ class Tutor:
         self.idle[key] = asyncio.get_running_loop().call_later(self.s.memory_idle_seconds, fire)
 
     async def consolidate(self, ws, chat_id: str) -> str | None:
-        """Rewrite MEMORY.md from the chat's messages since the last consolidation (long chats are summarized for
-        the model by compact.py, not here). One `ai: memory …` commit. Returns the commit sha (None if nothing
-        to do)."""
+        """Update the memory from the chat's messages since the last consolidation: the memory model returns a few
+        create/update/delete operations on memory/ (never a rewrite of everything). Long chats are summarized for the
+        model by compact.py, not here. One `ai: memory …` commit. Returns the commit sha (None if nothing to do)."""
         if not self.configured or (ws.project, chat_id) in self.running:
             return None
         chat = chatmod.load(ws, chat_id)
@@ -1130,11 +1186,13 @@ class Tutor:
         except CostCapReached:
             return None
         transcript = "\n\n".join(f"{m['role'].upper()} ({m.get('at', '')}): {m.get('text', '')}" for m in new)
-        got = ws.read("MEMORY.md")
-        memory = got[0].decode("utf-8", "replace") if got else "# Memory\n"
-        prompt = f"Current MEMORY.md:\n{memory}\n\nTranscript:\n" + fence(transcript[-60_000:], kind="chat")
+        with contextlib.suppress(Exception):
+            await memmod.ensure(ws)
+        prompt = f"Memories now:\n{memmod.consolidation_input(ws)}\n\nTranscript:\n" + fence(
+            transcript[-60_000:], kind="chat"
+        )
         try:
-            agent = Agent(output_type=Consolidated, instructions=CONSOLIDATE, name="memory")
+            agent = Agent(output_type=memmod.Consolidation, instructions=memmod.CONSOLIDATE, name="memory")
             res = await agent.run(prompt, model=self.model(self.s.tutor_memory_model, memory=True),
                                   model_settings={"max_tokens": 6000})  # fmt: skip
         except Exception:
@@ -1144,15 +1202,10 @@ class Tutor:
         self.ledger.add({"project": ws.project, "chat": chat_id, "kind": "memory", "model": self.s.tutor_memory_model,
                          "requests": res.usage.requests, "input_tokens": res.usage.input_tokens,
                          "output_tokens": res.usage.output_tokens, "cost": cost, "cost_source": how})  # fmt: skip
-        out: Consolidated = res.output
-        text = out.memory.strip()
-        if not text.startswith("#") or len(text) > 12_000:
-            log.warning("consolidation output rejected (%d chars)", len(text))
-            return None
+        out: memmod.Consolidation = res.output
         async with ws.ai_turn(f"memory from chat {chat.title}") as turn:
             chat = chatmod.load(ws, chat_id) or chat
-            if text + "\n" != memory:
-                await turn.put("MEMORY.md", (text + "\n").encode())
+            await memmod.apply_ops(turn, ws, out.ops)
             chat.entries.append({"type": "memory", "upto": ids[-1], "at": now_iso()})
             await turn.put(chatmod.chat_path(chat_id), chat.dumps())
         return turn.commit

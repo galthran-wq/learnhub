@@ -75,7 +75,14 @@ class Settings(BaseSettings):
     tutor_reasoning: str = "moonshotai/kimi-k3.1-pro=low"  # evals: same quality, about half the turn time
     tutor_history_messages: int = 30  # recent messages sent verbatim; older ones are compacted into a summary
     tutor_tool_timeout: float = 20.0  # client tools (navigate, highlight, …)
-    memory_idle_seconds: float = 900.0  # consolidate MEMORY.md after a chat is idle this long (0 = never on idle)
+    memory_idle_seconds: float = 900.0  # consolidate the memory after a chat is idle this long (0 = never on idle)
+    # book guide (decision 0024): one call per chapter, then a synthesis; a hard budget per book
+    tutor_guide_model: str = "venice:claude-opus-5-5"
+    guide_budget_usd: float = 5.0
+    guide_chunk_tokens: int = 40_000  # the most book text in one call; longer chapters split at sections
+    guide_figures: bool = True  # include up to ~15 figure pages per book as images
+    guide_auto: bool = True  # build the guide when a book finishes processing
+    tutor_intake: bool = True  # the intake on the first chat about a book with no recorded goals
 
     # sandbox for the `bash` tool (decision 0009): the `sandbox` Compose service (gVisor), see tutor/sandbox.py
     sandbox_url: str = "http://sandbox:8080"

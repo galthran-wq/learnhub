@@ -767,38 +767,6 @@ def test_search_and_outline(client, project):
     assert rets["list_sources"][0]["sources"][0]["id"] == "book"
 
 
-def test_memory_update_and_consolidation(client, project):
-    from pydantic_ai.models.test import TestModel
-
-    st = client.app.state.lh
-    script = Script(
-        [("memory_update", {"section": "How to teach me", "content": "- 2026-12-04 likes short answers"})],
-        "noted",
-        lambda m, i: "memory says: " + ("short answers" in (i.instructions or "")).__str__(),
-    )
-    use_model(client, script)
-    with Device(client, project) as dev:
-        reply, _ = dev.chat("keep it short please")
-        chat_id = reply["result"]["chat_id"]
-        mem = client.get(f"/api/p/{project}/file/MEMORY.md").text
-        assert "## How to teach me\n- 2026-12-04 likes short answers" in mem
-        _, events = dev.chat("what do you know about me?", chat_id=chat_id)
-        assert done(events)["text"] == "memory says: True"
-
-    new_memory = "# Memory\n## How to teach me\n- 2026-12-04 likes short answers\n## Position\n- book p.1"
-    st.tutor.memory_model_override = TestModel(custom_output_args={"memory": new_memory, "summary": None})
-    ws = st.workspace(project)
-    sha = client.portal.call(st.tutor.consolidate, ws, chat_id)
-    assert sha
-    assert client.get(f"/api/p/{project}/file/MEMORY.md").text == new_memory + "\n"
-    last = client.get(f"/api/p/{project}/history").json()["commits"][0]
-    assert last["author"] == "ai" and last["message"].startswith("ai: memory from chat")
-    raw = client.get(f"/api/p/{project}/file/chats/{chat_id}.jsonl").text.splitlines()
-    assert json.loads(raw[-1])["type"] == "memory"
-    # nothing new since: no second consolidation
-    assert client.portal.call(st.tutor.consolidate, ws, chat_id) is None
-
-
 def test_view_context_on_screen_lines_and_highlights(client, project):
     """`visible` picks the on-screen lines of the current page; the active highlight and the page's highlights go in."""
     lines = [f"Line {k:02d} of the long page." for k in range(45)]

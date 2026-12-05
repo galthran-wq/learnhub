@@ -195,6 +195,7 @@ def test_route_skill():
 
 
 def test_tour_request_activates_the_tour_skill(client, project):
+    client.app.state.lh.s.tutor_intake = False  # the intake (test_study.py) would start on the second message
     upload_book(client, project)
     script = Script("ok")
     use_model(client, script)
