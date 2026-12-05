@@ -468,17 +468,13 @@ final class PaneInk: NSObject, PKCanvasViewDelegate {
     /// first assembly); a zoom and offset nudge forces it. Twice, since the first can land before PencilKit's own
     /// layout pass.
     func refreshRender() {
-        for delay in [0.0, 0.08, 0.35, 0.8] {
+        for delay in [0.0, 0.08, 0.35] {
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
                 guard let self, !self.isDrawing, self.container.window != nil, self.gestureScale == 1 else { return }
-                let z = self.canvas.zoomScale, o = self.canvas.contentOffset, b = self.canvas.bounds.size
+                let z = self.canvas.zoomScale, o = self.canvas.contentOffset
                 self.canvas.zoomScale = z * 1.001
                 self.canvas.contentOffset = CGPoint(x: o.x, y: o.y + 0.5)
                 self.canvas.zoomScale = z
-                // a visible-rect change makes PencilKit lay its tiles out again
-                self.canvas.bounds.size = CGSize(width: b.width + 1, height: b.height)
-                self.canvas.layoutIfNeeded()
-                self.canvas.bounds.size = b
                 self.canvas.setNeedsLayout()
                 self.canvas.layoutIfNeeded()
                 self.sync()
@@ -526,8 +522,8 @@ final class PaneInk: NSObject, PKCanvasViewDelegate {
     func canvasViewDidFinishRendering(_ canvasView: PKCanvasView) {
         guard let v = cover else { return }
         // PencilKit reports a render before all of a new drawing's tiles are in (seen in CI: the top rows came later);
-        // trust only one after the last re-render nudge (refreshRender, 0.8 s)
-        guard Date().timeIntervalSince(coverSince) > 0.85 else { return }
+        // trust only one after the last re-render nudge (refreshRender, 0.35 s)
+        guard Date().timeIntervalSince(coverSince) > 0.4 else { return }
         // on screen with the next commit: then the raster goes
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self, weak v] in if let v, self?.cover === v { self?.dropCover() } }
     }

@@ -57,6 +57,11 @@ class AppUITestCase: XCTestCase {
         let f = app.textFields["dbgCmd"]
         XCTAssertTrue(f.waitForExistence(timeout: 5))
         f.tap()
+        // a tap during a keyboard animation sometimes leaves the field without focus (typeText then fails)
+        for _ in 0..<3 where (f.value(forKey: "hasKeyboardFocus") as? Bool) != true {
+            usleep(400_000)
+            f.tap()
+        }
         f.typeText(cmd + "\n")
     }
 
