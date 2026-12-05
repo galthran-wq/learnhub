@@ -45,6 +45,13 @@ export interface RecordOp { op: "add" | "update" | "delete"; id: string; record?
 export interface ChatSummary { id: string; title: string; source?: string; model?: string; updated?: string }
 
 export interface VoiceConfig { enabled: boolean; mode: "cascade" | "realtime"; provider: string }
+/** Voice settings (per account, server data dir); null = the server's default (voice.yaml). */
+export interface VoiceSettings { mode: "cascade" | "realtime" | null; voice_id: string | null; speed: number | null; language: string | null; tutor_model: string | null }
+export interface SettingsResponse {
+  voice: VoiceSettings; voice_defaults: VoiceSettings;
+  voice_options: { modes: { id: string; label: string }[]; languages: { id: string; label: string }[]; speed: { min: number; max: number; step: number } };
+}
+export interface TtsVoice { id: string; name: string; description?: string; preview_url?: string; labels?: Record<string, string> }
 export interface VoiceToken { url: string; token: string; room: string; chat_id: string; mode: string; provider: string }
 
 export const api = {
@@ -114,6 +121,9 @@ export const api = {
   async voiceToken(p: string, body: { chat_id?: string; device: string }) {
     return json<VoiceToken>(await req("POST", `/api/p/${encodeURIComponent(p)}/voice/token`, { json: body }));
   },
+  async settings() { return json<SettingsResponse>(await req("GET", "/api/settings")); },
+  async setVoiceSettings(body: Partial<VoiceSettings>) { return json<SettingsResponse>(await req("PUT", "/api/settings/voice", { json: body })); },
+  async ttsVoices() { return json<{ voices: TtsVoice[] }>(await req("GET", "/api/voice/voices")); },
   async chats(p: string) { return json<ChatSummary[]>(await req("GET", `/api/p/${encodeURIComponent(p)}/chats`)); },
   async chat(p: string, id: string) { return json<{ id: string; title: string; model?: string; messages: unknown[] }>(await req("GET", `/api/p/${encodeURIComponent(p)}/chats/${encodeURIComponent(id)}`)); },
   async newChat(p: string, source?: string, model?: string) { return json<ChatSummary>(await req("POST", `/api/p/${encodeURIComponent(p)}/chats`, { json: { ...(source ? { source } : {}), ...(model ? { model } : {}) } })); },

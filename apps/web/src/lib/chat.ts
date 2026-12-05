@@ -14,6 +14,9 @@ import { device, isIpad } from "./host";
 import { live } from "./live";
 import { native } from "./nativeBridge";
 import { createStore } from "./store";
+import { clearPending, voice } from "./voice";
+
+const voiceChatId = () => voice.get().chatId;
 
 export interface ChatQuote { source: string; page: number; quote: string; prefix?: string; suffix?: string; anchor?: unknown }
 /** A tool call; `offset` is where it happened in the (left-trimmed) assistant text (contract 11). */
@@ -134,7 +137,11 @@ export function setChatProject(project: string) {
     msg.turnId = msg.turnId ?? p.turn_id;
     // steers this device sent that the turn never read
     const unusedIds = new Set<string>(Array.isArray(p.steers_unused) ? p.steers_unused.map((u: { id: string }) => u.id) : []);
-    const unread = (chat.get().messages[id] ?? []).filter((m) => m.steer === "queued" && unusedIds.has(m.id));
+    // (a voice steer the turn never read is the worker's to send again: here it just goes, the reload brings it back)
+    const unread = (chat.get().messages[id] ?? []).filter((m) => m.steer === "queued" && (m.voice || unusedIds.has(m.id)));
+    const unreadVoice = unread.filter((m) => m.voice);
+    unread.splice(0, unread.length, ...unread.filter((m) => !m.voice));
+    if (unreadVoice.length) set((s) => ({ messages: { ...s.messages, [id]: (s.messages[id] ?? []).filter((m) => !unreadVoice.includes(m)) } }));
     set((s) => {
       const all = (s.messages[id] ?? []).filter((m) => !unread.includes(m));
       // still-queued messages (their chat_send is still on its way) stay under the answer
@@ -155,6 +162,15 @@ export function setChatProject(project: string) {
       if (msg.stopped || msg.error) set((s) => ({ restore: [s.restore, text].filter(Boolean).join("\n\n"), tray: [...quotes, ...s.tray] }));
       else void send(text, { chatId: id, quotes });
     }
+  });
+  // the voice worker's message was accepted (contract: chat_user): the transcript shows now, not when the turn ends.
+  // A steer waits under the answer like a typed one until the turn reads it (chat_steer moves it).
+  l.on("chat_user", (p) => {
+    const id = p.chat_id as string;
+    if (!id || !p.message) return;
+    if (voiceChatId() === id) clearPending();
+    const m: ChatMsg = { ...normalizeMessage(p.message), turnId: p.turn_id ?? p.message.turn_id, ...(p.message.steer ? { steer: "queued" as const } : {}) };
+    set((s) => (s.messages[id] ?? []).some((x) => x.id === m.id) || !(s.messages[id] || s.activeId === id) ? {} : { messages: { ...s.messages, [id]: [...(s.messages[id] ?? []), m] } });
   });
   // the running turn read a steer: freeze the answer so far above it; the rest of the answer streams below it
   l.on("chat_steer", (p) => {
