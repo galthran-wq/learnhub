@@ -141,6 +141,7 @@ class Ear:
         self.log = log
         self.on = False
         self.last_on = 0.0
+        self.run_start = 0.0  # start of the current stretch of speech (sentence gaps under 0.8 s don't end it)
         self.last_off = time.time()
         self.changed = asyncio.Event()
 
@@ -154,6 +155,8 @@ class Ear:
             if rms >= ON_RMS:
                 quiet_since = None
                 if not self.on:
+                    if now - self.last_off > 0.8:
+                        self.run_start = now
                     self.on, self.last_on = True, now
                     self.log("agent_audio_on")
                     self.changed.set()
@@ -173,6 +176,7 @@ class Reader:
         self.view = {"source": source, "page": page, "visible_pages": [page],
                      "visible": [{"page": page, "top": 0.0, "bottom": 1.0}]}  # fmt: skip
         self.open_turns: set[str] = set()
+        self.chat_id: str | None = None
         self.done_turns: list[dict] = []
 
     async def handle(self, msg: dict) -> dict:
@@ -195,6 +199,8 @@ class Reader:
             asyncio.create_task(self.lh.request("view_state", self.view))
 
     def on_event(self, type_: str, p: dict) -> None:
+        if self.chat_id and p.get("chat_id") != self.chat_id:  # other calls in the same project
+            return
         if type_ in ("chat_delta", "chat_tool", "chat_steer"):
             self.open_turns.add(p.get("turn_id"))
         if type_ == "chat_tool":
@@ -270,6 +276,7 @@ class Sim:
                         os.environ["LEARNHUB_VOICE_WORKER_TOKEN"], a.project, device=a.device)  # fmt: skip
         reader = Reader(lh, self.log, script.get("source", a.source), int(script.get("page", 1)))
         lh.book = reader
+        reader.chat_id = a.chat
         await lh.connect()
         await lh.request("hello", {"device": a.device, "kind": "web"})
         await lh.request("view_state", reader.view)
@@ -308,10 +315,15 @@ class Sim:
             lo, _, hi = a.only.partition("-")
             steps = steps[int(lo) : int(hi or lo) + 1]
         t_end = time.time() + a.max_minutes * 60
+        pad = next((j for j, st in enumerate(steps) if "pad_to_minutes" in st), None)
         for i, st in enumerate(steps):
             if time.time() > t_end:
                 self.log("time_limit")
                 break
+            late = pad is not None and time.time() - self.t_start >= float(steps[pad]["pad_to_minutes"]) * 60
+            if pad is not None and i < pad and late:  # out of time before the checks: go to them
+                self.log("skipped", i=i, id=st.get("id"))
+                continue
             await self.step(i, st)
         await asyncio.sleep(2)
         self.log("sim_end", tts_cost=round(self.voice.cost, 5))
@@ -348,10 +360,14 @@ class Sim:
             await self.wait_quiet(quiet=float(st.get("quiet", 3.0)), timeout=float(st.get("timeout", 45)))
             return
         if "barge_after" in st:
-            # wait until the agent has been talking for `barge_after` seconds, then talk over it
-            await self.wait_audio_on(timeout=60)
-            await asyncio.sleep(float(st["barge_after"]))
-            self.log("barge", agent_on=self.ear.on)
+            # wait until the agent has been talking for `barge_after` seconds in one stretch (not a short
+            # acknowledgement), then talk over it
+            end = time.time() + 90
+            while time.time() < end and not (
+                self.ear.on and time.time() - self.ear.run_start >= float(st["barge_after"])
+            ):
+                await asyncio.sleep(0.05)
+            self.log("barge", agent_on=self.ear.on, run=round(time.time() - self.ear.run_start, 2))
         if "say" in st:
             t0, t1 = await self.utter(st)
             self.log("said", i=i, start=round(t0, 3), end=round(t1, 3), text=st["say"])

@@ -54,6 +54,7 @@ class CascadeAgent(Agent):
         self.topic: dict[str, int | None] = {}  # turn_id -> the page in view when it started
         self.asking = False  # the worker asked "go on with page N?"
         self.question_pending = False
+        self.unused: str | None = None
         self.n_fill = 0
 
     # ---- session events (wired in worker.py)
@@ -106,29 +107,37 @@ class CascadeAgent(Agent):
         if asked and any(text.lower().strip(" .!").startswith(y) for y in YES):
             text = f'{text} (Go on where you stopped; I heard up to: "{(cut[1] if cut else "")[-200:]}")'
         asr = {"provider": self.call.cfg.cascade.stt}
+        young = cur is not None and not cur.spoken and time.time() - cur.started < 6
         if cur is not None and cut and cut[0] == cur.turn_id:
             turn, steer = await bridge.send(text, interrupt=True, spoken=cut[1], asr=asr)
-        elif cur is not None and not cur.active and not asked:
-            # the learner went on talking before the tutor did anything: one turn with all they said (a steer
-            # would only be read after a whole answer to the first part)
+        elif young and not asked:
+            # the learner went on talking before hearing anything: one turn with all they said (a steer would only
+            # be read after a whole answer to the first part)
             turn, steer = await bridge.send(f"{cur.user_text} {text}".strip(), interrupt=True, spoken="", asr=asr)
         elif cur is not None and not asked:
-            turn, steer = await bridge.send(text, asr=asr)  # steers the silent turn
+            turn, steer = await bridge.send(text, asr=asr)  # steers the long silent turn (tools, a task)
         elif cur is not None:
             turn, steer = await bridge.send(text, interrupt=True, spoken=cut[1] if cut else "", asr=asr)
         elif cut:
             turn, steer = await bridge.send(text, cut_turn=cut[0], spoken=cut[1], asr=asr)
         else:
             turn, steer = await bridge.send(text, asr=asr)
-        if turn.turn_id not in self.topic:
-            self.topic[turn.turn_id] = self.call.view.page
-        self.playing = turn
         first = True
-        async for piece in self._speak(turn, steer):
-            if first and isinstance(piece, str):
-                self.call.log("first_text", turn=turn.turn_id, after=round(time.time() - t0, 3), text=piece[:60])
-                first = False
-            yield piece
+        while True:
+            if turn.turn_id not in self.topic:
+                self.topic[turn.turn_id] = self.call.view.page
+            self.playing = turn
+            self.unused = None
+            async for piece in self._speak(turn, steer):
+                if first and isinstance(piece, str):
+                    self.call.log("first_text", turn=turn.turn_id, after=round(time.time() - t0, 3), text=piece[:60])
+                    first = False
+                yield piece
+            if not self.unused:
+                return
+            # the turn ended before it read the steer: it becomes a turn of its own (contract 11 §Steering)
+            self.call.log("steer_unused", text=self.unused)
+            turn, steer = await bridge.send(self.unused, asr=asr)
 
     async def _speak(self, turn: Turn, steer: str | None):
         buf = SentenceBuffer()
@@ -154,14 +163,13 @@ class CascadeAgent(Agent):
                 if type_ == "chat_steer" and (p.get("message") or {}).get("id") == steer:
                     skipping = False
                 elif type_ == "chat_done":
-                    for s in buf.flush():
-                        yield s + " "
-                        yield FlushSentinel()
+                    left = [m for m in p.get("steers_unused") or [] if m.get("id") == steer]
+                    self.unused = left[0]["text"] if left else None
                     return
                 continue
             if type_ == "chat_delta":
                 for s in buf.push(p.get("text") or ""):
-                    spoke_tutor = True
+                    spoke_tutor = turn.spoken = True
                     last = time.monotonic()
                     yield s + " "
                     yield FlushSentinel()

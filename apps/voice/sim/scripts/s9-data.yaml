@@ -1,0 +1,7 @@
+# S9 test 9: a second call started from an existing chat continues it with context (run with the chat id of an
+# earlier call; the analysis checks the reply mentions what that call was about).
+source: thinkpython
+page: 65
+steps:
+  - {id: d1, say: "We talked earlier today. What was the last thing we discussed?", recall: [recursion, base case, modulus, frame, overview, operator, stack]}
+  - {id: d2, say: "Okay, thanks. Bye!"}

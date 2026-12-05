@@ -9,14 +9,14 @@ on:
       - "apps/voice/**"
       - "deploy/compose.voice.yaml"
       - "deploy/livekit.yaml"
-      - "deploy/voice.yaml"
+      - "deploy/voice/voice.yaml"
       - ".github/workflows/voice.yml"
   pull_request:
     paths:
       - "apps/voice/**"
       - "deploy/compose.voice.yaml"
       - "deploy/livekit.yaml"
-      - "deploy/voice.yaml"
+      - "deploy/voice/voice.yaml"
       - ".github/workflows/voice.yml"
   workflow_dispatch:
 
@@ -47,7 +47,7 @@ jobs:
           uv run ruff format --check .
       - run: uv run pytest -v
       - name: voice.yaml parses
-        run: uv run python -c "from lhvoice import config; c = config.load('../../deploy/voice.yaml'); print(c.mode, c.provider)"
+        run: uv run python -c "from lhvoice import config; c = config.load('../../deploy/voice/voice.yaml'); print(c.mode, c.provider)"
 
   image:
     runs-on: ubuntu-latest

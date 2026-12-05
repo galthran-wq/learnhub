@@ -46,7 +46,9 @@ def test_status_and_token_new_and_existing_chat(client, project):
     assert client.get(f"/api/p/{project}/chats/{out['chat_id']}").status_code == 200
     again = client.post(f"/api/p/{project}/voice/token", json={"device": "pc-1", "chat_id": out["chat_id"]}).json()
     assert again["chat_id"] == out["chat_id"] and again["room"] != out["room"]
-    assert client.post(f"/api/p/{project}/voice/token", json={"device": "x", "chat_id": "nope"}).status_code == 404
+    # an id the panel made up (a new chat not sent yet) is created
+    made = client.post(f"/api/p/{project}/voice/token", json={"device": "x", "chat_id": "c-made-up"}).json()
+    assert made["chat_id"] == "c-made-up" and client.get(f"/api/p/{project}/chats/c-made-up").status_code == 200
 
 
 def test_voice_off_without_livekit(anon):
@@ -156,3 +158,17 @@ def test_barge_in_stops_with_spoken_and_next_turn_sees_it(client, project):
     assert dones[1]["text"] == "About the other theorem, then." and not dones[1].get("stopped")
     replay = [p.content for m in seen[1] if isinstance(m, ModelResponse) for p in m.parts if isinstance(p, TextPart)]
     assert replay[-1] == "word0 word1 [the learner interrupted here]"
+
+
+def test_cut_turn_marks_a_finished_answer_as_heard_in_part(client, project):
+    use_model(client, Script("First answer, long and spoken.", "Second answer."))
+    with Device(client, project) as dev:
+        _, events = dev.chat("first", chat_id="c-cut", voice=True)
+        first = done(events)
+        # the answer was generated but still playing when the learner talked over it
+        _, events = dev.chat("wait, other thing", chat_id="c-cut", voice=True, interrupt=True,
+                             cut_turn=first["turn_id"], spoken="First answer")  # fmt: skip
+    stored = client.get(f"/api/p/{project}/chats/c-cut").json()["messages"]
+    a1 = next(m for m in stored if m["id"] == first["id"])
+    assert a1["stopped"] is True and a1["spoken"] == "First answer"
+    assert stored[-1]["text"] == "Second answer." and not stored[-1].get("stopped")
