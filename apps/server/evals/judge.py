@@ -38,6 +38,7 @@ framework for…', 'explores the trade-offs'>"],
  "missed": ["<a main point of the chapter the answer leaves out>"],
  "score": <1-5: 5 = dense, specific, the author's argument and main points; 1 = abstract topic list>}
 
+List every specific the answer states (all of them, up to 40), not a sample. \
 A specific is a concrete claim, definition, named example or case study, number, mechanism or trade-off, as the \
 author states it. Topic names alone ("Reliability", "Scalability") are not specifics. in_source is true only when \
 the chapter text states it (paraphrase is fine). "thesis_is_argument": the opening states what the author argues, \
