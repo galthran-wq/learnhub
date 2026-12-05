@@ -47,13 +47,18 @@ class Settings(BaseSettings):
     openrouter_api_key: str | None = Field(
         default=None, validation_alias=AliasChoices("OPENROUTER_API_KEY", "LEARNHUB_OPENROUTER_API_KEY")
     )
-    # Venice AI (OpenAI-compatible): `venice:<id>` entries in tutor_models run there, e.g. venice:claude-opus-5-5
+    # other providers, by a prefix on the model id (tutor/providers.py): `venice:<id>` runs on Venice
     venice_api_key: str | None = Field(
         default=None, validation_alias=AliasChoices("VENICE_API_KEY", "LEARNHUB_VENICE_API_KEY")
     )
+    venice_base_url: str = "https://api.venice.ai/api/v1"
     tutor_model: str = "moonshotai/kimi-k3.1-pro"  # the default for new chats until the learner picks another
-    # the models the learner can pick from (OpenRouter ids); anthropic/, openai/ and google/ are never offered (403)
-    tutor_models: str = "moonshotai/kimi-k3.1-pro,deepseek/deepseek-v4.1-flash,x-ai/grok-4.7,qwen/qwen3.8-max-0902"
+    # the models the learner can pick from: OpenRouter ids (anthropic/, openai/ and google/ are never offered there:
+    # 403) and prefixed ids of other providers (venice:claude-opus-5-5)
+    tutor_models: str = (
+        "moonshotai/kimi-k3.1-pro,deepseek/deepseek-v4.1-flash,x-ai/grok-4.7,qwen/qwen3.8-max-0902,"
+        "venice:claude-opus-5-5,venice:claude-sonnet-5-5"
+    )
     tutor_memory_model: str = "deepseek/deepseek-v4.1-flash"  # memory consolidation and chat compaction (global)
     tutor_base_url: str = "https://openrouter.ai/api/v1"
     # USD per million tokens, used only when the provider reports no cost (OpenRouter does)

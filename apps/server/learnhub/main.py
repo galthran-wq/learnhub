@@ -645,7 +645,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # --- the learner's settings (usersettings.py) ---------------------------------------------------------------
     def settings_out() -> dict:
         return {"voice": st.voice.settings.voice(), "voice_defaults": st.voice.defaults(),
-                "voice_options": usersettings.options()}  # fmt: skip
+                "voice_options": usersettings.options(), "tutor": st.voice.settings.tutor()}  # fmt: skip
 
     @app.get("/api/settings")
     def get_user_settings(_: Session = auth):
@@ -655,6 +655,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def put_voice_settings(body: dict = Body(...), _: Session = auth):
         try:
             st.voice.settings.update_voice(body, [m["id"] for m in st.tutor.models.list()])
+        except usersettings.SettingsError as e:
+            raise HTTPException(400, str(e)) from e
+        return settings_out()
+
+    @app.put("/api/settings/tutor")
+    def put_tutor_settings(body: dict = Body(...), _: Session = auth):
+        try:
+            st.voice.settings.update_tutor(body, [m["id"] for m in st.tutor.models.list()])
         except usersettings.SettingsError as e:
             raise HTTPException(400, str(e)) from e
         return settings_out()

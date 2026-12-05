@@ -53,6 +53,7 @@ def settings(tmp_path) -> Settings:
         login_max_failures_total=6,
         memory_idle_seconds=0,
         openrouter_api_key="",
+        venice_api_key="",
     )
 
 

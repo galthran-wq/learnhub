@@ -47,8 +47,10 @@ export interface ChatSummary { id: string; title: string; source?: string; model
 export interface VoiceConfig { enabled: boolean; mode: "cascade" | "realtime"; provider: string }
 /** Voice settings (per account, server data dir); null = the server's default (voice.yaml). */
 export interface VoiceSettings { mode: "cascade" | "realtime" | null; voice_id: string | null; speed: number | null; language: string | null; tutor_model: string | null }
+/** Tutor settings: the model new chats start on (null = the one picked last). */
+export interface TutorSettings { default_model: string | null }
 export interface SettingsResponse {
-  voice: VoiceSettings; voice_defaults: VoiceSettings;
+  voice: VoiceSettings; voice_defaults: VoiceSettings; tutor?: TutorSettings;
   voice_options: { modes: { id: string; label: string }[]; languages: { id: string; label: string }[]; speed: { min: number; max: number; step: number } };
 }
 export interface TtsVoice { id: string; name: string; description?: string; preview_url?: string; labels?: Record<string, string> }
@@ -122,6 +124,7 @@ export const api = {
     return json<VoiceToken>(await req("POST", `/api/p/${encodeURIComponent(p)}/voice/token`, { json: body }));
   },
   async settings() { return json<SettingsResponse>(await req("GET", "/api/settings")); },
+  async setTutorSettings(body: Partial<TutorSettings>) { return json<SettingsResponse>(await req("PUT", "/api/settings/tutor", { json: body })); },
   async setVoiceSettings(body: Partial<VoiceSettings>) { return json<SettingsResponse>(await req("PUT", "/api/settings/voice", { json: body })); },
   async ttsVoices() { return json<{ voices: TtsVoice[] }>(await req("GET", "/api/voice/voices")); },
   async chats(p: string) { return json<ChatSummary[]>(await req("GET", `/api/p/${encodeURIComponent(p)}/chats`)); },

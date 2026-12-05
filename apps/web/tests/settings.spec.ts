@@ -73,3 +73,36 @@ test("settings: ⌘K → Voice settings opens the page", async ({ page }) => {
   await page.click("#settings-back");
   await expect(page).toHaveURL(new RegExp(`/p/${project}$`));
 });
+
+test("settings: the tutor section shows the Venice balance and which models run on Venice", async ({ page }) => {
+  await mock(page);
+  await page.route(/\/api\/tutor$/, (r) => r.fulfill({ json: {
+    configured: true, model: "moonshotai/kimi-k3.1-pro", costs: { today: 0.12, month: 1.5, daily_cap: 0, monthly_cap: 0 },
+    balances: [{ provider: "Venice", usd: 204.81 }],
+    models: [
+      { id: "moonshotai/kimi-k3.1-pro", name: "Kimi K3.1 Pro", provider: "OpenRouter", price_in: 0.25, price_out: 8.8, vision: true, tools: true },
+      { id: "venice:claude-opus-5-5", name: "Claude Opus 5.5", provider: "Venice", price_in: 4, price_out: 20, vision: true, tools: true },
+    ],
+  } }));
+  await page.goto("/settings#tutor");
+  const sec = page.locator("#settings-tutor");
+  await expect(sec.locator('[data-balance="Venice"]')).toHaveText("$204.81");
+  await expect(sec).toContainText("Venice balance");
+  await expect(sec).toContainText("Venice · venice:claude-opus-5-5");
+  await expect(sec).toContainText("$4 / $20 per M tokens");
+  // the voice section's model choice offers it too
+  await expect(page.locator('#voice-model option[value="venice:claude-opus-5-5"]')).toHaveText("Claude Opus 5.5");
+});
+
+test("settings: the default model for new chats (real server)", async ({ page }) => {
+  await page.goto("/settings#tutor");
+  const sel = page.locator("#tutor-default-model");
+  await expect(sel).toHaveValue("");
+  await expect(sel.locator('option[value="venice:claude-opus-5-5"]')).toHaveText("Claude Opus 5.5 (Venice)");
+  await sel.selectOption("venice:claude-opus-5-5");
+  await expect.poll(async () => (await (await page.request.get("/api/tutor")).json()).default_model).toBe("venice:claude-opus-5-5");
+  await page.reload();
+  await expect(page.locator("#tutor-default-model")).toHaveValue("venice:claude-opus-5-5");
+  await page.locator("#tutor-default-model").selectOption("");
+  await expect.poll(async () => (await (await page.request.get("/api/tutor")).json()).default_model).toBe(null);
+});

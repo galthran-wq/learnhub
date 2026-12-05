@@ -49,6 +49,10 @@ from .links import link_pages
 from .models import Models
 from .pdf import Pdfs
 from .prompts import CONSOLIDATE, SYSTEM, TITLE, VOICE
+from .providers import PROVIDERS, provider_settings
+from .providers import api_key as provider_key
+from .providers import base_url as provider_base_url
+from .providers import split as split_provider
 from .quotes import display_text
 from .sandbox import Sandbox
 from .skills import load_skills, slash_command
@@ -56,8 +60,6 @@ from .steering import Steering, steer_processor
 from .tools import TOOLS, Deps, fence
 
 log = logging.getLogger("learnhub.tutor")
-VENICE_PREFIX = "venice:"
-VENICE_BASE_URL = "https://api.venice.ai/api/v1"
 NOT_CONFIGURED = "Tutor not configured: add OPENROUTER_API_KEY"
 PAGE_TEXT_CAP = 6000
 ON_SCREEN_CAP = 3000
@@ -167,6 +169,7 @@ class Tutor:
             self.model_override is not None
             or bool(self.model_overrides)
             or bool((self.s.openrouter_api_key or "").strip())
+            or any(provider_key(self.s, p) for p in PROVIDERS.values())
         )
 
     def model(self, name: str | None = None, memory: bool = False):
@@ -177,15 +180,16 @@ class Tutor:
         if self.model_override is not None:
             return self.model_override
         name = name or self.s.tutor_model
-        if name.startswith(VENICE_PREFIX):
+        provider, bare = split_provider(name)
+        if provider is not None:  # `venice:<id>` and the like (providers.py): an OpenAI-compatible endpoint
             from pydantic_ai.models.openai import OpenAIChatModel
             from pydantic_ai.providers.openai import OpenAIProvider
 
-            vkey = (self.s.venice_api_key or "").strip()
-            if not vkey:
-                raise NotConfigured("VENICE_API_KEY is not set on the server.")
+            pkey = provider_key(self.s, provider)
+            if not pkey:
+                raise NotConfigured(f"{provider.label} not configured: add {provider.env}")
             return OpenAIChatModel(
-                name[len(VENICE_PREFIX) :], provider=OpenAIProvider(base_url=VENICE_BASE_URL, api_key=vkey)
+                bare, provider=OpenAIProvider(base_url=provider_base_url(self.s, provider), api_key=pkey)
             )
         key = (self.s.openrouter_api_key or "").strip()
         if not key:
@@ -200,11 +204,9 @@ class Tutor:
 
         return OpenAIChatModel(name, provider=OpenAIProvider(base_url=self.s.tutor_base_url, api_key=key))
 
-    def model_settings(self, model_id: str | None = None, effort: str | None = None) -> dict:
-        if self.model_override is None and (model_id or self.s.tutor_model).startswith(VENICE_PREFIX):
-            # no Venice system prompt or web search; Claude prompt caching on Venice is automatic
-            venice = {"include_venice_system_prompt": False, "enable_web_search": "off"}
-            return {"max_tokens": self.s.tutor_max_tokens, "extra_body": {"venice_parameters": venice}}
+    def model_settings(self, model_id: str | None = None, effort: str | None = None, cache_key: str | None = None):
+        if self.model_override is None and split_provider(model_id)[0] is not None:
+            return provider_settings(self.s, effort or reasoning_effort(self.s.tutor_reasoning, model_id), cache_key)
         if self.model_override is not None or "openrouter.ai" not in self.s.tutor_base_url:
             return {"max_tokens": self.s.tutor_max_tokens}
         out = {
@@ -228,10 +230,12 @@ class Tutor:
         await self.models.refresh()
         return {
             "configured": self.configured,
-            "model": self.models.default(),  # the default for new chats: the last one picked
+            "model": self.models.default(),  # the default for new chats: the one set in Settings, else the last pick
+            "default_model": self.models.fixed_default(),  # the one set in Settings (None: the last pick)
             "models": self.models.list(),
             "memory_model": self.s.tutor_memory_model,
             "costs": self.ledger.totals(),
+            "balances": await self.models.balances(),  # [{provider, usd}]: Venice's, for the settings page
             "message": None if self.configured else NOT_CONFIGURED,
         }
 
@@ -503,7 +507,7 @@ class Tutor:
                         deps=deps,
                         message_history=history,
                         instructions=instructions,
-                        model_settings=self.model_settings(model_id, (voice or {}).get("reasoning")),
+                        model_settings=self.model_settings(model_id, (voice or {}).get("reasoning"), chat.id),
                         usage_limits=UsageLimits(request_limit=self.s.tutor_max_requests_per_turn),
                     ) as events:
                         part_open = False
@@ -601,11 +605,13 @@ class Tutor:
                             u = result.usage
                             usage = {"requests": u.requests, "input_tokens": u.input_tokens,
                                      "output_tokens": u.output_tokens,
-                                     "cache_read_tokens": u.cache_read_tokens}  # fmt: skip
+                                     "cache_read_tokens": u.cache_read_tokens,
+                                     "cache_write_tokens": u.cache_write_tokens}  # fmt: skip
                         else:
                             usage = responses_usage(responses)
                         cost, how = run_cost(responses or result.new_messages(), result.usage if result else None,
-                                             *self.models.prices(model_id))  # fmt: skip
+                                             *self.models.prices(model_id),
+                                             *self.models.cache_prices(model_id))  # fmt: skip
                         assistant["cost"] = cost
                         self.ledger.add({
                             "project": project, "chat": chat.id, "turn": turn_id, "kind": "turn", "model": model_id,
