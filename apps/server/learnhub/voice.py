@@ -87,8 +87,9 @@ class Voice:
             raise LookupError("voice is not configured")
         tutor = self.st.tutor
         if chat_id:
-            if chatmod.load(ws, chat_id) is None:
-                raise LookupError("no such chat")
+            if chatmod.load(ws, chat_id) is None:  # an id the panel made up for a chat not sent yet: create it
+                chat = chatmod.Chat(id=chat_id, title="New chat", model=tutor.models.default())
+                await ws.put(chatmod.chat_path(chat_id), chat.dumps(), if_none_match="*")
         else:
             chat_id = (await tutor.create_chat(ws)).id
         call_id = "call_" + secrets.token_hex(6)

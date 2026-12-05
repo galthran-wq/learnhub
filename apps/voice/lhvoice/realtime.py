@@ -76,6 +76,7 @@ class RealtimeAgent(Agent):
         if steer:
             return "Passed on to the tutor's running task. Say a two-word acknowledgement at most."
         self.task, self.task_page, self.stale = turn, self.call.view.page, False
+        self.last_speech_end = time.time() + 2  # its acknowledgement comes first
         self.progress_lines = []
         if self.watch is None or self.watch.done():
             self.watch = asyncio.create_task(self._follow(turn))
@@ -212,9 +213,12 @@ async def seed_text(call: Call) -> str:
 
 def history_lines(session) -> list[dict]:
     """The voice layer's own conversation (what it heard and said), for voice_append at hang-up."""
-    out = []
+    out: list[dict] = []
     for item in session.history.items:
         if isinstance(item, llm.ChatMessage) and item.role in ("user", "assistant") and item.text_content:
+            if out and out[-1]["role"] == item.role:  # the transcript comes in word by word: one line per turn
+                out[-1]["text"] += " " + item.text_content
+                continue
             out.append({"role": item.role, "text": item.text_content,
                         "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(item.created_at))})  # fmt: skip
     return out

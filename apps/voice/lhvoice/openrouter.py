@@ -67,26 +67,38 @@ class STT(stt.STT):
     def provider(self) -> str:
         return "openrouter"
 
-    async def _recognize_impl(self, buffer, *, language: NotGivenOr[str] = NOT_GIVEN,
-                              conn_options: APIConnectOptions) -> stt.SpeechEvent:  # fmt: skip
-        frames = buffer if isinstance(buffer, list) else [buffer]
-        data = _wav(frames)
+    async def _one(self, model: str, data: bytes, timeout: float) -> tuple[str, str]:
         t0 = time.perf_counter()
         try:
-            r = await self._http.post("/audio/transcriptions", data={"model": self.model_id},
-                                      files={"file": ("speech.wav", data, "audio/wav")},
-                                      timeout=conn_options.timeout)  # fmt: skip
+            r = await self._http.post("/audio/transcriptions", data={"model": model},
+                                      files={"file": ("speech.wav", data, "audio/wav")}, timeout=timeout)  # fmt: skip
         except httpx.HTTPError as e:
             raise APIConnectionError(str(e)) from e
         if r.status_code != 200:
             raise APIStatusError(r.text[:300], status_code=r.status_code, body=r.text[:300])
         out = r.json()
-        text = (out.get("text") or "").strip()
         usage = out.get("usage") or {}
-        log.info("stt %.0f ms: %r", (time.perf_counter() - t0) * 1000, text[:80])
+        log.info("stt %s %.0f ms: %r", model, (time.perf_counter() - t0) * 1000, (out.get("text") or "")[:80])
         if self.on_usage:
-            self.on_usage("stt", self.model_id, float(usage.get("cost") or 0), "provider",
+            self.on_usage("stt", model, float(usage.get("cost") or 0), "provider",
                           seconds=float(usage.get("seconds") or 0))  # fmt: skip
+        return model, (out.get("text") or "").strip()
+
+    async def _recognize_impl(self, buffer, *, language: NotGivenOr[str] = NOT_GIVEN,
+                              conn_options: APIConnectOptions) -> stt.SpeechEvent:  # fmt: skip
+        """`model` may list several models joined by `|`: they run in parallel and the first answer wins (hedging
+        against OpenRouter's latency spread; every request is paid)."""
+        data = _wav(buffer if isinstance(buffer, list) else [buffer])
+        tasks = [asyncio.create_task(self._one(m, data, conn_options.timeout)) for m in self.model_id.split("|")]
+        text, err = None, None
+        for fut in asyncio.as_completed(tasks):
+            try:
+                _, text = await fut
+                break
+            except Exception as e:
+                err = e
+        if text is None:
+            raise err or APIConnectionError("no transcript")
         lang = language if isinstance(language, str) else self.language
         return stt.SpeechEvent(
             type=stt.SpeechEventType.FINAL_TRANSCRIPT,
@@ -169,4 +181,5 @@ class _Chunked(tts.ChunkedStream):
         except httpx.HTTPError as e:
             raise APIConnectionError(str(e)) from e
         finally:
-            asyncio.create_task(self._t.cost_later(gen_id, len(self._input_text)))
+            if gen_id:
+                asyncio.create_task(self._t.cost_later(gen_id, len(self._input_text)))

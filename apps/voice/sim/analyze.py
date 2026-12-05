@@ -79,9 +79,19 @@ def analyze(script: dict, sim: list[dict], worker: list[dict]) -> dict:
             if ut and ft:
                 row["tutor_first_text"] = round(ft["t"] - ut["t"], 3)
             row["narrated_first"] = bool(na and ft and na["t"] <= ft["t"])
+            # realtime: the delegated answer (spoken after the tutor's turn), learner's speech end -> its audio
+            rs = next((e for e in worker if e["ev"] == "tutor_result_spoken" and end < e["t"] < w["t1"]), None)
+            if rs:
+                on2 = next((e["t"] for e in w["events"] if e["ev"] == "agent_audio_on" and e["t"] > rs["t"]), None)
+                if on2:
+                    row["answer"] = round(on2 - end, 3)
+                    row["delegated"] = True
         rows.append(row)
     res["test1"] = {"n": len(lat), "p50": pct(lat, 0.5), "p95": pct(lat, 0.95), "max": max(lat) if lat else None,
                     "no_reply": sum(1 for r in rows if r["latency"] is None), "rows": rows}  # fmt: skip
+    ans = [r["answer"] for r in rows if r.get("answer") is not None]
+    if ans:
+        res["test1"].update(answer_n=len(ans), answer_p50=pct(ans, 0.5), answer_p95=pct(ans, 0.95))
     if worker:
         for k in ("eou", "tutor_first_text"):
             xs = [r[k] for r in rows if r.get(k) is not None]
@@ -93,6 +103,9 @@ def analyze(script: dict, sim: list[dict], worker: list[dict]) -> dict:
         if 2 not in (st.get("test") or []) or "barge_after" not in st:
             continue
         start = next((e["t"] for e in w["events"] if e["ev"] == "user_speech_start"), None)
+        barge = next((e for e in w["events"] if e["ev"] == "barge"), {})
+        if not barge.get("agent_on"):  # the agent wasn't talking: not a barge-in sample
+            start = None
         offs = [e.get("at", e["t"]) for e in w["events"] if e["ev"] == "agent_audio_off" and start and e["t"] > start]
         stop_ms = round((offs[0] - start) * 1000) if offs and start else None
         dones = [e for e in w["events"] if e["ev"] == "chat_done"]

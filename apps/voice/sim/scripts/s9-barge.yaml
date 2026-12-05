@@ -1,0 +1,147 @@
+# S9 test 2 only: the ten barge-in pairs of s9-main.yaml (a long answer, then the learner talks over it).
+source: thinkpython
+page: 65
+steps:
+- id: t2-01a
+  test:
+  - 1
+  say: Explain the whole idea of the stack diagram for recursive functions, in detail please.
+  wait: none
+- id: t2-01b
+  test:
+  - 2
+  expect_any:
+  - frame
+  barge_after: 2.5
+  say: Wait, sorry. Just tell me what a frame is, in one sentence.
+- id: t2-02a
+  test:
+  - 1
+  say: Tell me everything about the modulus operator and all its uses.
+  wait: none
+- id: t2-02b
+  test:
+  - 2
+  expect_any:
+  - one
+  - '1'
+  barge_after: 2.5
+  say: Hold on, what does seven modulus three give?
+- id: t2-03a
+  test:
+  - 1
+  say: Walk me through nested conditionals step by step, with every detail.
+  wait: none
+- id: t2-03b
+  test:
+  - 2
+  expect_any:
+  - style
+  - nest
+  - flat
+  - read
+  barge_after: 2.0
+  say: Stop, I mean, are nested conditionals bad style?
+- id: t2-04a
+  test:
+  - 1
+  say: Explain the difference between fruitful and void functions in full detail with examples.
+  wait: none
+- id: t2-04b
+  test:
+  - 2
+  expect_any:
+  - print
+  - void
+  - none
+  barge_after: 2.5
+  say: Actually, just give me one example of a void function.
+- id: t2-05a
+  test:
+  - 1
+  say: Describe the turtle module chapter from start to finish, everything in it.
+  wait: none
+- id: t2-05b
+  test:
+  - 2
+  expect_any:
+  - encapsulat
+  - wrap
+  - function
+  barge_after: 2.0
+  say: No wait, what is encapsulation there?
+- id: t2-06a
+  test:
+  - 1
+  say: Explain the factorial example and every line of its code in detail.
+  wait: none
+- id: t2-06b
+  test:
+  - 2
+  expect_any:
+  - one
+  - '1'
+  barge_after: 2.5
+  say: 'Sorry, quick one: what is zero factorial?'
+- id: t2-07a
+  test:
+  - 1
+  say: Explain Newton's method for square roots completely, with all the math.
+  wait: none
+- id: t2-07b
+  test:
+  - 2
+  expect_any:
+  - page
+  - '88'
+  - '89'
+  - iteration
+  barge_after: 2.0
+  say: Wait, where in the book is that?
+- id: t2-08a
+  test:
+  - 1
+  say: Tell me all about refactoring and the development plan, in detail.
+  wait: none
+- id: t2-08b
+  test:
+  - 2
+  expect_any:
+  - refactor
+  - rearrang
+  - restructur
+  - interface
+  barge_after: 2.5
+  say: Hmm, stop. What is refactoring in one sentence?
+- id: t2-09a
+  test:
+  - 1
+  say: Explain every kind of operator in Python that the book mentions, in depth.
+  wait: none
+- id: t2-09b
+  test:
+  - 2
+  expect_any:
+  - '**'
+  - star
+  - exponent
+  - power
+  barge_after: 2.0
+  say: Hold on, which operator is the exponent?
+- id: t2-10a
+  test:
+  - 1
+  say: Now give me a long overview of everything we covered today.
+  wait: none
+- id: t2-10b
+  test:
+  - 2
+  expect_any:
+  - welcome
+  - bye
+  - great
+  - anytime
+  - glad
+  - good
+  barge_after: 3.0
+  say: Actually, thanks, that's enough for now.

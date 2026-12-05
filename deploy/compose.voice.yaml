@@ -6,6 +6,7 @@ services:
   livekit:
     image: livekit/livekit-server:v1.13.11
     restart: unless-stopped
+    cpu_shares: 8192 # shared host: real-time media first
     command: ["--config", "/etc/livekit.yaml", "--node-ip", "${LIVEKIT_NODE_IP:-5.9.39.154}"]
     environment:
       LIVEKIT_KEYS: "${LIVEKIT_API_KEY:?}: ${LIVEKIT_API_SECRET:?}"
@@ -31,8 +32,9 @@ services:
       PHONIC_API_KEY: ${PHONIC_API_KEY:-}
       LEARNHUB_VOICE_CONFIG: /config/voice.yaml
     mem_limit: 2g
+    cpu_shares: 8192 # shared host: VAD, the turn model and audio playout must not starve (S9 RESULTS)
     volumes:
-      - ./deploy/voice.yaml:/config/voice.yaml:ro
+      - ./deploy/voice:/config:ro # a directory, so an edited voice.yaml applies from the next call
       - voice-logs:/data/voice-logs
     depends_on:
       - livekit
@@ -46,7 +48,7 @@ services:
       LEARNHUB_VOICE_WORKER_TOKEN: ${LEARNHUB_VOICE_WORKER_TOKEN:?}
       LEARNHUB_VOICE_CONFIG: /config/voice.yaml
     volumes:
-      - ./deploy/voice.yaml:/config/voice.yaml:ro
+      - ./deploy/voice:/config:ro # a directory, so an edited voice.yaml applies from the next call
 
 volumes:
   voice-logs:

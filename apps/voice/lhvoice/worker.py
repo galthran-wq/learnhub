@@ -88,14 +88,50 @@ async def entrypoint(ctx: JobContext) -> None:
     await ctx.connect()
     call.view.start()
 
+    started = time.time()
+    history: list[dict] = []  # realtime: the voice layer's lines from sessions that ended (restarts)
+    cur: dict = {}
+
+    def wire(session: AgentSession) -> None:
+        session.on("agent_state_changed", lambda ev: call.log("agent_state", state=ev.new_state))
+        session.on("user_state_changed", lambda ev: call.log("user_state", state=ev.new_state))
+        session.on("user_input_transcribed",
+                   lambda ev: call.log("transcript", final=ev.is_final, text=ev.transcript))  # fmt: skip
+        session.on("metrics_collected", lambda ev: call.log("metrics", **_metrics(ev.metrics)))
+        session.on("conversation_item_added", lambda ev: call.log(
+            "item", role=getattr(ev.item, "role", None), text=(getattr(ev.item, "text_content", "") or "")[:300],
+            interrupted=getattr(ev.item, "interrupted", None)))  # fmt: skip
+
     if cfg.mode == "realtime":
         from .realtime import RealtimeAgent, build_model, history_lines, seed_text
 
-        agent = RealtimeAgent(call, seed=await seed_text(call))
-        session = AgentSession(llm=build_model(call))
-        agent.session_ref = session
-        call.view.listeners.append(agent.on_view)
-        session.on("agent_state_changed", lambda ev: agent.on_agent_state(ev.old_state, ev.new_state))
+        async def start_realtime(restart: int = 0) -> None:
+            """A realtime session; when the provider drops it (S9: Phonic closed with a 4506 I/O timeout after a few
+            minutes) a new one is started, seeded again from the chat, so the call goes on."""
+            agent = RealtimeAgent(call, seed=await seed_text(call))
+            session = AgentSession(llm=build_model(call))
+            agent.session_ref = session
+            cur.update(session=session, agent=agent)
+            call.view.listeners[:] = [agent.on_view]
+            session.on("agent_state_changed", lambda ev: agent.on_agent_state(ev.old_state, ev.new_state))
+            wire(session)
+
+            def on_close(ev) -> None:
+                history.extend(history_lines(session))
+                reason = str(getattr(ev, "reason", ""))
+                call.log("session_close", reason=reason, error=str(getattr(ev, "error", "") or "")[:300])
+                learner_here = any(p.kind != 4 for p in ctx.room.remote_participants.values())  # 4: agent
+                if reason.endswith("error") and learner_here and restart < 5:
+                    call.log("session_restart", n=restart + 1)
+                    asyncio.get_running_loop().create_task(start_realtime(restart + 1))
+
+            session.on("close", on_close)
+            await session.start(agent=agent, room=ctx.room)
+            if restart:
+                session.generate_reply(instructions="The connection dropped for a moment. Say in a few words that "
+                                       "you're back and ask the learner to repeat their last question.")  # fmt: skip
+
+        await start_realtime()
     else:
         from .cascade import CascadeAgent, PlaceholderLLM
         from .turn import turn_detector
@@ -116,35 +152,29 @@ async def entrypoint(ctx: JobContext) -> None:
             },
             user_away_timeout=None,
         )  # fmt: skip
+        cur.update(session=session, agent=agent)
         session.on("conversation_item_added", lambda ev: agent.on_item(ev.item))
         call.view.listeners.append(lambda old, new: agent.on_view(session, old, new))
+        wire(session)
 
     def on_cap(msg: str) -> None:
         call.log("cost_cap", message=msg)
-        session.say("The cost cap is reached, so I'm hanging up.")
+        cur["session"].say("The cost cap is reached, so I'm hanging up.")
         asyncio.get_running_loop().call_later(4, lambda: asyncio.ensure_future(ctx.room.disconnect()))
 
     call.on_cap = on_cap
-    session.on("agent_state_changed", lambda ev: call.log("agent_state", state=ev.new_state))
-    session.on("user_state_changed", lambda ev: call.log("user_state", state=ev.new_state))
-    session.on("user_input_transcribed",
-               lambda ev: call.log("transcript", final=ev.is_final, text=ev.transcript))  # fmt: skip
-    session.on("metrics_collected", lambda ev: call.log("metrics", **_metrics(ev.metrics)))
-    session.on("conversation_item_added", lambda ev: call.log(
-        "item", role=getattr(ev.item, "role", None), text=(getattr(ev.item, "text_content", "") or "")[:300],
-        interrupted=getattr(ev.item, "interrupted", None)))  # fmt: skip
-
-    started = time.time()
 
     async def shutdown() -> None:
         dur = time.time() - started
         call.log("call_end", seconds=round(dur, 1))
         if cfg.mode == "realtime":
-            minutes = dur / 60
-            call.usage("realtime", f"phonic/{cfg.realtime.model}", round(minutes * PHONIC_PER_MIN, 4), "estimate",
-                       seconds=round(dur, 1))  # fmt: skip
+            secs, how = await phonic_seconds(started), "provider"
+            if secs is None:  # Phonic's own durations unavailable: the call's wall-clock time
+                secs, how = dur, "estimate"
+            call.usage("realtime", f"phonic/{cfg.realtime.model}", round(secs / 60 * PHONIC_PER_MIN, 4), how,
+                       seconds=round(secs, 1))  # fmt: skip
             try:
-                lines = history_lines(session)
+                lines = history + history_lines(cur["session"])
                 rec = {**call.call_record(), "ended": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
                 await lh.request("voice_append", {"chat_id": chat_id, "call": rec, "messages": lines}, timeout=30)
             except Exception as e:
@@ -153,15 +183,22 @@ async def entrypoint(ctx: JobContext) -> None:
         await lh.close()
 
     ctx.add_shutdown_callback(shutdown)
-    await session.start(agent=agent, room=ctx.room)
-    if cfg.mode == "realtime":
-        # Phonic bills per minute: report the running minutes so the caps also stop a long call
-        async def meter() -> None:
-            while True:
-                await asyncio.sleep(60)
-                call.log("meter", minutes=round((time.time() - started) / 60, 2))
+    if cfg.mode == "cascade":
+        await cur["session"].start(agent=cur["agent"], room=ctx.room)
 
-        asyncio.create_task(meter())
+
+async def phonic_seconds(since: float) -> float | None:
+    """Billed seconds of this call's Phonic conversations (a restart makes a new one), from Phonic's API."""
+    try:
+        from phonic import AsyncPhonic
+
+        await asyncio.sleep(3)  # the last conversation's duration is set when it closes
+        r = await AsyncPhonic(api_key=os.environ.get("PHONIC_API_KEY")).conversations.list()
+        convs = [c for c in r.conversations if c.started_at and c.started_at.timestamp() >= since - 5]
+        return sum((c.duration_ms or 0) for c in convs) / 1000 if convs else None
+    except Exception as e:
+        log.warning("phonic durations: %s", e)
+        return None
 
 
 def _metrics(m) -> dict:

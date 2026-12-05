@@ -1,6 +1,6 @@
 # S9 voice on the iPad: device checklist
 
-About 25 minutes. Install the `learnhub-unsigned-ipa` artifact with Sideloadly ([INSTALL.md](INSTALL.md)), log in to `<PREVIEW_URL>`, open a project with a book and open the chat panel.
+About 25 minutes. Install the `learnhub-unsigned-ipa` artifact with Sideloadly ([INSTALL.md](INSTALL.md)), set the server to `https://voice.learnhub.5.9.39.154.sslip.io` (the S9 preview: same password and code as the main app, its own projects; the `S9 voice spike` project has Think Python) and log in, open a project with a book and open the chat panel.
 
 Voice config tried (ask the server operator; they switch `voice.yaml`): [ ] cascade  [ ] Phonic  [ ] other: ______
 

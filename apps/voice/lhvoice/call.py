@@ -44,6 +44,8 @@ class Turn:
     pages: list[int] = field(default_factory=list)  # pages the turn navigated to (what it is about)
     user_text: str = ""
     active: bool = False  # the tutor has produced text or a tool call
+    spoken: bool = False  # some of its text went to the TTS
+    started: float = field(default_factory=time.time)
 
 
 class TutorBridge:
