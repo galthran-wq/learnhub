@@ -270,6 +270,27 @@ class Tutor:
             await ws.put(chatmod.chat_path(chat.id), chat.dumps(), if_match=got[1])
         return chat
 
+    async def set_chat_title(self, ws, chat_id: str, title: str) -> chatmod.Chat:
+        """Rename a chat. It counts as titled, so the memory model never replaces it, and a running turn keeps it
+        when it saves (run_turn takes the header's title). Broadcast as `chat_title`."""
+        for _ in range(3):  # a turn may write the file meanwhile: write on top of the latest version
+            got = ws.read(chatmod.chat_path(chat_id))
+            try:
+                chat = chatmod.parse(chat_id, got[0]) if got else None
+            except (ValueError, IndexError):
+                chat = None
+            if chat is None:
+                raise LookupError("no such chat")
+            if chat.title != title or not chat.titled:
+                chat.title, chat.titled = title, True
+                try:
+                    await ws.put(chatmod.chat_path(chat_id), chat.dumps(), if_match=got[1])
+                except Conflict:
+                    continue
+                await self.emit(ws.project, "chat_title", {"chat_id": chat_id, "title": title})
+            return chat
+        raise Conflict(None, None)
+
     # ---------------------------------------------------------------------------------------------- WebSocket
     async def on_chat_send(self, conn: Conn, p: dict) -> dict:
         ws = self.st.workspace(conn.project)
@@ -572,7 +593,7 @@ class Tutor:
                     latest = chatmod.load(ws, chat.id)  # the picker may have changed the model meanwhile
                     if latest is not None and latest.model:
                         chat.model = latest.model
-                    if latest is not None and latest.titled and not chat.titled:  # titled meanwhile (title_chat)
+                    if latest is not None and latest.titled:  # titled or renamed meanwhile (title_chat, PATCH)
                         chat.title, chat.titled = latest.title, True
                     await turn.put(chatmod.chat_path(chat.id), chat.dumps())
         except Exception as e:  # the commit itself failed

@@ -512,6 +512,160 @@ class Workspace:
             await self.emit("file_changed", {"path": f, "sha": self.sha(f), "by": "undo"})
         return info
 
+    # delete, restore, move: each its own commit right away ------------------------------------------------------
+    def files_under(self, folder: str) -> list[str]:
+        """Every file under a folder (sorted; nothing from .git, no temp files)."""
+        base = self.abspath(folder)
+        if not base.is_dir():
+            return []
+        out = []
+        for dirpath, dirnames, filenames in os.walk(base):
+            dirnames[:] = sorted(d for d in dirnames if not (Path(dirpath) == self.root and d == ".git"))
+            out += [(Path(dirpath) / fn).relative_to(self.root).as_posix() for fn in sorted(filenames)
+                    if not fn.startswith(".tmp-")]  # fmt: skip
+        return out
+
+    def expand(self, paths: list[str]) -> list[str]:
+        """The files `paths` name: a path ending in "/" is every file under that folder. Missing ones are skipped."""
+        out: list[str] = []
+        for p in paths:
+            if p.endswith("/"):
+                out += self.files_under(check_path(p.rstrip("/")))
+            elif self.abspath(p).is_file():
+                out.append(p)
+        return list(dict.fromkeys(out))
+
+    def _busy(self, files) -> None:
+        busy = set().union(*(t.paths for t in self.turns)) & set(files) if self.turns else set()
+        if busy:
+            raise RecordError(409, f"the tutor is writing {sorted(busy)[0]}; try again when it is done")
+
+    def _prune(self, d: Path) -> None:
+        """Drop now-empty parent directories (git doesn't track them)."""
+        while d != self.root and d.is_dir() and not any(d.iterdir()):
+            d.rmdir()
+            d = d.parent
+
+    async def _commit_paths(self, paths: list[str], message: str) -> dict | None:
+        """Commit exactly these paths (call with the lock held; other pending edits stay out of it)."""
+        for p in paths:
+            self.pending.pop(p, None)
+        return await self._commit(message, "you") if await self._stage(sorted(set(paths))) else None
+
+    async def trash(self, paths: list[str], guard: Callable[[list[str]], None] | None = None) -> dict:
+        """Delete files (a path ending in "/" = every file under it) as one `you: deleted …` commit of only these
+        deletions; your other pending edits are committed before it. Undo with `restore(commit)`."""
+        for p in paths:
+            check_path(p.rstrip("/") if p.endswith("/") else p)
+        await self.flush()
+        async with self.lock:
+            files = self.expand(paths)
+            if not files:
+                raise RecordError(404, "nothing to delete")
+            self._busy(files)
+            if guard:
+                guard(files)
+            for f in files:
+                p = self.abspath(f)
+                p.unlink()
+                self._sha_cache.pop(f, None)
+                self._prune(p.parent)
+            named = [p for p in paths if p in files or (p.endswith("/") and any(f.startswith(p) for f in files))]
+            info = await self._commit_paths(files, "you: deleted " + summarize(named))
+        for f in files:
+            await self.emit("file_changed", {"path": f, "sha": None, "by": "you"})
+        return {"commit": info["commit"] if info else None, "message": info["message"] if info else None,
+                "files": files}  # fmt: skip
+
+    async def restore(self, commit: str) -> dict:
+        """Bring back every file a commit deleted (its content from the commit's parent) as `undo: …`. Unlike
+        `undo`, this also brings back chats. 409 if one of them exists again."""
+        if not re.fullmatch(r"[0-9a-f]{4,40}", commit):
+            raise RecordError(400, "bad commit id")
+        await self.flush()
+        async with self.lock:
+            full = (await self.git("rev-parse", "--verify", "-q", commit + "^{commit}", check=False)).strip()
+            if not full:
+                raise RecordError(404, "no such commit")
+            parents = (await self.git("rev-list", "--parents", "-n1", full)).split()
+            if len(parents) < 2:
+                raise RecordError(400, "the first commit deleted nothing")
+            out = await self.git("diff", "--name-only", "--no-renames", "--diff-filter=D", "-z", parents[1], full)
+            files = [f for f in out.split("\0") if f]
+            if not files:
+                raise RecordError(409, "that commit deleted nothing")
+            back = [f for f in files if (self.root / f).exists()]
+            if back:
+                raise RecordError(409, f"{back[0]} exists again")
+            self._busy(files)
+            try:
+                await self.git("checkout", parents[1], "--", *files)
+            except GitError as e:  # a parent folder is a file now
+                await self.git("reset", "-q", "--", *files, check=False)
+                for f in files:
+                    (self.root / f).unlink(missing_ok=True)
+                raise RecordError(409, "can't restore: a folder in the way is a file now") from e
+            subject = (await self.git("log", "-n1", "--format=%s", full)).strip()
+            info = await self._commit_paths(files, f"undo: {subject} ({full[:7]})")
+            for f in files:
+                self._sha_cache.pop(f, None)
+        for f in files:
+            await self.emit("file_changed", {"path": f, "sha": self.sha(f), "by": "undo"})
+        return {"commit": info["commit"] if info else None, "message": info["message"] if info else None,
+                "files": files}  # fmt: skip
+
+    async def move(self, src: str, dst: str, guard: Callable[[list[str]], None] | None = None) -> dict:
+        """Rename a file, or a folder when both end in "/" (every file under it), as one `you: renamed …` commit.
+        404 if the source is missing, 409 if the target exists."""
+        folder = src.endswith("/")
+        if folder != dst.endswith("/"):
+            raise RecordError(400, 'from and to: both folders (ending in "/") or both files')
+        s0, d0 = check_path(src.rstrip("/")), check_path(dst.rstrip("/"))
+        if s0 == d0:
+            raise RecordError(400, "from and to are the same")
+        if folder and d0.startswith(s0 + "/"):
+            raise RecordError(400, "can't move a folder into itself")
+        await self.flush()
+        async with self.lock:
+            if folder:
+                pairs = [(f, d0 + f[len(s0) :]) for f in self.files_under(s0)]
+            else:
+                pairs = [(s0, d0)] if self.abspath(s0).is_file() else []
+            if not pairs:
+                raise RecordError(404, f"no such {'folder' if folder else 'file'}")
+            target = self.abspath(d0)
+            above = [p for p in target.parents if p.is_relative_to(self.root) and p != self.root]
+            if target.exists() or any(p.is_file() for p in above):
+                raise RecordError(409, f"{dst} exists")
+            self._busy([p for pair in pairs for p in pair])
+            if guard:
+                guard([f for f, _ in pairs])
+            for f, t in pairs:
+                tp = self.abspath(t)
+                tp.parent.mkdir(parents=True, exist_ok=True)
+                self.abspath(f).rename(tp)
+                self._sha_cache.pop(f, None)
+            for f, _ in pairs:
+                self._prune(self.abspath(f).parent)
+            info = await self._commit_paths([p for pair in pairs for p in pair], f"you: renamed {src} → {dst}")
+        for f, t in pairs:
+            await self.emit("file_changed", {"path": f, "sha": None, "by": "you"})
+            await self.emit("file_changed", {"path": t, "sha": self.sha(t), "by": "you"})
+        return {"commit": info["commit"] if info else None, "message": info["message"] if info else None,
+                "files": [{"from": f, "to": t} for f, t in pairs]}  # fmt: skip
+
+    async def write_commit(self, path: str, data: bytes, message: str) -> dict | None:
+        """Write one file as its own `you: …` commit now (renaming a project or a book)."""
+        check_path(path)
+        await self.flush()
+        async with self.lock:
+            self._busy([path])
+            atomic_write(self.abspath(path), data)
+            self._sha_cache.pop(path, None)
+            info = await self._commit_paths([path], message)
+        await self.emit("file_changed", {"path": path, "sha": self.sha(path), "by": "you"})
+        return info
+
 
 async def _noop_emit(_type: str, _payload: dict) -> None:
     return None

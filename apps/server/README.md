@@ -38,6 +38,7 @@ Wrong password or code: 401. Each TOTP code works once. 5 failures from one IP i
 |---|---|---|
 | `GET /api/projects` | | `[{id, title}]` |
 | `POST /api/projects` | `{title, id?}` | 201 `{id, title, head}`; `id` defaults to a slug of the title; creates the git repo with `PROJECT.md`, `MEMORY.md`, `.gitattributes` |
+| `PATCH /api/projects/{p}` | `{title}` | `{id, title}`; rewrites `PROJECT.md`'s `# ` line as its own commit |
 
 **Files** (`{p}` = project id). ETag = git blob sha of the current content (`git hash-object`), sent quoted; bare or quoted values are accepted.
 | | | |
@@ -57,6 +58,7 @@ Wrong password or code: 401. Each TOTP code works once. 5 failures from one IP i
 |---|---|---|
 | `POST /api/p/{p}/sources` | multipart `file` (PDF), optional `title`, `id` | 202 `source.json` with `status: processing`; same PDF again → 200 with `existing: true`; not a PDF → 415 |
 | `GET /api/p/{p}/sources` | | `[source.json without sizes]` |
+| `PATCH /api/p/{p}/sources/{id}` | `{title}` | `source.json` without sizes; drops `title_from` so extraction keeps it; own commit |
 | `GET /api/p/{p}/sources/{id}` | | `source.json` (shape in [02 §Source](../../docs/spec/02-workspace-and-formats.md)) |
 | `GET /api/blobs/{sha256}` | | PDF bytes; `Cache-Control: private, max-age=31536000, immutable`; `Range` → 206 |
 
@@ -68,6 +70,9 @@ Extraction writes `sources/<id>/pages/0001.txt …` and fills `pages`, `sizes`, 
 | `GET /api/p/{p}/history?limit=50&path=` | | `{pending: [paths], commits: [{commit, author: you\|ai, at, message, files}]}` |
 | `POST /api/p/{p}/undo` | `{commit}` | reverts it as a new commit `undo: <message> (<short sha>)`; 409 if later changes conflict; 400 for the first commit |
 | `POST /api/p/{p}/commit` | | commits your pending edits now: `{commit}` (or `null`) |
+| `POST /api/p/{p}/trash` | `{paths}` (`dir/` = everything under it) | `{commit, message, files}`: one commit with only these deletions; missing paths skipped, 404 if none; 409 for a chat whose turn is running or a book still processing |
+| `POST /api/p/{p}/restore` | `{commit}` | `{commit, message, files}`: brings back what that commit deleted (chats too) as `undo: …`; 409 if a file exists again |
+| `POST /api/p/{p}/move` | `{from, to}` (folders: both end in `/`) | `{commit, message, files: [{from, to}]}`; 404 missing source, 409 target exists |
 
 Your edits become one `you: …` commit after 60 s of quiet (`LEARNHUB_COMMIT_QUIET_SECONDS`; 0 = every write). An AI turn is one `ai: …` commit, from server code:
 ```python
@@ -101,7 +106,7 @@ A pydantic-ai agent ([0007](../../docs/decisions/0007-harness-pydantic-ai.md)) s
 | `GET /api/p/{p}/chats` | | `[{id, title, source?, model?, updated}]`, newest first; chats without a message are not listed |
 | `GET /api/p/{p}/chats/{id}` | | `{id, title, source?, model?, created, messages}` |
 | `POST /api/p/{p}/chats` | `{source?, model?}` | 201 `{id, title, source?, model, updated}`; nothing is saved until the first `chat_send` with that id |
-| `PATCH /api/p/{p}/chats/{id}` | `{model}` | `{id, title, source?, model, updated}`; 400 for a model not in the list. On a chat not saved yet it only sets the default for new chats |
+| `PATCH /api/p/{p}/chats/{id}` | `{model?, title?}` | `{id, title, source?, model, updated}`; 400 for a model not in the list. On a chat not saved yet `model` only sets the default for new chats. `title` (≤ 120) renames it (titled, broadcast as `chat_title`); delete with `trash` |
 
 - **Not configured** (`OPENROUTER_API_KEY` empty): `chat_send` replies `{chat_id, turn_id}`, then `chat_error {code: "not_configured", message: "Tutor not configured: add OPENROUTER_API_KEY"}`. Nothing is stored.
 - **Models** (`tutor/models.py`): each chat has its own model, in the chat file's header, and the chat panel header has a picker for it.
