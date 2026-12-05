@@ -174,7 +174,7 @@ test("chat: send with quotes, streamed reply with page chips, walkthrough pill, 
   await expect(page.locator('[data-ann-kind="underline"]')).toHaveCount(1);
   await expect(page.locator('[data-ann-kind="arrow"] path')).toBeVisible();
   await expect(page.locator('[data-ann-kind="brace"]')).toHaveCount(1);
-  await expect(page.locator("[data-margin-note]")).toContainText("This is the whole idea.");
+  await expect(page.locator("[data-margin-note]")).toHaveAttribute("aria-label", /This is the whole idea\./); // a marker in the page margin (the tutor panel leaves no room for cards)
   await page.waitForTimeout(1500); // let the drawings draw themselves in
   await page.screenshot({ path: `${SCREENS}/chat-annotate-${info.project.name}.png` });
 
