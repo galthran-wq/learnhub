@@ -14,6 +14,9 @@ export const isIpad = window.lhHost?.host === "ipad" || sessionStorage.getItem("
  *  layer can follow WebKit's own scroll view. */
 export const noteInkHost = isIpad && window.lhHost?.noteInk === true;
 
+/** Touch-first sizing (44 px targets): the iPad shell, or any coarse pointer (the iPad's full-screen web app). */
+export const coarse = isIpad || matchMedia("(pointer: coarse)").matches;
+
 function browserDevice() {
   // one name per tab, so the server routes client tools to the tab that sent the chat message
   let d = sessionStorage.getItem("lh.device");

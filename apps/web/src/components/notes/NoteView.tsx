@@ -16,7 +16,7 @@ import { openTarget, openUrl } from "@/lib/open";
 import { useProject } from "@/lib/project";
 import { toast } from "@/lib/toast";
 import { nowIso, slugify } from "@/lib/utils";
-import { showIn, paneIndex, type Pane } from "@/lib/workspace";
+import { setTabView, type Pane } from "@/lib/workspace";
 import { PaneBar } from "../PaneBar";
 import { Empty, Spinner } from "../ui";
 import { folderLabel, folderOf, MoveMenu } from "./Folders";
@@ -197,7 +197,7 @@ export function NoteView({ pane, project, path, bare }: { pane?: Pane; project: 
       {!isIpad && (
         <MoveMenu folders={d.folders} current={folder} align="start" onMove={async (f) => {
           await save();
-          try { const np = await moveNote(project, path, f, d.notePaths); if (pane) showIn(paneIndex(pane.id), { kind: "note", path: np }); toast(`Moved to ${folderLabel(f)}`); }
+          try { const np = await moveNote(project, path, f, d.notePaths); if (pane) setTabView(pane.id, { kind: "note", path: np }); toast(`Moved to ${folderLabel(f)}`); }
           catch (e) { toast(`Could not move: ${(e as Error).message}`); }
         }} trigger={<button id="note-folder" className="flex items-center gap-1 rounded px-1 hover:bg-stone-100 hover:text-stone-800"><FolderIcon className="size-3.5" />{folderLabel(folder)}</button>} />
       )}

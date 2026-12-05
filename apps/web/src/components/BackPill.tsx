@@ -6,7 +6,7 @@ import { chat } from "@/lib/chat";
 import { useProject, viewTitle } from "@/lib/project";
 import { useStore } from "@/lib/store";
 import { cn } from "@/lib/utils";
-import { dropBack, popBack, useLayout, type Pane } from "@/lib/workspace";
+import { dropBack, popBack, shownTabs, useLayout, type Pane } from "@/lib/workspace";
 
 export function BackPill({ pane }: { pane: Pane }) {
   const d = useProject();
@@ -14,7 +14,7 @@ export function BackPill({ pane }: { pane: Pane }) {
   const [hidden, setHidden] = useState(false);
   const walk = useStore(chat, (c) => !!c.walk);
   const layout = useLayout();
-  const raised = walk && layout.panes.find((p) => p.view.kind === "source")?.id === pane.id; // the step pill sits below
+  const raised = walk && shownTabs(layout).find((p) => p.view.kind === "source")?.id === pane.id; // the step pill sits below
   useEffect(() => {
     setHidden(false);
     if (!e || e.sticky) return;
