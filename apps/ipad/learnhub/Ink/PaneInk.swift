@@ -506,7 +506,8 @@ final class PaneInk: NSObject, PKCanvasViewDelegate {
         v.accessibilityIdentifier = "inkCover"
         container.addSubview(v)
         cover = v
-        canvas.alpha = 0   // its old tiles (at the old zoom and places) stay hidden until the new ones are drawn
+        canvas.alpha = 0.02   // its old tiles stay out of sight until the new ones are drawn (not 0: a view UIKit
+                              // treats as hidden might not be drawn at all)
         coverOffset = off
         coverSince = Date()
         coverCount += 1
