@@ -102,3 +102,10 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
 }
 
 final class Once: @unchecked Sendable { var done = false }
+
+/// An error with a code, used for bridge replies.
+struct BridgeFailure: Error, LocalizedError {
+    let code: String
+    let message: String
+    var errorDescription: String? { "\(code): \(message)" }
+}
