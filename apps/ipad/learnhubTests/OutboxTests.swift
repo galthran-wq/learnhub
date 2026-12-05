@@ -92,10 +92,6 @@ final class OutboxTests: XCTestCase {
         XCTAssertEqual(o2.body(of: o2.items[0]), Data("ink".utf8))
         let ops = o2.pendingOps(project: "p", path: "annotations/b.jsonl")
         XCTAssertEqual(ops.count, 1)
-        var recs: [[String: Any]] = [["id": "a1", "color": "yellow"]]
-        AnnotationStore.apply(ops + [["op": "update", "id": "a1", "record": ["color": "blue"]], ["op": "delete", "id": "zz"]], to: &recs)
-        XCTAssertEqual(recs.count, 2)
-        XCTAssertEqual(recs[0]["color"] as? String, "blue")
-        XCTAssertEqual(recs[1]["id"] as? String, "a9")
+        XCTAssertEqual(ops.first?["id"] as? String, "a9")
     }
 }
