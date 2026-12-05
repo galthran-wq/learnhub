@@ -65,7 +65,21 @@ class ChatIn(BaseModel):
 
 
 class ChatPatch(BaseModel):
-    model: str = Field(max_length=120)
+    model: str | None = Field(default=None, max_length=120)
+    title: str | None = Field(default=None, max_length=120)
+
+
+class TrashIn(BaseModel):
+    paths: list[str] = Field(min_length=1, max_length=1000)
+
+
+class MoveIn(BaseModel):
+    from_: str = Field(alias="from", min_length=1, max_length=1024)
+    to: str = Field(min_length=1, max_length=1024)
+
+
+class TitleIn(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
 
 
 class VoiceTokenIn(BaseModel):
@@ -263,6 +277,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             st.workspaces[pid] = ws
             return {**project_info(pid), "head": await ws.head()}
 
+    @app.patch("/api/projects/{project}")
+    async def rename_project(project: str, body: TitleIn, _: Session = auth):
+        ws = ws_of(project)
+        title = " ".join(body.title.split())
+        if not title:
+            raise HTTPException(400, "empty title")
+        got = ws.read("PROJECT.md")
+        text = got[0].decode("utf-8", "replace") if got else ""
+        first, _, rest = text.partition("\n")
+        text = f"# {title}\n" + (rest if first.startswith("# ") else text)
+        try:
+            await ws.write_commit("PROJECT.md", text.encode(), f"you: renamed project to {title}")
+        except RecordError as e:
+            raise HTTPException(e.status, e.message) from e
+        return project_info(project)
+
     # --- files ------------------------------------------------------------------------------------------------
     def ws_of(project: str) -> Workspace:
         return st.workspace(project)
@@ -369,6 +399,50 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         except RecordError as e:
             raise HTTPException(e.status, e.message) from e
 
+    def guard_of(project: str):
+        """Files that must not go away under the server: a chat whose turn is running (its save would bring it back)
+        and a book still being extracted (likewise)."""
+
+        def guard(files: list[str]) -> None:
+            ws = st.workspace(project)
+            for f in files:
+                m = re.fullmatch(r"chats/([^/]+)\.jsonl", f)
+                if m and (project, m.group(1)) in st.tutor.running:
+                    raise RecordError(409, "the tutor is answering in this chat; stop it first")
+                m = re.fullmatch(r"sources/([^/]+)/source\.json", f)
+                if m:
+                    with contextlib.suppress(OSError, ValueError, TypeError):
+                        if json.loads(ws.read(f)[0]).get("status") == "processing":
+                            raise RecordError(409, "the book is still being processed; try again when it is ready")
+
+        return guard
+
+    @app.post("/api/p/{project}/trash")
+    async def trash(project: str, body: TrashIn, _: Session = auth):
+        """Delete files (a path ending in "/" = everything under it) as one commit; undo with /restore."""
+        try:
+            return await ws_of(project).trash(body.paths, guard_of(project))
+        except BadPath as e:
+            raise HTTPException(400, "bad path") from e
+        except RecordError as e:
+            raise HTTPException(e.status, e.message) from e
+
+    @app.post("/api/p/{project}/restore")
+    async def restore(project: str, body: UndoIn, _: Session = auth):
+        try:
+            return await ws_of(project).restore(body.commit)
+        except RecordError as e:
+            raise HTTPException(e.status, e.message) from e
+
+    @app.post("/api/p/{project}/move")
+    async def move(project: str, body: MoveIn, _: Session = auth):
+        try:
+            return await ws_of(project).move(body.from_, body.to, guard_of(project))
+        except BadPath as e:
+            raise HTTPException(400, "bad path") from e
+        except RecordError as e:
+            raise HTTPException(e.status, e.message) from e
+
     @app.post("/api/p/{project}/commit")
     async def commit_now(project: str, _: Session = auth):
         """Commit your pending edits now instead of waiting for the quiet period."""
@@ -454,6 +528,26 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(404, "no such source")
         return Response(got[0], media_type="application/json", headers={"ETag": f'"{got[1]}"'})
 
+    @app.patch("/api/p/{project}/sources/{source_id}")
+    async def rename_source(project: str, source_id: str, body: TitleIn, _: Session = auth):
+        ws = ws_of(project)
+        sj = f"sources/{source_id}/source.json"
+        got = ws.read(sj) if PROJECT_ID.match(source_id) else None
+        if got is None:
+            raise HTTPException(404, "no such source")
+        title = " ".join(body.title.split())
+        if not title:
+            raise HTTPException(400, "empty title")
+        meta = json.loads(got[0])
+        meta["title"] = title
+        meta.pop("title_from", None)  # yours now: extraction won't put the PDF's own title over it
+        try:
+            await ws.write_commit(sj, src.source_json(meta), f"you: renamed book {source_id} to {title}")
+        except RecordError as e:
+            raise HTTPException(e.status, e.message) from e
+        meta.pop("sizes", None)
+        return meta
+
     @app.get("/api/blobs/{sha}")
     async def get_blob(sha: str, request: Request, _: Session = auth):
         if not SHA256.match(sha):
@@ -530,12 +624,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         ws = ws_of(project)
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", chat_id):
             raise HTTPException(404, "no such chat")
+        title = " ".join(body.title.split()) if body.title is not None else None
+        if body.model is None and title is None:
+            raise HTTPException(400, "send model and/or title")
+        if title == "":
+            raise HTTPException(400, "empty title")
         try:
-            chat = await st.tutor.set_chat_model(ws, chat_id, body.model)
+            if body.model is not None:
+                chat = await st.tutor.set_chat_model(ws, chat_id, body.model)
+            if title is not None:
+                chat = await st.tutor.set_chat_title(ws, chat_id, title)
         except LookupError as e:
             raise HTTPException(404, str(e)) from e
         except ValueError as e:
             raise HTTPException(400, str(e)) from e
+        except Conflict:
+            raise HTTPException(409, "the chat is changing; try again") from None
         return chat.summary()
 
     # --- the learner's settings (usersettings.py) ---------------------------------------------------------------

@@ -41,7 +41,7 @@ Server → client events (`id: ""`), all with `{chat_id, turn_id}`:
 - `chat_title {chat_id, title}` (added 2026-12-05; no `turn_id`): the memory model named the chat after its first exchange (3–6 words; until then the title is the first message, cut short).
 Client → server `chat_stop {chat_id, turn_id}`.
 
-REST: `GET /api/p/{p}/chats` → `[{id, title, source?, model?, updated}]`; `GET /api/p/{p}/chats/{id}` → `{id, title, model?, messages: [...]}`; `POST /api/p/{p}/chats {source?, model?}` → new chat; `PATCH /api/p/{p}/chats/{id} {model}` → `{id, title, source?, model, updated}` (400 for a model not in the list). Since 2026-12-05 a new chat is only an id until its first `chat_send` (which writes it with that id): nothing is saved before, the list leaves out chats without a message, and `PATCH` on such an id only sets the default model for new chats. Storage: `chats/<id>.jsonl` in the workspace; the header line carries `model` (and `titled: true` once the memory model named it).
+REST: `GET /api/p/{p}/chats` → `[{id, title, source?, model?, updated}]`; `GET /api/p/{p}/chats/{id}` → `{id, title, model?, messages: [...]}`; `POST /api/p/{p}/chats {source?, model?}` → new chat; `PATCH /api/p/{p}/chats/{id} {model?, title?}` → `{id, title, source?, model, updated}` (400 for a model not in the list; `title` ≤ 120 chars, trimmed, non-empty, renames the chat: it counts as titled, so the memory model doesn't replace it, a running turn keeps it, and it is broadcast as `chat_title`; 404 for a chat not saved yet). Deleting a chat: §Rename, delete, undo. Since 2026-12-05 a new chat is only an id until its first `chat_send` (which writes it with that id): nothing is saved before, the list leaves out chats without a message, and `PATCH` on such an id only sets the default model for new chats. Storage: `chats/<id>.jsonl` in the workspace; the header line carries `model` (and `titled: true` once the memory model named it).
 
 ### Steering
 A `chat_send` for a chat whose turn is still running doesn't start a turn and doesn't stop the running one. Its message steers that turn:
@@ -76,6 +76,16 @@ Message shapes (added 2026-12-04 by the server build; everything beyond the orig
 - `suggestions`: quick replies; tapping one sends it as `text`.
 - `chat_error` codes: `not_configured` (message `Tutor not configured: add OPENROUTER_API_KEY`), `cost_cap`, `model_error`, `internal`. `chat_done` follows every turn that started, also after `chat_stop` (`stopped: true`) or an error. A `chat_send` while that chat is still answering steers the turn (§Steering). It no longer gets `busy`.
 - `GET /api/tutor` → `{configured, model, models: [{id, name, price_in, price_out, vision, tools}], memory_model, costs: {today, month, daily_cap, monthly_cap}, message}`. `model` is the default for new chats (the last pick). Prices are USD per million tokens, and any field the catalog doesn't know is `null`.
+
+## Rename, delete, undo (added 2026-12-05)
+Each of these is its own `you: …` commit right away (your other pending edits are committed first, separately) and sends `file_changed` for every path it touched (`sha: null` for a removed one). Errors: 400 bad path or body, 404 nothing there, 409 in the way; `{detail}` as elsewhere.
+- `POST /api/p/{p}/trash {paths: [str]}` → `{commit, message, files: [deleted paths]}`. A path ending in `/` means every file under it; missing paths are skipped, 404 if none matched. Message `you: deleted <paths>`. 409 if the tutor is answering in a chat being deleted (stop the turn first), if a book being deleted is still `processing`, or if an AI turn is writing one of the files.
+- `POST /api/p/{p}/restore {commit}` → `{commit, message, files}`: brings back every file that commit deleted (content from its parent) as `undo: <message> (<short sha>)`. This is the undo for `trash`, chats included (`/undo` never reverts `chats/`). 409 if one of the files exists again, or the commit deleted nothing.
+- `POST /api/p/{p}/move {from, to}` → `{commit, message, files: [{from, to}]}`: a file, or a folder when both end in `/` (every file under it). 404 if `from` is missing, 409 if `to` exists (or a file sits where a folder of `to` would go), 400 for a folder into itself. Message `you: renamed <from> → <to>`. The client rewrites links (and moves a note's ink files) itself; the undo of a move is the move back.
+- `PATCH /api/projects/{p} {title}` → `{id, title}`: rewrites `PROJECT.md`'s first `# ` line.
+- `PATCH /api/p/{p}/sources/{id} {title}` → the book's `source.json` without `sizes` (as in the list). Drops `title_from`, so extraction keeps your title instead of the PDF's.
+- **Deleting a book:** `trash` with `["sources/<id>/", "annotations/<id>.jsonl", "ink/<id>/", "bookmarks/<id>.json"]`; notes and maps that link to it stay. The PDF stays in the blob store, so `restore` brings the book back whole.
+- **Deleting a chat:** `trash` with `["chats/<id>.jsonl"]`.
 
 ## Client tools (server → the device that sent the chat message)
 Sent as server→client WebSocket requests (`hub.request`). The web app answers them on PC; on iPad the web panel forwards them over the bridge to the native reader and returns the result.
