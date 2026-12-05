@@ -19,11 +19,12 @@ import asyncio
 import contextlib
 import json
 import logging
+import re
 import secrets
 from dataclasses import dataclass
 
 from pydantic import BaseModel
-from pydantic_ai import Agent, AgentRunResultEvent
+from pydantic_ai import Agent, AgentRunResultEvent, SkipModelRequest
 from pydantic_ai.capabilities import AbstractCapability, ProcessHistory
 from pydantic_ai.messages import (
     ModelMessage,
@@ -41,12 +42,13 @@ from pydantic_ai.usage import UsageLimits
 
 from ..hub import Conn, ToolError
 from ..util import now_iso
+from ..workspace import Conflict
 from . import chats as chatmod
 from .ledger import CostCapReached, Ledger, responses_usage, run_cost
 from .links import link_pages
 from .models import Models
 from .pdf import Pdfs
-from .prompts import CONSOLIDATE, SYSTEM, VOICE
+from .prompts import CONSOLIDATE, SYSTEM, TITLE, VOICE
 from .quotes import display_text
 from .sandbox import Sandbox
 from .skills import load_skills, slash_command
@@ -80,12 +82,49 @@ class RecordResponses(AbstractCapability[Deps]):
 
     async def after_model_request(self, ctx, *, request_context, response):
         if ctx.deps is not None:
-            ctx.deps.responses.append(response)
+            d = ctx.deps
+            d.responses.append(response)
+            d.resp_tools_at = len(d.tools)
+            d.resp_taken = len(d.steering.taken) if d.steering is not None else 0
         return response
 
     @classmethod
     def get_serialization_name(cls) -> str | None:
         return None
+
+
+@dataclass
+class EndAfterReplies(AbstractCapability[Deps]):
+    """`suggest_replies` is the answer's last word: once the model has written text and then called it, the turn ends
+    there instead of asking the model again. Some models wrote their whole answer a second time after it (UI audit,
+    2026-12-05). The turn goes on when a call in that response failed, when the learner's steer is waiting, or when
+    nothing was written yet (replies offered before the answer)."""
+
+    async def before_model_request(self, ctx, request_context):
+        d = ctx.deps
+        if d is not None and should_end(d):
+            d.ended = True
+            raise SkipModelRequest(ModelResponse(parts=[TextPart(content=END_TEXT)]))
+        return request_context
+
+    @classmethod
+    def get_serialization_name(cls) -> str | None:
+        return None
+
+
+END_TEXT = " "  # the skipped request's stand-in answer (pydantic-ai refuses an empty one); never shown
+
+
+def should_end(d: Deps) -> bool:
+    calls = d.tools[d.resp_tools_at :]
+    if not any(c.get("name") == "suggest_replies" for c in calls):
+        return False
+    if any(c.get("status") != "done" for c in calls):
+        return False
+    st = d.steering
+    if st is not None and (st.inbox or len(st.taken) != d.resp_taken):
+        return False
+    return bool(d.text_offset and d.text_offset() > 0)
 
 
 @dataclass
@@ -106,7 +145,10 @@ class Tutor:
         self.sandbox = Sandbox(self.s)
         self.models = Models(self.s)
         self.agent: Agent[Deps, str] = Agent(
-            deps_type=Deps, tools=TOOLS, name="tutor", capabilities=[ProcessHistory(steer_processor), RecordResponses()]
+            deps_type=Deps,
+            tools=TOOLS,
+            name="tutor",
+            capabilities=[ProcessHistory(steer_processor), RecordResponses(), EndAfterReplies()],
         )
         self.model_override = None  # tests: a pydantic-ai TestModel / FunctionModel
         self.model_overrides: dict[str, object] = {}  # tests: per model id
@@ -181,7 +223,11 @@ class Tutor:
         await self.st.hub.broadcast(project, type_, payload)
 
     # ---------------------------------------------------------------------------------------------- chats (REST)
-    async def create_chat(self, ws, source: str | None = None, model: str | None = None) -> chatmod.Chat:
+    async def create_chat(
+        self, ws, source: str | None = None, model: str | None = None, save: bool = True
+    ) -> chatmod.Chat:
+        """A new chat. `save=False` (the chat panel's New chat) only hands out its id: the file is written by its
+        first `chat_send`, so chats nobody wrote in don't pile up."""
         title = "New chat"
         if source:
             got = ws.read(f"sources/{source}/source.json")
@@ -189,7 +235,8 @@ class Tutor:
                 raise LookupError(f"no source {source!r}")
             title = f"Chat: {json.loads(got[0]).get('title') or source}"[:80]
         chat = chatmod.Chat(id=chatmod.new_id(), title=title, source=source, model=self._pick(model))
-        await ws.put(chatmod.chat_path(chat.id), chat.dumps(), if_none_match="*")
+        if save:
+            await ws.put(chatmod.chat_path(chat.id), chat.dumps(), if_none_match="*")
         # starting a new chat is a good moment to consolidate the idle ones
         for (project, cid), h in list(self.idle.items()):
             if project == ws.project:
@@ -206,11 +253,15 @@ class Tutor:
         return self.models.default()
 
     async def set_chat_model(self, ws, chat_id: str, model: str) -> chatmod.Chat:
-        """The chat panel's model picker: the chat runs on `model` from its next turn; new chats default to it."""
+        """The chat panel's model picker: the chat runs on `model` from its next turn; new chats default to it. A chat
+        not saved yet (New chat, no message) only sets that default: its first chat_send carries the model."""
         if self.models.resolve(model) != model:
             raise ValueError(f"model not allowed: {model}")
         got = ws.read(chatmod.chat_path(chat_id))
         chat = chatmod.load(ws, chat_id) if got else None
+        if chat is None and got is None and re.fullmatch(chatmod.CHAT_ID_RE, chat_id):  # an id New chat handed out
+            self.models.remember(model)
+            return chatmod.Chat(id=chat_id, title="New chat", model=model)
         if chat is None:
             raise LookupError("no such chat")
         self.models.remember(model)
@@ -224,6 +275,8 @@ class Tutor:
         ws = self.st.workspace(conn.project)
         text = str(p.get("text") or "").strip()
         quotes = p.get("quotes") if isinstance(p.get("quotes"), list) else []
+        if not text and p.get("walkthrough") in WALK_LABELS:  # a step control press: a control event, no text needed
+            text = WALK_LABELS[p["walkthrough"]]
         if not text and not quotes:
             raise ToolError("bad_request", "chat_send needs text")
         if len(text) > 20_000:
@@ -351,6 +404,7 @@ class Tutor:
         stopped = False
         result = None
         unused: list[dict] = []
+        first = False  # the chat's first exchange: a title is written for it afterwards (title_chat)
 
         async def on_take(m: dict) -> tuple[int, int]:
             await self.emit(project, "chat_steer", {**base, "message": {k: v for k, v in m.items() if k != "type"}})
@@ -383,6 +437,8 @@ class Tutor:
                                     if m.get("role") == "assistant"), None)  # fmt: skip
                     if prev_wt and prev_wt.get("active"):
                         deps.walkthrough = dict(prev_wt)
+                        # Next / Back / End move the step here, not when the model remembers to call walkthrough_step
+                        walk_move(deps, user.get("walkthrough") or typed_walk(user["text"]))
                     deps.voice = bool(voice)
                     deps.view_state = await self._view_state(project, device, timeout=1.0 if voice else 3.0)
                     if deps.view_state:
@@ -408,6 +464,8 @@ class Tutor:
                     ) as events:
                         part_open = False
                         async for ev in events:
+                            if deps.ended and isinstance(ev, PartStartEvent | PartDeltaEvent):
+                                continue  # the turn ended after suggest_replies (EndAfterReplies)
                             if isinstance(ev, PartStartEvent) and isinstance(ev.part, TextPart):
                                 sep = "\n\n" if text_parts and text_parts[-1].strip() else ""
                                 text_parts.append(sep + ev.part.content)
@@ -453,13 +511,15 @@ class Tutor:
                             chat.entries.append(before)
                         chat.entries.append(tk.message)
                         t0, k0 = tk.text_at, tk.tools_at
-                    assistant["text"] = drop_repeat("".join(text_parts[t0:]).strip())
+                    assistant["text"] = "".join(text_parts[t0:]).strip()
                     if not assistant["text"] and not steering.taken and result is not None \
-                            and isinstance(result.output, str):  # fmt: skip
-                        assistant["text"] = result.output
+                            and isinstance(result.output, str) and not (deps and deps.ended):  # fmt: skip
+                        assistant["text"] = result.output.strip()
                     assistant["at"] = now_iso()
                     if tools[k0:]:
                         assistant["tools"] = tools[k0:]
+                    # text written again after a tool call (seen after suggest_replies) keeps one copy
+                    assistant["text"] = drop_repeat(assistant["text"], assistant.get("tools"))
                     with contextlib.suppress(Exception):
                         self._link_pages(ws, assistant, deps, user, chat)
                     if deps is not None:
@@ -470,8 +530,14 @@ class Tutor:
                                     assistant["skill_once"] = True
                         if deps.walkthrough:
                             assistant["walkthrough"] = deps.walkthrough
-                        if deps.suggestions:
-                            assistant["suggestions"] = deps.suggestions
+                        if user.get("walkthrough") and deps.walkthrough:
+                            # the control event's divider: "→ Step 2 · Title" (contract 11)
+                            user["to"] = dict(deps.walkthrough)
+                        suggestions = deps.suggestions or []
+                        if (deps.walkthrough or {}).get("active"):  # the step controls already offer these
+                            suggestions = [s for s in suggestions if not typed_walk(s)]
+                        if suggestions:
+                            assistant["suggestions"] = suggestions
                         turn.summary = _commit_summary(deps.actions, chat.title)
                     if stopped:
                         assistant["stopped"] = True
@@ -506,6 +572,8 @@ class Tutor:
                     latest = chatmod.load(ws, chat.id)  # the picker may have changed the model meanwhile
                     if latest is not None and latest.model:
                         chat.model = latest.model
+                    if latest is not None and latest.titled and not chat.titled:  # titled meanwhile (title_chat)
+                        chat.title, chat.titled = latest.title, True
                     await turn.put(chatmod.chat_path(chat.id), chat.dumps())
         except Exception as e:  # the commit itself failed
             log.exception("could not save the turn")
@@ -521,6 +589,8 @@ class Tutor:
             done["steers_unused"] = [{"id": m["id"], "text": m["text"]} for m in unused]
         await self.emit(project, "chat_done", done)
         self._schedule_consolidation(ws, chat.id)
+        if first and not error and not chat.titled and assistant.get("text"):
+            self.st.spawn(self.title_chat(ws, chat.id))
 
     def _link_pages(self, ws, assistant: dict, deps: Deps | None, user: dict, chat: chatmod.Chat) -> None:
         """Bare "p. 12" / "pp. 25–28" left in the answer become lh:// links to the book in view (or the chat's)."""
@@ -557,14 +627,7 @@ class Tutor:
             parts.append(f"## Active skill: {deps.skill}\nThese rules apply now (re-sent every turn):\n\n"
                          f"{skills[deps.skill].body}")  # fmt: skip
             if deps.walkthrough:
-                wt = deps.walkthrough
-                parts.append(f"Walkthrough state: step {wt.get('step')} of {wt.get('total')}"
-                             + (f" ({wt['title']})" if wt.get("title") else ""))  # fmt: skip
-                if wt.get("active") and isinstance(wt.get("step"), int) and wt["step"] < (wt.get("total") or 0):
-                    nxt = wt["step"] + 1
-                    parts.append(f'On "Next": step {nxt} now, in this turn: `navigate` to its passage, `highlight` '
-                                 f"its key sentence, explain briefly, `walkthrough_step` ({nxt} of {wt['total']}), "
-                                 "`suggest_replies`. Then stop.")  # fmt: skip
+                parts.append(walk_note(deps))
         srcs = []
         base = ws.root / "sources"
         if base.is_dir():
@@ -705,6 +768,10 @@ class Tutor:
         for m in msgs:
             if m["role"] == "user":
                 t = m["text"]
+                if m.get("walkthrough"):  # a step control press
+                    to = m.get("to") or {}
+                    t = f"[walkthrough: {m['walkthrough']}" + (f" → step {to['step']}" if to.get("active") else "") \
+                        + f"] {t}"  # fmt: skip
                 for q in m.get("quotes") or []:
                     t += "\n" + fence(q.get("quote", ""), kind="quote", source=q.get("source"), page=q.get("page"))
                 out.append(ModelRequest(parts=[UserPromptPart(content=t)]))
@@ -715,6 +782,72 @@ class Tutor:
                     text = (m["spoken"].strip() or "(nothing yet)") + " [the learner interrupted here]"
                 out.append(ModelResponse(parts=[TextPart(content=text)]))
         return out
+
+    # ---------------------------------------------------------------------------------------------- titles
+    def _title_model(self):
+        """The memory model, for chat titles. None in tests that script only the tutor (their titles stay put)."""
+        if self.memory_model_override is not None:
+            return self.memory_model_override
+        if self.model_override is not None or self.model_overrides or not self.configured:
+            return None
+        try:
+            return self.model(self.s.tutor_memory_model)
+        except NotConfigured:
+            return None
+
+    async def title_chat(self, ws, chat_id: str) -> str | None:
+        """After a chat's first exchange: the memory model writes a 3-6 word title (in place of the first message cut
+        short), one `ai: chat title …` commit, broadcast as `chat_title {chat_id, title}`. None if it can't."""
+        model = self._title_model()
+        chat = chatmod.load(ws, chat_id)
+        if model is None or chat is None or chat.titled:
+            return None
+        msgs = chat.messages
+        user = next((m for m in msgs if m.get("role") == "user"), None)
+        answer = next((m for m in msgs if m.get("role") == "assistant" and m.get("text")), None)
+        if user is None or answer is None:
+            return None
+        try:
+            self.ledger.check()
+        except CostCapReached:
+            return None
+        quoted = "".join(f"\n> {q.get('quote', '')[:300]}" for q in user.get("quotes") or [])
+        transcript = f"LEARNER: {user.get('text', '')[:1500]}{quoted}\n\nTUTOR: {answer['text'][:2000]}"
+        settings: dict = {"max_tokens": 400}
+        if self.memory_model_override is None and "openrouter.ai" in self.s.tutor_base_url:
+            settings.update({"openrouter_usage": {"include": True}, "openrouter_reasoning": {"enabled": False}})
+        try:
+            res = await Agent(instructions=TITLE, name="title").run(
+                fence(transcript, kind="chat"), model=model, model_settings=settings
+            )
+        except Exception:
+            log.exception("chat title failed")
+            return None
+        with contextlib.suppress(Exception):
+            cost, how = run_cost(res.all_messages(), res.usage, *self.models.prices(self.s.tutor_memory_model))
+            self.ledger.add({"project": ws.project, "chat": chat_id, "kind": "title",
+                             "model": self.s.tutor_memory_model, "requests": res.usage.requests,
+                             "input_tokens": res.usage.input_tokens, "output_tokens": res.usage.output_tokens,
+                             "cost": cost, "cost_source": how})  # fmt: skip
+        title = clean_title(res.output if isinstance(res.output, str) else "")
+        if not title:
+            return None
+        for _ in range(3):  # a turn may write the file meanwhile: write on top of the latest version
+            got = ws.read(chatmod.chat_path(chat_id))
+            if got is None:
+                return None
+            chat = chatmod.parse(chat_id, got[0])
+            if chat.titled:
+                return None
+            chat.title, chat.titled = title, True
+            try:
+                async with ws.ai_turn(f"chat title: {title}") as turn:
+                    await turn.put(chatmod.chat_path(chat_id), chat.dumps(), if_match=got[1])
+            except Conflict:
+                continue
+            await self.emit(ws.project, "chat_title", {"chat_id": chat_id, "title": title})
+            return title
+        return None
 
     # ---------------------------------------------------------------------------------------------- memory
     def _schedule_consolidation(self, ws, chat_id: str) -> None:
@@ -857,15 +990,119 @@ def visible_lines(raw: str, boxes: list, y0: float, y1: float) -> list[str]:
     return out
 
 
-def drop_repeat(text: str) -> str:
-    """An answer whose last paragraphs repeat the ones just before them, word for word, keeps one copy. Some models
-    write their text again after a tool call (seen in evals after `suggest_replies`)."""
-    paras = [p for p in text.split("\n\n")]
+REPEAT_MIN_CHARS = 40  # shorter text after a tool call is never taken for a repeat
+REPEAT_COVERAGE = 0.7  # this share of the text after a call found again before it makes it a repeat
+REPEAT_BLOCK = 12  # matching runs shorter than this many characters don't count
+
+
+def _norm_text(s: str) -> str:
+    return " ".join(s.lower().split())
+
+
+def repeat_share(tail: str, head: str) -> float:
+    """How much of `tail` (normalized) is found again in `head`, in runs of at least REPEAT_BLOCK characters."""
+    from difflib import SequenceMatcher
+
+    t, h = _norm_text(tail), _norm_text(head)
+    if not t or not h:
+        return 0.0
+    sm = SequenceMatcher(None, h, t, autojunk=False)
+    got = sum(b.size for b in sm.get_matching_blocks() if b.size >= REPEAT_BLOCK)
+    return got / len(t)
+
+
+def drop_repeat(text: str, tools: list[dict] | None = None) -> str:
+    """Text written again after a tool call keeps one copy: some models wrote their answer, called a tool (mostly
+    `suggest_replies`) and wrote it again, word for word or nearly (evals; UI audit 2026-12-05). `tools[].offset`
+    says where the calls sit in `text`; text after a call that is mostly found before it is dropped. Without
+    offsets, trailing paragraphs that repeat the ones just before them, word for word, are dropped."""
+    offs = [c.get("offset") for c in tools or []]
+    offsets = sorted({o for o in offs if isinstance(o, int) and 0 < o < len(text)})
+    for o in offsets:
+        tail = text[o:]
+        if len(tail.strip()) >= REPEAT_MIN_CHARS and repeat_share(tail, text[:o]) >= REPEAT_COVERAGE:
+            return text[:o].rstrip()
+    paras = text.split("\n\n")
     norm = [" ".join(p.split()) for p in paras]
     for k in range(len(paras) // 2, 0, -1):
         if norm[-k:] == norm[-2 * k : -k] and any(norm[-k:]):
             return "\n\n".join(paras[:-k]).strip()
     return text
+
+
+# ---------------------------------------------------------------------------------------------- walkthrough steps
+WALK_LABELS = {"next": "Next", "prev": "Back", "exit": "End walkthrough"}  # chat_send `walkthrough` without text
+_TYPED_WALK = {
+    "next": "next", "next step": "next", "continue": "next", "go on": "next", "next please": "next",
+    "back": "prev", "previous": "prev", "previous step": "prev", "go back": "prev",
+    "stop": "exit", "exit": "exit", "end walkthrough": "exit", "end the walkthrough": "exit",
+    "stop the walkthrough": "exit",
+}  # fmt: skip
+
+
+def typed_walk(text: str) -> str | None:
+    """A message that is just a step control in words ("next", "Back", "end walkthrough"): its action, else None."""
+    t = " ".join((text or "").lower().replace("→", " ").split()).strip(" .!›>")
+    return _TYPED_WALK.get(t)
+
+
+def walk_move(d: Deps, action: str | None) -> None:
+    """The learner's Next / Back / End on an active walkthrough moves the step now, on the server: the turn is that
+    step whether or not the model calls `walkthrough_step` (and a call with another number is corrected). Next on
+    the last step, and End, finish it ("end": `walkthrough_step` is refused)."""
+    wt = d.walkthrough or {}
+    if action not in ("next", "prev", "exit") or not wt.get("active"):
+        return
+    try:
+        step = max(1, int(wt.get("step") or 1))
+        total = max(step, int(wt.get("total") or step))
+    except (TypeError, ValueError):
+        return
+    d.walk_action = action
+    if action == "exit" or (action == "next" and step >= total):
+        d.walkthrough = {"active": False, "step": step, "total": total}
+        d.walk_forced = "end"
+        return
+    new = step + 1 if action == "next" else max(1, step - 1)
+    d.walkthrough = {"active": True, "step": new, "total": total}
+    if new == step and wt.get("title"):
+        d.walkthrough["title"] = wt["title"]
+    d.walk_forced = d.step_marked = new
+
+
+def walk_note(d: Deps) -> str:
+    """The walkthrough part of the instructions: where it stands and what this turn must do."""
+    wt = d.walkthrough or {}
+    step, total = wt.get("step"), wt.get("total")
+    replies = '`suggest_replies` last (not "Next" or "Back": the step controls offer them)'
+    if d.walk_forced == "end" and d.walk_action == "next":
+        return (f"Walkthrough state: the learner pressed Next on the last step ({step} of {total}): finish it now as "
+                "the skill says (the idea to keep in one or two sentences, `walkthrough_end`, the closing suggested "
+                "replies). No new step.")  # fmt: skip
+    if d.walk_forced == "end":
+        return (f"Walkthrough state: the learner ended the walkthrough at step {step} of {total}: call "
+                "`walkthrough_end` and `clear_annotations`, and say in one line where you stopped.")  # fmt: skip
+    if isinstance(d.walk_forced, int):
+        how = "pressed Next" if d.walk_action == "next" else "pressed Back (show it again, from another angle)"
+        return (f"Walkthrough state: step {step} of {total}. The learner {how}, so this turn is step {step}: "
+                f"`navigate` to its passage, `highlight` its key sentence, explain briefly, `walkthrough_step` "
+                f"({step} of {total}, with its title), one check question, then {replies}. Then stop.")  # fmt: skip
+    title = f" ({wt['title']})" if wt.get("title") else ""
+    if not wt.get("active"):
+        return f"Walkthrough state: ended at step {step} of {total}{title}."
+    return (f"Walkthrough state: step {step} of {total}{title}. The learner is still on this step: answer them and "
+            f"stay on it (if you call `walkthrough_step`, it is step {step}); {replies}.")  # fmt: skip
+
+
+def clean_title(s: str) -> str:
+    """The memory model's chat title: one line, no quotes or final period, at most 8 words and 60 characters."""
+    t = " ".join((s or "").strip().splitlines()[0].split()) if (s or "").strip() else ""
+    t = t.removeprefix("Title:").strip().strip("\"'“”‘’*`").rstrip(".").strip()
+    words = t.split()
+    if not words:
+        return ""
+    t = " ".join(words[:8])
+    return t if len(t) <= 60 else t[:59].rsplit(" ", 1)[0] + "…"
 
 
 def reasoning_effort(spec: str, model: str) -> str | None:
@@ -883,8 +1120,6 @@ def reasoning_effort(spec: str, model: str) -> str | None:
 
 
 def _valid_chat_id(s: str) -> bool:
-    import re
-
     return bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", s))
 
 

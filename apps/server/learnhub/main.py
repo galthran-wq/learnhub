@@ -515,7 +515,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def new_chat(project: str, body: ChatIn | None = None, _: Session = auth):
         ws = ws_of(project)
         try:
-            chat = await st.tutor.create_chat(ws, (body.source if body else None) or None, body.model if body else None)
+            # not saved yet: the first chat_send writes it (no empty chats)
+            chat = await st.tutor.create_chat(
+                ws, (body.source if body else None) or None, body.model if body else None, save=False
+            )
         except LookupError as e:
             raise HTTPException(400, str(e)) from e
         return chat.summary()
