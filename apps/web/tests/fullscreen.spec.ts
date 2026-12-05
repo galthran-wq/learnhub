@@ -55,7 +55,7 @@ test("full screen: F hides the chrome, the control opens the floating tutor, Esc
   await page.keyboard.press("Escape");
   await expect(page.locator("#workspace")).not.toHaveAttribute("data-fullscreen", "");
   await expect(page.locator("#tabbar")).toBeVisible();
-  await expect(page.locator("[data-pane-bar]")).toBeVisible();
+  await expect(page.locator("[data-reader-chrome]")).toHaveCount(1);
   await expect(page.locator("#tutor")).toHaveAttribute("data-chat-mode", "docked");
 
   // the palette command and the exit control

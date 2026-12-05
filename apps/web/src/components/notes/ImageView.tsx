@@ -28,10 +28,10 @@ export function ImageView({ node, updateAttributes, selected, editor }: NodeView
           ))}
         </div>
       )}
-      {editable && <div onPointerDown={resize} data-resize="" title="Drag to resize" className={cn("absolute -right-1.5 bottom-6 h-10 w-3 cursor-ew-resize rounded-full border-2 border-white bg-indigo-500 shadow transition-opacity", selected ? "opacity-100" : "opacity-0")} />}
+      {editable && <div onPointerDown={resize} data-resize="" title="Drag to resize" className={cn("absolute -right-1.5 bottom-6 h-10 w-3 cursor-ew-resize rounded-full border-2 border-white bg-accent shadow transition-opacity", selected ? "opacity-100" : "opacity-0")} />}
       {(alt || (selected && editable)) && (
         <input value={alt ?? ""} placeholder="Add a caption" readOnly={!editable} onChange={(e) => updateAttributes({ alt: e.target.value })} onKeyDown={(e) => e.stopPropagation()}
-          className="mt-1 w-full bg-transparent text-center text-[13px] text-stone-500 outline-none placeholder:text-stone-300" />
+          className="mt-1 w-full bg-transparent text-center text-ui text-stone-500 outline-none placeholder:text-stone-300" />
       )}
     </NodeViewWrapper>
   );

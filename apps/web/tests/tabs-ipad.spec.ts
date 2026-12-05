@@ -51,8 +51,9 @@ test("iPad: tap to open and switch tabs, long-press menu, touch-sized bar, float
   await page.locator('[data-tab-menu] [data-menu="split"]').tap();
   await expect(page.locator("[data-pane]")).toHaveCount(2);
   await expect(page.locator('[data-pane="1"]')).toHaveAttribute("data-pane-kind", "note");
-  // the split's controls are on the divider and visible without hover
-  await expect(page.locator("#pane-divider [data-close-pane]")).toBeVisible();
+  // the split's controls are on the divider: a tap on it shows them
+  await page.locator("#pane-divider").tap();
+  await expect(page.locator("#pane-divider")).toHaveAttribute("data-handle", "");
   await page.screenshot({ path: `${SCREENS}/tabs-ipad-${info.project.name}.png` });
   await page.locator("#pane-divider [data-close-pane]").tap();
   await expect(page.locator("[data-pane]")).toHaveCount(1);

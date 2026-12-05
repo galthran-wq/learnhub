@@ -24,15 +24,15 @@ export function Login({ onDone }: { onDone: () => void }) {
   return (
     <div className="flex h-full items-center justify-center bg-stone-50 px-4">
       <form onSubmit={submit} className="w-full max-w-[340px] rounded-2xl border border-stone-200 bg-white p-7 shadow-sm" id="login-form">
-        <h1 className="text-xl font-semibold tracking-tight">learnhub</h1>
-        <p className="mb-6 mt-1 text-[13px] text-stone-500">Log in to continue.</p>
-        <label className="mb-1 block text-[12.5px] font-medium text-stone-600" htmlFor="password">Password</label>
+        <h1 className="text-section font-semibold tracking-tight">learnhub</h1>
+        <p className="mb-6 mt-1 text-ui text-stone-500">Log in to continue.</p>
+        <label className="mb-1 block text-meta font-medium text-stone-600" htmlFor="password">Password</label>
         <input id="password" type="password" autoComplete="current-password" required autoFocus value={password} onChange={(e) => setPassword(e.target.value)}
-          className="mb-4 h-10 w-full rounded-lg border border-stone-200 px-3 text-[14px] focus:border-indigo-400 focus:outline-none" />
-        <label className="mb-1 block text-[12.5px] font-medium text-stone-600" htmlFor="totp">Code from the authenticator app</label>
+          className="mb-4 h-10 w-full rounded-lg border border-stone-200 px-3 text-ui focus:border-accent-line focus:outline-none" />
+        <label className="mb-1 block text-meta font-medium text-stone-600" htmlFor="totp">Code from the authenticator app</label>
         <input id="totp" inputMode="numeric" autoComplete="one-time-code" placeholder="123456" value={totp} onChange={(e) => setTotp(e.target.value)}
-          className="mb-5 h-10 w-full rounded-lg border border-stone-200 px-3 text-[14px] tracking-widest tabular-nums focus:border-indigo-400 focus:outline-none" />
-        {error && <p className="mb-3 text-[13px] text-red-600" role="alert">{error}</p>}
+          className="mb-5 h-10 w-full rounded-lg border border-stone-200 px-3 text-ui tracking-widest tabular-nums focus:border-accent-line focus:outline-none" />
+        {error && <p className="mb-3 text-ui text-red-600" role="alert">{error}</p>}
         <Button type="submit" variant="default" className="h-10 w-full" disabled={busy || !password}>{busy ? "Logging in…" : "Log in"}</Button>
       </form>
     </div>

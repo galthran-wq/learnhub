@@ -86,7 +86,7 @@ test("lh:// links in a note are chips that open the passage, with a back pill", 
 test("expand a highlight's comment into a note pinned to the passage", async ({ page }, info) => {
   await page.goto(`/p/${project}/read/${source}`);
   await selectText(page, 1, "magical things a program can do");
-  await page.click("#sel-highlight");
+  await page.click("#sel-comment");
   await page.fill("#comment-input", "Why magical?");
   await page.click("#expand-note");
   await expect(page.locator("#note-title")).toHaveValue("Note on p. 1");
@@ -104,6 +104,8 @@ test("expand a highlight's comment into a note pinned to the passage", async ({ 
   await page.click("#return-go");
   await expect(page.locator(`[data-note-card="${path}"]`)).toBeVisible();
   await page.screenshot({ path: `${SCREENS}/expand-${info.project.name}.png` });
-  await page.locator(`[data-note-card="${path}"]`).click();
+  const card = page.locator(`[data-note-card="${path}"]`);
+  await card.click();
+  if (await card.getAttribute("data-marker")) await page.getByRole("button", { name: "Open note" }).click(); // a margin marker opens a small card first
   await expect(page.locator("#note-title")).toHaveValue("Note on p. 1");
 });

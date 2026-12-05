@@ -1,7 +1,7 @@
 // Split view (spec 12): two tabs side by side from a tab's menu, the divider, swapping, links into the other side,
 // the layout remembered per project; and the docked tutor panel's width.
 import { expect, test } from "@playwright/test";
-import { newProject, paletteOpen, putFile, SCREENS, uploadBook } from "./env";
+import { newProject, paletteOpen, putFile, SCREENS, uploadBook, zoomOf } from "./env";
 
 let project = "";
 let source = "";
@@ -68,7 +68,7 @@ test("tutor panel: drag its left edge to resize, clamped, remembered, double-cli
   const panel = page.locator("#tutor");
   const width = async () => Math.round((await panel.boundingBox())!.width);
   await expect.poll(width).toBe(380);
-  const zoom0 = await page.locator("[data-zoom-label]").textContent();
+  const zoom0 = await zoomOf(page);
 
   // a visible handle on hover
   const handle = page.locator("#chat-resize");
@@ -88,7 +88,7 @@ test("tutor panel: drag its left edge to resize, clamped, remembered, double-cli
   await drag(-200);
   await expect.poll(async () => Math.abs((await width()) - 580)).toBeLessThan(4);
   // the reader (fit width) reflows
-  await expect(page.locator("[data-zoom-label]")).not.toHaveText(zoom0!);
+  await expect.poll(() => zoomOf(page)).not.toBe(zoom0);
   // max 60% of the window, min 320 px
   await drag(-2000);
   await expect.poll(width).toBe(Math.round(page.viewportSize()!.width * 0.6));

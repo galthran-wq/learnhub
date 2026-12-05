@@ -1,7 +1,9 @@
-// The conversation with the tutor, written like a document rather than a messenger (ui-v3): no bubbles for the
-// tutor, quote cards with page chips, a quote tray, New chat and the chat list. PC: the side panel; iPad: a panel route.
+// The conversation with the tutor, written like a document rather than a messenger: no bubbles for the tutor, quote
+// cards with page chips, a quote tray. ui-v4 header: ‹ Chats, the title, new chat, close (floating adds dock and
+// minimise). The model chip (with today's spend) and the voice button sit by the composer. In iPad portrait (or any
+// window under 900 px) the docked tutor is a bottom sheet over the book. PC: the side panel; iPad shell: a panel route.
 import { useEffect, useRef, useState } from "react";
-import { ArrowUp, AudioLines, ChevronDown, ChevronLeft, ChevronRight, History, MessageSquare, Mic, Minus, PanelRight, PictureInPicture2, Square, SquarePen, X } from "lucide-react";
+import { ArrowUp, AudioLines, ChevronDown, ChevronLeft, ChevronRight, Ellipsis, History, MessageSquare, MessageSquarePlus, Mic, Minus, PanelRight, Pencil, PictureInPicture2, Square, SquarePen, Trash2, X } from "lucide-react";
 import { chat, chatModel, errorText, loadChats, newChat, openChat, removeQuote, send, setChatOpen, setModel, showChat, stop, takeRestore, walkStep, type ChatMsg, type ChatQuote, type ToolLine, type TutorModel } from "@/lib/chat";
 import { coarse, device, isIpad } from "@/lib/host";
 import { openTarget, openUrl } from "@/lib/open";
@@ -12,7 +14,11 @@ import { bumpMarks, chatDock, FLOAT_MIN_H, FLOAT_MIN_W, setChatMin, setFloatRect
 import { keyLabel } from "@/lib/commands";
 import { cn, shortDate, trunc } from "@/lib/utils";
 import { clearCallError, loadVoiceConfig, startCall, voice } from "@/lib/voice";
-import { Button, Tip } from "../ui";
+import { deleteWithUndo, renameChat } from "@/lib/manage";
+import { shownTabs, useLayout } from "@/lib/workspace";
+import { pageLabel } from "@/lib/labels";
+import { Button, Menu, prompt, Tip } from "../ui";
+import { Quote } from "../reader/Side";
 import { Markdown } from "./Markdown";
 import { interleave, ToolGroup } from "./ToolCalls";
 import { CallDock } from "./VoiceOrb";
@@ -41,6 +47,8 @@ export function ChatPanel({ project, variant = "side", floating = false }: { pro
   const turn = id ? s.turns[id] : undefined;
   const title = (id && s.chats?.find((c) => c.id === id)?.title) || "New chat";
   const v = useStore(voice);
+  const layout = useLayout();
+  const readerShown = variant === "side" && shownTabs(layout).some((t) => t.view.kind === "source"); // the step pill is there
   const inCall = v.status !== "idle" && v.status !== "error";
 
   useEffect(() => { void loadChats(); void loadVoiceConfig(); }, []);
@@ -121,6 +129,24 @@ export function ChatPanel({ project, variant = "side", floating = false }: { pro
   }, [marks.seq]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const close = () => (fullscreen ? setFsChat(false) : setChatOpen(false));
+  // narrow windows (iPad portrait): a bottom sheet with a grabber; drag it to resize, down to close
+  const [sheet, setSheet] = useState(() => innerWidth < 900);
+  useEffect(() => { const r = () => setSheet(innerWidth < 900); addEventListener("resize", r); return () => removeEventListener("resize", r); }, []);
+  const asSheet = variant === "side" && !fl && sheet;
+  const [sheetH, setSheetH] = useState(() => Math.round(innerHeight * 0.48));
+  const dragSheet = (e: React.PointerEvent) => {
+    e.preventDefault();
+    const y0 = e.clientY, h0 = sheetH;
+    const move = (ev: PointerEvent) => setSheetH(Math.max(160, Math.min(innerHeight - 80, h0 - (ev.clientY - y0))));
+    const up = (ev: PointerEvent) => { removeEventListener("pointermove", move); removeEventListener("pointerup", up); if (h0 - (ev.clientY - y0) < 140) close(); };
+    addEventListener("pointermove", move); addEventListener("pointerup", up);
+  };
+  const chatMenu = (c: { id: string; title: string }) => [
+    { label: "Rename", icon: <Pencil />, id: "rename-chat", onSelect: async () => { const t = await prompt({ title: "Rename chat", value: c.title }); if (t && t !== c.title) { try { await renameChat(project, c.id, t); await loadChats(); } catch (e) { toast(`Could not rename: ${(e as Error).message}`); } } } },
+    "-" as const,
+    { label: "Delete", icon: <Trash2 />, danger: true, id: "delete-chat", onSelect: () => void deleteWithUndo(project, [`chats/${c.id}.jsonl`], c.title || "Untitled chat", () => { if (chat.get().activeId === c.id) void newChat(); void loadChats(); }) },
+  ];
+  const startNew = () => { void newChat(); setHistory(false); setTimeout(() => input.current?.focus(), 50); };
   const busy = !!turn;
   const resize = ["n", "s", "e", "w", "ne", "nw", "se", "sw"];
   const rcls: Record<string, string> = {
@@ -132,80 +158,89 @@ export function ChatPanel({ project, variant = "side", floating = false }: { pro
     <>
     {fl && dock.min && (
       <button id="chat-pill" data-chat-pill onClick={() => setChatMin(false)} aria-label="Restore the tutor"
-        className="card-in fixed z-[55] flex items-center gap-2 rounded-full border border-stone-200 bg-white py-2 pl-3 pr-3.5 text-[13px] font-medium text-stone-800 shadow-lg hover:bg-stone-50"
+        className="card-in fixed z-[55] flex items-center gap-2 rounded-full border border-stone-200 bg-white py-2 pl-3 pr-3.5 text-ui font-medium text-stone-800 shadow-lg hover:bg-stone-50"
         style={{ left: dock.x + dock.w, top: dock.y, transform: "translateX(-100%)" }}>
         <MessageSquare className="size-4 text-stone-500" />Tutor
-        {busy && <span className="size-1.5 animate-pulse rounded-full bg-indigo-500" aria-label="Answering" />}
-        {s.walk && <span className="tabular-nums text-stone-400">{s.walk.step}/{s.walk.total}</span>}
+        {busy && <span className="size-1.5 animate-pulse rounded-full bg-accent" aria-label="Answering" />}
+        {s.walk && <span className="tabular-nums text-stone-500">{s.walk.step}/{s.walk.total}</span>}
       </button>
     )}
     <aside id="tutor" data-chat-panel data-chat-mode={variant === "side" ? (fl ? "floating" : "docked") : undefined}
-      style={fl ? { left: dock.x, top: dock.y, width: dock.w, height: dock.h } : variant === "side" ? { "--chat-w": `${width}px` } as React.CSSProperties : undefined}
+      data-sheet={asSheet ? "" : undefined}
+      style={fl ? { left: dock.x, top: dock.y, width: dock.w, height: dock.h } : asSheet ? { height: sheetH } : variant === "side" ? { "--chat-w": `${width}px` } as React.CSSProperties : undefined}
       className={cn("flex flex-col bg-white",
-        fl ? cn("fixed z-[55] rounded-2xl border border-stone-200 shadow-[0_24px_64px_-12px_rgba(0,0,0,0.28)]", dock.min && "hidden", anim && "transition-[left,top] duration-300 ease-out")
-          : variant === "side" ? "relative h-full w-[var(--chat-w)] shrink-0 border-l border-stone-200 max-lg:absolute max-lg:inset-y-0 max-lg:right-0 max-lg:z-40 max-lg:w-[360px] max-lg:shadow-2xl" : "relative h-full w-full")}>
+        fl ? cn("fixed z-[55] rounded-2xl shadow-[var(--sh-lg)]", dock.min && "hidden", anim && "transition-[left,top] duration-300 ease-out")
+          : asSheet ? "card-in absolute inset-x-0 bottom-0 z-40 rounded-t-[18px] shadow-[0_-12px_40px_-8px_rgba(28,25,23,.25)]"
+          : variant === "side" ? "relative h-full w-[var(--chat-w)] shrink-0 border-l border-stone-200" : "relative h-full w-full")}>
+      {asSheet && <div role="separator" aria-label="Resize the tutor" data-sheet-grabber onPointerDown={dragSheet} className="flex h-5 shrink-0 cursor-ns-resize items-center justify-center" style={{ touchAction: "none" }}><span className="h-1 w-10 rounded-full bg-stone-300" /></div>}
       {fl && resize.map((k) => <div key={k} data-resize={k} onPointerDown={(e) => gesture(e, k)} className={cn("absolute z-40", rcls[k], coarse && (k.length === 2 ? "!size-7" : k === "n" || k === "s" ? "!h-4" : "!w-4"))} style={{ touchAction: "none" }} />)}
-      {variant === "side" && !fl && (
+      {variant === "side" && !fl && !asSheet && (
         <div role="separator" aria-orientation="vertical" aria-label="Resize the tutor panel" id="chat-resize" onPointerDown={startResize} onDoubleClick={() => setWidth(CHAT_W)}
           title="Drag to resize, double-click to reset"
           className="group absolute inset-y-0 -left-1.5 z-30 w-3 cursor-col-resize max-lg:hidden">
-          <span className="absolute inset-y-0 left-[5px] w-[2px] bg-transparent transition-colors group-hover:bg-indigo-300 group-active:bg-indigo-400" />
+          <span className="absolute inset-y-0 left-[5px] w-[2px] bg-transparent transition-colors group-hover:bg-accent-line group-active:bg-accent-line" />
         </div>
       )}
-      <div className={cn("flex h-12 shrink-0 items-center gap-1 border-b border-stone-200 px-2", fl && "cursor-grab rounded-t-2xl active:cursor-grabbing")}
+      <div className={cn("flex shrink-0 items-center gap-0.5 border-b border-stone-200 px-2", coarse ? "h-14" : "h-12", fl && "cursor-grab rounded-t-2xl active:cursor-grabbing")}
         data-chat-header onPointerDown={fl ? (e) => gesture(e, "move") : undefined} style={fl ? { touchAction: "none" } : undefined}>
         {history ? (
-          <><Button size="icon-sm" onClick={() => setHistory(false)} aria-label="Back to the chat"><ChevronLeft /></Button><span className="font-medium">All chats</span></>
+          <><Button size="sm" onClick={() => setHistory(false)} aria-label="Back to the chat" className="px-1.5 text-stone-700"><ChevronLeft />Chat</Button><span className="pl-1 font-semibold text-stone-900">All chats</span></>
         ) : (
-          <><Tip label="All chats"><Button size="icon-sm" id="chat-history" onClick={() => { setHistory(true); void loadChats(); }} aria-label="All chats"><History /></Button></Tip>
-            <span className="min-w-0 truncate pl-1 font-medium" id="chat-title">{title}</span></>
+          <><Tip label="All chats"><Button size="sm" id="chat-history" onClick={() => { setHistory(true); void loadChats(); }} aria-label="All chats" className="shrink-0 px-1.5 font-normal text-stone-700"><ChevronLeft />Chats</Button></Tip>
+            <span className="min-w-0 truncate pl-1.5 font-semibold text-stone-900" id="chat-title">{title}</span></>
         )}
         <div className="flex-1" />
-        {!history && (s.tutor?.models?.length ?? 0) > 1 && <ModelPicker models={s.tutor!.models!} value={chatModel(s, id)} onChange={(m) => void setModel(m)} />}
-        {fl
-          ? <Tip label="New chat"><Button size="icon-sm" id="new-chat" aria-label="New chat" onClick={() => { void newChat(); setHistory(false); setTimeout(() => input.current?.focus(), 50); }}><SquarePen /></Button></Tip>
-          : <Button size="sm" id="new-chat" onClick={() => { void newChat(); setHistory(false); setTimeout(() => input.current?.focus(), 50); }}><SquarePen />New chat</Button>}
-        {variant === "side" && !fullscreen && (
-          <Tip label={`${fl ? "Dock to the side" : "Float over the page"}  ${keyLabel("Alt+J")}`}>
-            <Button size="icon-sm" id="chat-dock" aria-label={fl ? "Dock the tutor" : "Float the tutor"} onClick={toggleDock} className="text-stone-400">{fl ? <PanelRight /> : <PictureInPicture2 />}</Button>
+        <Tip label="New chat"><Button size="icon-sm" id="new-chat" aria-label="New chat" onClick={startNew} className="shrink-0"><MessageSquarePlus /></Button></Tip>
+        {variant === "side" && !fullscreen && !asSheet && fl && (
+          <Tip label="Dock to the side" keys="Alt+J">
+            <Button size="icon-sm" id="chat-dock" aria-label="Dock the tutor" onClick={toggleDock} className="shrink-0 text-stone-500"><PanelRight /></Button>
           </Tip>
         )}
-        {fl && <Tip label="Minimise"><Button size="icon-sm" id="chat-min" aria-label="Minimise the tutor" onClick={() => setChatMin(true)} className="text-stone-400"><Minus /></Button></Tip>}
-        {variant === "side" && <Button size="icon-sm" onClick={close} aria-label="Close tutor"><X /></Button>}
+        {variant === "side" && !fullscreen && !asSheet && !fl && (
+          <Tip label="Float over the page" keys="Alt+J">
+            <Button size="icon-sm" id="chat-dock" aria-label="Float the tutor" onClick={toggleDock} className="shrink-0 text-stone-500 max-xl:hidden"><PictureInPicture2 /></Button>
+          </Tip>
+        )}
+        {fl && <Tip label="Minimise"><Button size="icon-sm" id="chat-min" aria-label="Minimise the tutor" onClick={() => setChatMin(true)} className="shrink-0 text-stone-500"><Minus /></Button></Tip>}
+        {variant === "side" && <Tip label="Close" keys="T"><Button size="icon-sm" onClick={close} aria-label="Close tutor" className="shrink-0"><X /></Button></Tip>}
       </div>
 
       {history ? (
         <div className="min-h-0 flex-1 overflow-auto p-2" id="chat-list">
           {(s.chats ?? []).map((c) => (
-            <button key={c.id} data-chat={c.id} onClick={() => { void openChat(c.id); setHistory(false); }}
-              className={cn("flex w-full items-baseline gap-3 rounded-lg px-3 py-2.5 text-left hover:bg-stone-50", c.id === id && "bg-stone-100 hover:bg-stone-100")}>
-              <span className="min-w-0 flex-1">
-                <span className="block truncate text-[13.5px] font-medium text-stone-800">{c.title || "Untitled chat"}</span>
-                {c.source && <span className="block truncate text-[12.5px] text-stone-500">{srcTitle(c.source) ?? c.source}</span>}
-              </span>
-              {c.updated && <span className="shrink-0 text-[12px] tabular-nums text-stone-400">{shortDate(Date.parse(c.updated))}</span>}
-            </button>
+            <div key={c.id} className={cn("group flex items-center rounded-lg hover:bg-stone-50", c.id === id && "bg-stone-100 hover:bg-stone-100")}>
+              <button data-chat={c.id} onClick={() => { void openChat(c.id); setHistory(false); }} className="flex min-w-0 flex-1 items-baseline gap-3 py-2.5 pl-3 text-left">
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-ui font-medium text-stone-900">{c.title || "Untitled chat"}</span>
+                  {c.source && <span className="block truncate text-meta text-stone-500">{srcTitle(c.source) ?? c.source}</span>}
+                </span>
+                {c.updated && <span className="shrink-0 text-meta tabular-nums text-stone-500">{shortDate(Date.parse(c.updated))}</span>}
+              </button>
+              <Menu align="end" width={200} label={`${c.title}: more`} items={chatMenu(c)} trigger={
+                <button aria-label="More" data-chat-more={c.id} className={cn("mx-1 grid shrink-0 place-items-center rounded-md text-stone-500 hover:bg-stone-900/5 hover:text-stone-900 data-[state=open]:opacity-100", coarse ? "size-11" : "size-7 opacity-0 focus-visible:opacity-100 group-hover:opacity-100")}><Ellipsis className="size-4" /></button>
+              } />
+            </div>
           ))}
-          {s.chats?.length === 0 && <div className="px-3 py-4 text-[13px] text-stone-500">No chats yet.</div>}
+          {s.chats?.length === 0 && <div className="px-3 py-4 text-ui text-stone-500">No chats yet.</div>}
         </div>
       ) : (
-        <div ref={list} id="chat" className="min-h-0 flex-1 overflow-auto px-5 py-5 text-[14.5px] leading-[1.65] text-stone-800">
-          {s.tutor && !s.tutor.configured && <p className="mb-4 rounded-lg bg-amber-50 px-3 py-2 text-[13px] leading-snug text-amber-900" id="tutor-not-configured">The tutor is not configured yet. Add <code className="rounded bg-amber-100 px-1">OPENROUTER_API_KEY</code> to the server's environment and restart it.</p>}
+        <div ref={list} id="chat" className="min-h-0 flex-1 overflow-auto px-5 py-5 text-body leading-[1.65] text-stone-800">
+          {s.tutor && !s.tutor.configured && <p className="mb-4 rounded-lg bg-amber-50 px-3 py-2 text-ui leading-snug text-amber-900" id="tutor-not-configured">The tutor is not configured yet. Add <code className="rounded bg-amber-100 px-1">OPENROUTER_API_KEY</code> to the server's environment and restart it.</p>}
           {msgs.length === 0 && !turn && (
-            <div className="text-[13.5px] text-stone-500">
+            <div className="text-ui text-stone-500">
               Ask about what you're reading. Select a passage in the book and choose <b>Ask tutor</b> to attach it, or ask the tutor to walk you through a section.
             </div>
           )}
           <div className="space-y-5">
-            {msgs.map((m) => <Item key={m.id} m={m} title={srcTitle} onLink={onLink} onQuote={openQuote} current={m === lastAssistant && s.walk?.chatId === id} last={m === msgs[msgs.length - 1]} busy={!!turn} />)}
+            {msgs.map((m) => <Item key={m.id} m={m} title={srcTitle} onLink={onLink} onQuote={openQuote} current={m === lastAssistant && s.walk?.chatId === id && !readerShown} last={m === msgs[msgs.length - 1]} busy={!!turn} />)}
             {turn && (
               <div data-role="assistant" data-streaming className="chat-prose">
                 <Flow text={turn.text} tools={turn.tools} onLink={onLink} title={srcTitle} />
-                {!turn.text.trim() && !turn.tools.some((t) => t.status === "started") && <div className="text-[13px] text-stone-400">Thinking…</div>}
+                {!turn.text.trim() && !turn.tools.some((t) => t.status === "started") && <div className="text-ui text-stone-500">Thinking…</div>}
               </div>
             )}
             {inCall && v.pending && (v.chatId === id || !v.chatId) && (
-              <div data-role="user" data-pending className="rounded-lg bg-stone-100/60 px-3.5 py-2.5 text-[14px] text-stone-500"><Mic className="mr-1.5 inline size-3.5 -translate-y-px text-stone-400" data-voice aria-label="Said in a voice call" />{v.pending}</div>
+              <div data-role="user" data-pending className="rounded-lg bg-stone-100/60 px-3.5 py-2.5 text-ui text-stone-500"><Mic className="mr-1.5 inline size-3.5 -translate-y-px text-stone-500" data-voice aria-label="Said in a voice call" />{v.pending}</div>
             )}
             {queued.map((m) => <Item key={m.id} m={m} title={srcTitle} onLink={onLink} onQuote={openQuote} current={false} last={false} busy />)}
           </div>
@@ -213,25 +248,30 @@ export function ChatPanel({ project, variant = "side", floating = false }: { pro
       )}
 
       {inCall ? <CallDock otherChat={v.chatId && v.chatId !== id ? (s.chats?.find((c) => c.id === v.chatId)?.title || "another chat") : null} onShowChat={() => { if (v.chatId) { void openChat(v.chatId); setHistory(false); } }} /> : (
-      <form className="border-t border-stone-200 p-3" onSubmit={(e) => { e.preventDefault(); submit(); }}>
+      <form className="p-2.5 pt-1" onSubmit={(e) => { e.preventDefault(); submit(); }}>
         {s.tray.length > 0 && (
           <div className="mb-2 space-y-1.5" id="quote-tray">
-            <div className="text-[11.5px] text-stone-400">Asking about {s.tray.length > 1 ? `${s.tray.length} passages` : "this passage"}. Select more text and choose "Add to question".</div>
+            <div className="text-meta text-stone-500">Asking about {s.tray.length > 1 ? `${s.tray.length} passages` : "this passage"}. Select more text and choose "Add to question".</div>
             {s.tray.map((q, i) => <QuoteCard key={i} q={q} onOpen={openQuote} onRemove={() => removeQuote(i)} />)}
           </div>
         )}
-        <div className="flex items-end gap-2">
-          <textarea ref={input} id="tutor-input" rows={1} value={text}
+        <div className="rounded-[14px] border border-stone-300 bg-white focus-within:border-stone-400 focus-within:shadow-[0_0_0_3px_var(--accent-soft)]">
+          <textarea ref={input} id="tutor-input" rows={1} value={text} aria-label="Message the tutor"
             onChange={(e) => { setText(e.target.value); e.target.style.height = "auto"; e.target.style.height = e.target.scrollHeight + "px"; }}
             onKeyDown={(e) => { e.stopPropagation(); if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); } }}
-            placeholder={turn ? "Add to your question…" : s.tray.length ? "What do you want to know?" : "Message the tutor"}
-            className={cn("max-h-36 min-h-9 flex-1 resize-none rounded-lg border border-stone-200 px-3 py-2 text-[14px] focus:border-indigo-400 focus:outline-none", isIpad && "min-h-11 text-[16px]")} />
-          {turn && <Button type="button" size="icon" variant="outline" aria-label="Stop" id="chat-stop" onClick={() => void stop()} className="rounded-lg"><Square className="!size-3.5 fill-current" /></Button>}
-          {/* while the tutor answers, sending adds to the question: the turn reads it at its next step */}
-          {/* empty composer: the voice call button sits where send would be (typing brings send back) */}
-          {v.config && !text.trim() && !s.tray.length
-            ? <Tip label="Talk with the tutor"><Button type="button" size="icon" variant="outline" id="voice-call" onClick={() => void call()} aria-label="Start a voice call" className="rounded-lg"><AudioLines /></Button></Tip>
-            : (!turn || text.trim()) && <Button type="submit" size="icon" variant="default" aria-label={turn ? "Add to your question" : "Send"} id="chat-send" className="rounded-lg"><ArrowUp /></Button>}
+            placeholder={turn ? "Add to your question…" : s.tray.length ? "What do you want to know?" : "Ask the tutor"}
+            className={cn("block max-h-36 min-h-10 w-full resize-none rounded-[14px] bg-transparent px-3 pb-1 pt-2.5 text-body leading-6 outline-none placeholder:text-stone-500")} />
+          <div className="flex items-center gap-1 px-1.5 pb-1.5" data-composer-footer>
+            {(s.tutor?.models?.length ?? 0) > 1 && <ModelPicker models={s.tutor!.models!} value={chatModel(s, id)} onChange={(m) => void setModel(m)} costs={s.tutor?.costs} />}
+            <div className="flex-1" />
+            {/* the voice slot (voice v2 puts its mic here) */}
+            <div data-voice-slot className="contents">
+              {v.config && !inCall && <Tip label="Voice" keys="Alt+V"><Button type="button" size="icon-sm" id="voice-call" onClick={() => void call()} aria-label="Start a voice call" className="rounded-full"><AudioLines /></Button></Tip>}
+            </div>
+            {turn && <Tip label="Stop"><Button type="button" size="icon-sm" variant="outline" aria-label="Stop" id="chat-stop" onClick={() => void stop()} className="rounded-full"><Square className="!size-3 fill-current" /></Button></Tip>}
+            {/* while the tutor answers, sending adds to the question: the turn reads it at its next step */}
+            {(!turn || text.trim()) && <Button type="submit" size="icon-sm" variant={text.trim() || s.tray.length ? "default" : "subtle"} aria-label={turn ? "Add to your question" : "Send"} id="chat-send" className="rounded-full"><ArrowUp /></Button>}
+          </div>
         </div>
       </form>)}
     </aside>
@@ -276,15 +316,15 @@ function Flow({ text, tools, onLink, title }: { text: string; tools?: ToolLine[]
 }
 
 function Item({ m, title, onLink, onQuote, current, last, busy }: { m: ChatMsg; title: (source: string) => string | undefined; onLink: (h: string) => void; onQuote: (q: ChatQuote) => void; current: boolean; last: boolean; busy: boolean }) {
-  if (m.role === "system") return <div data-role="system" className={cn("text-[12.5px]", m.error ? "text-red-600" : "text-stone-500")}>{m.text}</div>;
-  if (m.role === "tool") return <div data-role="action" className="text-[12.5px] text-stone-500">{m.text}</div>;
+  if (m.role === "system") return <div data-role="system" className={cn("text-meta", m.error ? "text-red-600" : "text-stone-500")}>{m.text}</div>;
+  if (m.role === "tool") return <div data-role="action" className="text-meta text-stone-500">{m.text}</div>;
   if (m.role === "user" && m.control) return <ControlDivider c={m.control} />;
   if (m.role === "user") return (
-    <div className={cn("rounded-lg bg-stone-100/80 px-3.5 py-2.5 text-[14px] text-stone-800", m.steer === "queued" && "opacity-70")} data-role="user" data-steer={m.steer}>
+    <div className={cn("rounded-lg bg-stone-100/80 px-3.5 py-2.5 text-ui text-stone-800", m.steer === "queued" && "opacity-70")} data-role="user" data-steer={m.steer}>
       {m.quotes?.length ? <div className="mb-2 space-y-1.5">{m.quotes.map((q, i) => <QuoteCard key={i} q={q} onOpen={onQuote} />)}</div> : null}
-      {m.voice && <Mic className="mr-1.5 inline size-3.5 -translate-y-px text-stone-400" data-voice aria-label="Said in a voice call" />}
+      {m.voice && <Mic className="mr-1.5 inline size-3.5 -translate-y-px text-stone-500" data-voice aria-label="Said in a voice call" />}
       <span className="whitespace-pre-wrap">{m.text}</span>
-      {m.steer === "queued" && <div className="mt-1 text-[11.5px] text-stone-400">Queued: the tutor reads it at its next step</div>}
+      {m.steer === "queued" && <div className="mt-1 text-meta text-stone-500">Queued: the tutor reads it at its next step</div>}
     </div>
   );
   const w = m.walkthrough;
@@ -292,27 +332,27 @@ function Item({ m, title, onLink, onQuote, current, last, busy }: { m: ChatMsg; 
   return (
     <div data-role="assistant" className="chat-prose">
       {stepHead && (
-        <div className="mb-1 flex items-center gap-2 text-[11.5px] text-stone-400" data-step={w.step}>
+        <div className="mb-1 flex items-center gap-2 text-meta text-stone-500" data-step={w.step}>
           <span className="font-medium uppercase tracking-wide">Step {w.step} of {w.total}</span>
-          <span className="flex gap-1" aria-hidden>{Array.from({ length: Math.min(w.total, 20) }, (_, k) => <span key={k} className={cn("size-1.5 rounded-full", k + 1 === w.step ? "bg-violet-500" : k + 1 < w.step ? "bg-violet-200" : "bg-stone-200")} />)}</span>
+          <span className="flex gap-1" aria-hidden>{Array.from({ length: Math.min(w.total, 20) }, (_, k) => <span key={k} className={cn("size-1.5 rounded-full", k + 1 === w.step ? "bg-accent" : k + 1 < w.step ? "bg-accent-line" : "bg-stone-200")} />)}</span>
         </div>
       )}
       {stepHead && w.title && <div className="font-semibold text-stone-900">{w.title}</div>}
       {(m.text || m.tools?.length) ? <Flow text={m.text} tools={m.tools} onLink={onLink} title={title} /> : null}
-      {m.stopped && <div className="mt-1 text-[12px] text-stone-400">Stopped.</div>}
-      {m.error && <div className="mt-1 text-[12.5px] text-red-600" data-chat-error={m.error.code}>{errorText(m.error)}</div>}
+      {m.stopped && <div className="mt-1 text-meta text-stone-500">Stopped.</div>}
+      {m.error && <div className="mt-1 text-meta text-red-600" data-chat-error={m.error.code}>{errorText(m.error)}</div>}
       {m.quotes?.length ? <div className="mt-2 space-y-1.5">{m.quotes.map((q, i) => <QuoteCard key={i} q={q} onOpen={onQuote} />)}</div> : null}
       {last && !busy && m.suggestions?.length ? (
         <div className="mt-3 flex flex-wrap gap-1.5" data-suggestions>
-          {m.suggestions.map((t) => <button key={t} data-say={t} onClick={() => void send(t)} className="rounded-md border border-stone-200 bg-white px-2.5 py-1 text-[12.5px] text-stone-700 hover:border-stone-300 hover:bg-stone-50">{t}</button>)}
+          {m.suggestions.map((t) => <button key={t} data-say={t} onClick={() => void send(t)} className="rounded-md border border-stone-200 bg-white px-2.5 py-1 text-meta text-stone-700 hover:border-stone-300 hover:bg-stone-50">{t}</button>)}
         </div>
       ) : null}
       {current && w && w.active !== false && (
         <div className="mt-3 flex items-center gap-2" id="step-controls">
-          <button disabled={w.step <= 1 || busy} onClick={() => walkStep("prev")} className="flex h-8 items-center gap-1 rounded-md border border-stone-200 px-2.5 text-[13px] text-stone-700 hover:bg-stone-50 disabled:opacity-40"><ChevronLeft className="size-4" />Back</button>
-          <button disabled={busy} onClick={() => walkStep("next")} className="flex h-8 items-center gap-1 rounded-md bg-stone-900 px-3 text-[13px] font-medium text-white hover:bg-stone-800 disabled:opacity-40">{w.step >= w.total ? "Finish" : "Next"}<ChevronRight className="size-4" /></button>
+          <button disabled={w.step <= 1 || busy} onClick={() => walkStep("prev")} className="flex h-8 items-center gap-1 rounded-md border border-stone-200 px-2.5 text-ui text-stone-700 hover:bg-stone-50 disabled:opacity-40"><ChevronLeft className="size-4" />Back</button>
+          <button disabled={busy} onClick={() => walkStep("next")} className="flex h-8 items-center gap-1 rounded-md bg-stone-900 px-3 text-ui font-medium text-white hover:bg-stone-800 disabled:opacity-40">{w.step >= w.total ? "Finish" : "Next"}<ChevronRight className="size-4" /></button>
           <div className="flex-1" />
-          <button onClick={() => walkStep("exit")} className="text-[12.5px] text-stone-500 hover:text-stone-800">End walkthrough</button>
+          <button onClick={() => walkStep("exit")} className="text-meta text-stone-500 hover:text-stone-800">End walkthrough</button>
         </div>
       )}
     </div>
@@ -326,7 +366,7 @@ function ControlDivider({ c }: { c: NonNullable<ChatMsg["control"]> }) {
     : to ? `${c.action === "prev" ? "←" : "→"} Step ${to.step}${to.title ? ` · ${to.title}` : ""}`
     : c.action === "prev" ? "← Previous step" : "→ Next step";
   return (
-    <div data-role="control" data-action={c.action} className="flex items-center gap-2 py-0.5 text-[12px] text-stone-500">
+    <div data-role="control" data-action={c.action} className="flex items-center gap-2 py-0.5 text-meta text-stone-500">
       <span className="h-px flex-1 bg-stone-200" />
       <span className="min-w-0 truncate">{label}</span>
       <span className="h-px flex-1 bg-stone-200" />
@@ -335,17 +375,20 @@ function ControlDivider({ c }: { c: NonNullable<ChatMsg["control"]> }) {
 }
 
 /** The tutor model of this chat (contract 11 §Models). */
-function ModelPicker({ models, value, onChange }: { models: TutorModel[]; value?: string; onChange: (id: string) => void }) {
+function ModelPicker({ models, value, onChange, costs }: { models: TutorModel[]; value?: string; onChange: (id: string) => void; costs?: { today?: number; month?: number } }) {
+  const spend = costs?.today != null ? `$${costs.today.toFixed(2)} today${costs.month != null ? ` · $${costs.month.toFixed(2)} this month` : ""}` : null;
   const price = (m: TutorModel) => (m.price_in != null && m.price_out != null ? ` · $${fmtPrice(m.price_in)} / $${fmtPrice(m.price_out)} per M tokens` : "");
   const cur = models.find((m) => m.id === value);
   // a compact label over an invisible native select: the system picker (also on the iPad) lists names and prices
   return (
     <label title={cur ? `Tutor model for this chat: ${cur.id}${price(cur)}` : "Tutor model for this chat"}
-      className={cn("relative flex h-7 min-w-0 max-w-[8.5rem] shrink-0 cursor-pointer items-center gap-0.5 rounded-md px-1.5 text-[12.5px] text-stone-600 hover:bg-stone-100 focus-within:ring-2 focus-within:ring-indigo-300", isIpad && "h-9 text-[14px]")}>
+      className={cn("relative flex h-7 min-w-0 max-w-[12rem] shrink cursor-pointer items-center gap-0.5 rounded-md px-1.5 text-meta text-stone-600 hover:bg-stone-100 focus-within:ring-2 focus-within:ring-accent-line", (isIpad || coarse) && "h-10 text-ui")}>
       <span className="truncate" id="chat-model-name">{cur?.name ?? value ?? "Model"}</span>
-      <ChevronDown className="size-3.5 shrink-0 text-stone-400" />
+      {costs?.today != null && costs.today > 0 && <span className="shrink-0 tabular-nums text-stone-500">· ${costs.today.toFixed(2)}</span>}
+      <ChevronDown className="size-3.5 shrink-0 text-stone-500" />
       <select id="chat-model" aria-label="Tutor model" value={cur ? value : ""} onChange={(e) => onChange(e.target.value)} className="absolute inset-0 cursor-pointer opacity-0">
         {!cur && <option value="" disabled>{value ?? "Model"}</option>}
+        {spend && <option value="__spend" disabled>{`Spent: ${spend}`}</option>}
         {models.map((m) => <option key={m.id} value={m.id}>{m.name}{price(m)}</option>)}
       </select>
     </label>
@@ -356,12 +399,12 @@ const fmtPrice = (n: number) => (n >= 1 ? n.toFixed(2) : n.toFixed(n >= 0.1 ? 2 
 /** A passage from the book: a small card with its page; tap to see it in the book. */
 export function QuoteCard({ q, onOpen, onRemove }: { q: ChatQuote; onOpen: (q: ChatQuote) => void; onRemove?: () => void }) {
   return (
-    <div data-quote-card className="group flex items-start gap-2 rounded-md border border-stone-200 bg-white px-3 py-2 text-[13px] leading-snug">
+    <div data-quote-card className="group flex items-start gap-2 rounded-lg bg-white px-2 py-2 text-ui leading-snug shadow-[var(--sh-sm)]">
       <button type="button" onClick={() => onOpen(q)} className="min-w-0 flex-1 text-left">
-        <span className="line-clamp-3 font-serif text-stone-600">{trunc(q.quote, 220)}</span>
-        <span className="mt-1 block text-[11.5px] font-medium text-indigo-600">p. {q.page}</span>
+        <Quote className="line-clamp-3">{trunc(q.quote, 220)}</Quote>
+        <span className="mt-1 block pl-3 text-meta font-medium text-accent-strong">p. {pageLabel(q.source, q.page)}</span>
       </button>
-      {onRemove && <button type="button" aria-label="Remove quote" onClick={onRemove} className="rounded p-0.5 text-stone-400 hover:bg-stone-100 hover:text-stone-700"><X className="size-3.5" /></button>}
+      {onRemove && <button type="button" aria-label="Remove quote" onClick={onRemove} className="rounded p-0.5 text-stone-500 hover:bg-stone-100 hover:text-stone-700"><X className="size-3.5" /></button>}
     </div>
   );
 }

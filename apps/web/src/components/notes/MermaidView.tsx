@@ -69,14 +69,14 @@ function CopyToMap({ src }: { src: string }) {
   return (
     <Popover.Root>
       <Popover.Trigger asChild>
-        <button title="Copy to a map as editable boxes and arrows" data-mermaid-copy className="flex h-7 items-center gap-1 rounded-md px-2 text-[12px] text-stone-600 hover:bg-stone-100"><MapIcon className="size-3.5" />Copy to map</button>
+        <button title="Copy to a map as editable boxes and arrows" data-mermaid-copy className="flex h-7 items-center gap-1 rounded-md px-2 text-meta text-stone-600 hover:bg-stone-100"><MapIcon className="size-3.5" />Copy to map</button>
       </Popover.Trigger>
       <Popover.Portal>
         <Popover.Content align="end" sideOffset={4} className={cn(popoverCls, "max-h-[50vh] w-64 overflow-auto")} data-mermaid-maps>
-          {(d.maps ?? []).length === 0 && <div className="px-2.5 py-2 text-[13px] text-stone-500">No maps yet</div>}
+          {(d.maps ?? []).length === 0 && <div className="px-2.5 py-2 text-ui text-stone-500">No maps yet</div>}
           {(d.maps ?? []).map((m) => (
             <Popover.Close asChild key={m}>
-              <button data-mermaid-map={m} onClick={() => void copy(m)} className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] hover:bg-stone-100"><MapIcon className="size-4 text-stone-400" /><span className="truncate">{mapTitleFromPath(m)}</span></button>
+              <button data-mermaid-map={m} onClick={() => void copy(m)} className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-ui hover:bg-stone-100"><MapIcon className="size-4 text-stone-500" /><span className="truncate">{mapTitleFromPath(m)}</span></button>
             </Popover.Close>
           ))}
         </Popover.Content>
@@ -110,15 +110,15 @@ export function MermaidView({ node, editor, getPos, selectionInside }: ReactNode
   const showSource = inside || opening;
 
   return (
-    <NodeViewWrapper data-mermaid-block="" className={cn("mermaid-block group relative my-3 rounded-xl border", showSource ? "border-indigo-300" : "border-transparent hover:border-stone-200")}>
+    <NodeViewWrapper data-mermaid-block="" className={cn("mermaid-block group relative my-3 rounded-xl border", showSource ? "border-accent-line" : "border-transparent hover:border-stone-200")}>
       {!showSource && editable && (
         <div contentEditable={false} className="absolute right-1.5 top-1.5 z-10 flex gap-0.5 rounded-lg border border-stone-200 bg-white p-0.5 opacity-0 shadow-sm transition-opacity group-hover:opacity-100 focus-within:opacity-100">
-          <button title="Edit the diagram" data-mermaid-edit onMouseDown={(e) => e.preventDefault()} onClick={edit} className="flex h-7 items-center gap-1 rounded-md px-2 text-[12px] text-stone-600 hover:bg-stone-100"><Pencil className="size-3.5" />Edit</button>
+          <button title="Edit the diagram" data-mermaid-edit onMouseDown={(e) => e.preventDefault()} onClick={edit} className="flex h-7 items-center gap-1 rounded-md px-2 text-meta text-stone-600 hover:bg-stone-100"><Pencil className="size-3.5" />Edit</button>
           <CopyToMap src={src} />
         </div>
       )}
       <div className={cn(!showSource && "hidden")}>
-        <div contentEditable={false} className="px-2 pt-1.5 text-[11px] font-medium uppercase tracking-wide text-stone-400">Mermaid</div>
+        <div contentEditable={false} className="px-2 pt-1.5 text-meta font-medium uppercase tracking-wide text-stone-500">Mermaid</div>
         <pre className="!mt-1"><NodeViewContent<"code"> as="code" className="language-mermaid" /></pre>
       </div>
       <div contentEditable={false} onDoubleClick={edit} data-mermaid-diagram=""
@@ -126,7 +126,7 @@ export function MermaidView({ node, editor, getPos, selectionInside }: ReactNode
         {svg ? <div dangerouslySetInnerHTML={{ __html: svg }} /> : !error && <div className="h-16" />}
       </div>
       {error && (
-        <div contentEditable={false} data-mermaid-error="" className="mx-2 mb-2 whitespace-pre-wrap rounded-md bg-red-50 px-2 py-1.5 font-mono text-[12px] text-red-700">{error}</div>
+        <div contentEditable={false} data-mermaid-error="" className="mx-2 mb-2 whitespace-pre-wrap rounded-md bg-red-50 px-2 py-1.5 font-mono text-meta text-red-700">{error}</div>
       )}
     </NodeViewWrapper>
   );

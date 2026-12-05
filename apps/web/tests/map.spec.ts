@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { getFile, newProject, putFile, SCREENS, uploadBook } from "./env";
+import { getFile, newProject, putFile, SCREENS, uploadBook, paletteRun } from "./env";
 
 let project = "";
 let source = "";
@@ -24,7 +24,7 @@ test.beforeAll(async () => {
 
 test("map: link badge opens the passage, the back pill returns; submaps; linking an element", async ({ page }, info) => {
   await page.goto(`/p/${project}`);
-  await expect(page.locator('[data-map-row="maps/chapter.excalidraw"]')).toContainText("1 submap");
+  await expect(page.locator('[data-map="maps/chapter.excalidraw"]')).toContainText("1 submap");
   await page.click('[data-map="maps/chapter.excalidraw"]');
   await expect(page.locator("[data-map-canvas][data-ready='1']")).toBeVisible({ timeout: 30_000 });
 
@@ -51,10 +51,10 @@ test("map: link badge opens the passage, the back pill returns; submaps; linking
   await page.click("#return-go");
   await expect(page.locator('[data-map-canvas="maps/chapter.excalidraw"][data-ready="1"]')).toBeVisible();
 
-  // link the free box to a note with the Link menu
+  // link the free box to a note from ⌘K (there is no link tool in the map's chrome)
   await page.evaluate(() => { const a = (window as any).lhMap.api(); a.updateScene({ appState: { selectedElementIds: { free: true } } }); });
-  await page.click("[data-link-btn]");
-  await page.click('[data-link-note="notes/frames.md"]');
+  await paletteRun(page, "link to a note", "map.link.note");
+  await page.locator('[data-palette] [data-command="map.link.note.notes/frames.md"]').click();
   await expect(page.locator('[data-badge="free"]')).toHaveText("→ Frames");
   await expect.poll(async () => await getFile(project, "maps/chapter.excalidraw"), { timeout: 10_000 }).toContain('"link":"lh://note/frames.md"');
   await page.click('[data-badge="free"]');

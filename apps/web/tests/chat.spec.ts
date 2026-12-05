@@ -1,7 +1,7 @@
 // The chat contract (11 §Chat, §Client tools) against a tiny fake responder: the page's WebSocket is routed
 // through Playwright; chat_send is answered here, everything else goes to the real server.
 import { expect, test, type WebSocketRoute } from "@playwright/test";
-import { api, getFile, newProject, SCREENS, selectText, uploadBook } from "./env";
+import { api, getFile, newProject, SCREENS, selectText, uploadBook, openView } from "./env";
 
 let project = "";
 let source = "";
@@ -221,7 +221,7 @@ test("walkthrough: a step's passage at the foot of the page stays clear of the s
     }, { message: `${sel} clear of the pill` }).toBe(true);
   };
   const layout = async (nav: "scroll" | "pages") => {
-    await page.click("[data-layout-btn]");
+    await openView(page);
     await page.locator(`[data-layout-menu] [data-nav-mode="${nav}"]`).click();
     await page.keyboard.press("Escape");
   };

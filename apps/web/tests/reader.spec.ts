@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { api, newProject, putFile, redDotPng, selectText, SCREENS, uploadBook } from "./env";
+import { api, newProject, putFile, redDotPng, selectText, SCREENS, uploadBook, openView, showChrome } from "./env";
 
 let project = "";
 let source = "";
@@ -14,7 +14,7 @@ test("highlight + comment survive a reload; list, bookmark, live updates and ink
 
   // select a passage → Highlight → comment box → Enter saves
   await selectText(page, 1, "it is also legal for a function to call itself");
-  await page.click("#sel-highlight");
+  await page.click("#sel-comment");
   await expect(page.locator("#note-box")).toBeVisible();
   await page.fill("#comment-input", "Recursion in one sentence");
   await page.keyboard.press("Enter");
@@ -30,7 +30,7 @@ test("highlight + comment survive a reload; list, bookmark, live updates and ink
   expect(rec.anchor.rects.length).toBeGreaterThan(0);
 
   // bookmark this page (bookmarks/<source>.json)
-  await page.click("[data-bookmarks-btn]");
+  await openView(page);
   await page.click("[data-bookmark-toggle]");
   await expect.poll(async () => (await a.get(`/api/p/${project}/file/bookmarks/${source}.json`)).ok()).toBe(true);
   await page.keyboard.press("Escape");
@@ -44,7 +44,9 @@ test("highlight + comment survive a reload; list, bookmark, live updates and ink
   await expect(page.locator("#hover-note")).toHaveText("Recursion in one sentence");
 
   // highlights list with search and grouping
-  await page.click("[data-highlights-btn]");
+  await showChrome(page);
+  await page.click("[data-toc-btn]");
+  await page.click("[data-side-tab=highlights]");
   await expect(page.locator("[data-highlight-list]")).toContainText("Recursion in one sentence");
   await expect(page.locator("[data-group-title]").first()).toHaveText("Today");
   await page.fill("#hl-search", "nothing like this");
@@ -72,7 +74,7 @@ test("highlight + comment survive a reload; list, bookmark, live updates and ink
   await page.screenshot({ path: `${SCREENS}/reader-highlights-${info.project.name}.png` });
 
   // delete the highlight from its comment box
-  await page.click("[data-side] button:has-text('Highlights')");
+  await page.click("[aria-label='Close contents']");
   await page.locator("[data-hl]").first().click({ force: true });
   await page.click("#delete-highlight");
   await expect.poll(async () => (await (await a.get(`/api/p/${project}/file/annotations/${source}.jsonl`)).text())).not.toContain("Recursion in one sentence");
@@ -105,6 +107,7 @@ test("selection is a soft tint on the text only (no dark highlight over the canv
 
 test("margin: 'Note here' creates a pinned note shown as a margin card", async ({ page }, info) => {
   await page.goto(`/p/${project}/read/${source}?page=2`);
+  await page.click("[aria-label='Close tutor']"); // the margin column has room for cards when the tutor is closed
   const pg = page.locator('.page[data-page="2"]');
   await expect(pg.locator(".textLayer[data-ready='1']")).toBeVisible();
   const b = (await pg.boundingBox())!;

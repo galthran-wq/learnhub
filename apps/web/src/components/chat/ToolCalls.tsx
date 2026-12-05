@@ -139,10 +139,10 @@ export function ToolGroup({ calls, title }: { calls: ToolLine[]; title: (source:
   const [open, setOpen] = useState(false);
   const live = calls.some((c) => c.status === "started");
   return (
-    <div data-tool-group data-expanded={open ? "1" : undefined} className="my-1.5 text-[12.5px] leading-snug text-stone-500">
+    <div data-tool-group data-expanded={open ? "1" : undefined} className="my-1.5 text-meta leading-snug text-stone-500">
       <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open} data-tool-summary
         className="group flex max-w-full items-center gap-1.5 rounded py-0.5 text-left hover:text-stone-700">
-        {live ? <Spinner className="size-3 shrink-0" /> : <ChevronRight className={cn("size-3.5 shrink-0 text-stone-400 transition-transform group-hover:text-stone-600", open && "rotate-90")} />}
+        {live ? <Spinner className="size-3 shrink-0" /> : <ChevronRight className={cn("size-3.5 shrink-0 text-stone-500 transition-transform group-hover:text-stone-600", open && "rotate-90")} />}
         <span className="min-w-0 truncate">{summarize(calls)}</span>
       </button>
       {open && (

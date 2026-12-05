@@ -2,18 +2,21 @@
 // pointer events (mouse, finger or Pencil): along the bar to reorder, onto the left or right half of the content to
 // show them side by side. Right-click or long-press opens a tab's menu (split, duplicate, close).
 import { useEffect, useRef, useState } from "react";
-import { BookOpen, FileText, Home as HomeIcon, List, Map as MapIcon, Search, X } from "lucide-react";
+import { BookOpen, LayoutGrid, Library, Search, Settings, SquarePen, Waypoints, X } from "lucide-react";
 import { keyLabel } from "@/lib/commands";
 import { coarse } from "@/lib/host";
 import { useProject, viewTitle } from "@/lib/project";
 import { createStore, useStore } from "@/lib/store";
 import { cn } from "@/lib/utils";
-import { closeOtherTabs, closeTab, docTabs, duplicateTab, HOME, moveTab, placeTab, selectTab, useLayout, type Pane, type View } from "@/lib/workspace";
+import { closeOtherTabs, closeTab, docTabs, HOME, moveTab, placeTab, selectTab, useLayout, type Pane, type View } from "@/lib/workspace";
 import { togglePalette } from "./Switcher";
 import { Tip } from "./ui";
 
-export const kindIcon = (v: View, cls = "size-4") =>
-  v.kind === "source" ? <BookOpen className={cls} /> : v.kind === "map" ? <MapIcon className={cls} /> : v.kind === "collection" ? <List className={cls} /> : v.kind === "home" ? <HomeIcon className={cls} /> : <FileText className={cls} />;
+// The icon dictionary (ui-v4): BookOpen = a book, SquarePen = a note, Waypoints = a map, Library = a collection,
+// LayoutGrid = Home, Sparkles = the tutor. Each icon means one thing only.
+export const kindIcon = (v: View | { kind: "settings" }, cls = "size-4") =>
+  v.kind === "source" ? <BookOpen className={cls} /> : v.kind === "map" ? <Waypoints className={cls} /> : v.kind === "collection" ? <Library className={cls} />
+    : v.kind === "home" ? <LayoutGrid className={cls} /> : v.kind === "settings" ? <Settings className={cls} /> : <SquarePen className={cls} />;
 
 /** A tab being dragged: where the pointer is and what it is over (a spot in the bar, or a side of the content). */
 export type DragOver = { kind: "bar"; index: number; x: number } | { kind: "side"; side: number } | null;
@@ -104,16 +107,16 @@ export function TabBar() {
 
   return (
     <div ref={bar} id="tabbar" role="tablist" aria-label="Open tabs"
-      className={cn("relative z-40 flex shrink-0 select-none items-center gap-1 border-b border-stone-200 bg-stone-100/90 px-1.5", coarse ? "h-12" : "h-10")}>
+      className={cn("relative z-40 flex shrink-0 select-none items-center gap-1.5 border-b border-stone-200 bg-chrome px-2", coarse ? "h-[52px]" : "h-[42px]")}>
       <Tip label="Home">
         <button data-tab-home aria-label="Home" role="tab" aria-selected={focused === HOME} data-side={l.sides.indexOf(HOME) >= 0 ? l.sides.indexOf(HOME) : undefined}
           onClick={() => selectTab(HOME)}
-          className={cn("flex shrink-0 items-center justify-center rounded-lg text-stone-500 transition-colors hover:bg-stone-200/70 hover:text-stone-800", coarse ? "size-10" : "size-8",
-            l.sides.includes(HOME) && "bg-white text-stone-900 shadow-sm ring-1 ring-stone-200/80 hover:bg-white")}>
-          <HomeIcon className="size-4" />
+          className={cn("flex shrink-0 items-center justify-center rounded-lg text-stone-600 transition-colors hover:bg-stone-900/5 hover:text-stone-900", coarse ? "size-11" : "size-[30px]",
+            l.sides.includes(HOME) && "bg-white text-stone-900 shadow-[var(--sh-sm)] hover:bg-white")}>
+          <LayoutGrid className="size-[18px]" />
         </button>
       </Tip>
-      <div ref={strip} className="relative flex h-full min-w-0 flex-1 items-center gap-1 overflow-x-auto [scrollbar-width:none]">
+      <div ref={strip} className="relative flex h-full min-w-0 flex-1 items-center gap-0.5 overflow-x-auto [scrollbar-width:none]">
         {docs.map((t, i) => {
           const side = l.sides.indexOf(t.id);
           const isFocused = t.id === focused;
@@ -128,34 +131,34 @@ export function TabBar() {
                 onAuxClick={(e) => { if (e.button === 1) { e.preventDefault(); closeTab(t.id); } }}
                 onContextMenu={(e) => { e.preventDefault(); setMenu({ id: t.id, x: e.clientX, y: e.clientY }); }}
                 style={{ touchAction: "none" }}
-                className={cn("group relative flex min-w-[76px] max-w-[220px] flex-[0_1_200px] cursor-default items-center gap-2 rounded-lg pl-2.5 pr-1 text-[13px] outline-none transition-colors focus-visible:ring-2 focus-visible:ring-indigo-400/50",
-                  coarse ? "h-10" : "h-8",
-                  side >= 0 ? "bg-white text-stone-900 shadow-sm ring-1 ring-stone-200/80" : "text-stone-600 hover:bg-stone-200/60 hover:text-stone-900",
+                className={cn("group relative flex min-w-[76px] max-w-[220px] flex-[0_1_220px] cursor-default items-center gap-2 rounded-lg pl-2.5 pr-1.5 text-ui outline-none transition-colors focus-visible:outline-2 focus-visible:outline-accent",
+                  coarse ? "h-10" : "h-[30px]",
+                  side >= 0 ? "bg-white text-stone-900 shadow-[var(--sh-sm)]" : "text-stone-700 hover:bg-stone-900/5 hover:text-stone-900",
                   drag?.id === t.id && "opacity-40")}>
-                <span className={cn("shrink-0", side >= 0 ? "text-stone-500" : "text-stone-400")}>{kindIcon(t.view, "size-3.5")}</span>
-                <span className={cn("min-w-0 flex-1 truncate", isFocused && "font-medium")}>{title}</span>
+                <span className={cn("shrink-0", side >= 0 ? "text-stone-900" : "text-stone-600")}>{kindIcon(t.view, "size-4")}</span>
+                <span className="min-w-0 flex-1 truncate">{title}</span>
                 <button data-tab-close aria-label={`Close ${title}`} title={coarse ? undefined : `Close tab  ${keyLabel("Alt+W")}`}
                   onPointerDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); closeTab(t.id); }}
-                  className={cn("flex shrink-0 items-center justify-center rounded-md text-stone-400 hover:bg-stone-200 hover:text-stone-700", coarse ? "size-8" : "size-6",
+                  className={cn("flex shrink-0 items-center justify-center rounded-md text-stone-500 hover:bg-stone-900/10 hover:text-stone-900", coarse ? "size-8" : "size-[22px]",
                     isFocused || coarse ? "opacity-100" : "opacity-0 group-hover:opacity-100 focus-visible:opacity-100")}>
                   <X className="size-3.5" />
                 </button>
-                {two && side >= 0 && <span aria-hidden className={cn("absolute inset-x-3 bottom-0 h-[2px] rounded-full", isFocused ? "bg-indigo-500" : "bg-stone-300")} />}
+                {two && side >= 0 && <span aria-hidden className={cn("absolute inset-x-2.5 -bottom-[5px] h-[2px] rounded-full", isFocused ? "bg-accent" : "bg-accent-line")} />}
               </div>
             </Tip>
           );
         })}
-        {drag?.over?.kind === "bar" && <span aria-hidden data-drop-mark className="pointer-events-none absolute inset-y-1.5 w-[2px] rounded-full bg-indigo-500" style={{ left: drag.over.x }} />}
+        {drag?.over?.kind === "bar" && <span aria-hidden data-drop-mark className="pointer-events-none absolute inset-y-1.5 w-[2px] rounded-full bg-accent" style={{ left: drag.over.x }} />}
       </div>
       <Tip label={`Search and commands  ${keyLabel("Mod+K")}`}>
         <button id="palette-btn" aria-label="Search and commands" onClick={togglePalette}
-          className={cn("flex shrink-0 items-center justify-center rounded-lg text-stone-500 hover:bg-stone-200/70 hover:text-stone-800", coarse ? "size-10" : "size-8")}>
-          <Search className="size-4" />
+          className={cn("flex shrink-0 items-center justify-center rounded-lg text-stone-600 hover:bg-stone-900/5 hover:text-stone-900", coarse ? "size-11" : "size-8")}>
+          <Search className="size-[18px]" />
         </button>
       </Tip>
 
       {drag && (
-        <div className="pointer-events-none fixed z-[80] flex max-w-[220px] items-center gap-2 rounded-lg bg-white px-2.5 py-1.5 text-[13px] font-medium text-stone-800 shadow-lg ring-1 ring-stone-200"
+        <div className="pointer-events-none fixed z-[80] flex max-w-[220px] items-center gap-2 rounded-lg bg-white px-2.5 py-1.5 text-ui font-medium text-stone-800 shadow-lg ring-1 ring-stone-200"
           style={{ left: drag.x + 10, top: drag.y + 12 }} data-drag-ghost>
           {kindIcon(l.tabs.find((t) => t.id === drag.id)?.view ?? { kind: "home" }, "size-3.5")}
           <span className="truncate">{viewTitle(d, l.tabs.find((t) => t.id === drag.id)?.view ?? { kind: "home" })}</span>
@@ -170,16 +173,15 @@ function TabMenu({ id, x, y, onClose }: { id: string; x: number; y: number; onCl
   const l = useLayout();
   const two = l.sides.length === 2;
   const side = l.sides.indexOf(id);
-  const item = "flex w-full items-center justify-between gap-6 rounded-lg px-2.5 py-1.5 text-left text-[13.5px] text-stone-800 hover:bg-stone-100";
+  const item = cn("flex w-full items-center justify-between gap-6 rounded-lg px-2 text-left text-ui text-stone-900 hover:bg-stone-900/5", coarse ? "min-h-11" : "min-h-8");
   const act = (f: () => void) => () => { f(); onClose(); };
   const otherSide = two ? (side >= 0 ? 1 - side : 1 - l.focus) : 1;
   return (
-    <div data-tab-menu role="menu" className="card-in fixed z-[75] w-56 rounded-xl border border-stone-200 bg-white p-1.5 shadow-[0_12px_40px_rgba(0,0,0,0.12)]"
+    <div data-tab-menu role="menu" className="card-in fixed z-[75] w-56 rounded-xl bg-white p-1.5 shadow-[var(--sh-lg)]"
       style={{ left: Math.min(x, innerWidth - 232), top: Math.min(y, innerHeight - 200) }}>
       <button role="menuitem" data-menu="split" className={item} onClick={act(() => placeTab(id, otherSide))}>{two ? (otherSide === 0 ? "Show on the left" : "Show on the right") : "Open in split"}</button>
-      <button role="menuitem" data-menu="duplicate" className={item} onClick={act(() => { const n = duplicateTab(id); if (n) placeTab(n, otherSide); })}>Duplicate in split</button>
-      <div className="mx-2 my-1 h-px bg-stone-100" />
-      <button role="menuitem" data-menu="close" className={item} onClick={act(() => closeTab(id))}>Close<kbd className="text-[11px] text-stone-400">{keyLabel("Alt+W")}</kbd></button>
+      <div className="mx-1 my-1.5 h-px bg-stone-200" />
+      <button role="menuitem" data-menu="close" className={item} onClick={act(() => closeTab(id))}>Close<kbd className="text-meta text-stone-500">{keyLabel("Alt+W")}</kbd></button>
       <button role="menuitem" data-menu="close-others" className={item} onClick={act(() => closeOtherTabs(id))}>Close other tabs</button>
     </div>
   );

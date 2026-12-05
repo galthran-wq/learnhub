@@ -3,6 +3,7 @@
 // PUTs with If-Match; on 412 we reload and reapply a title-only edit, or show a small conflict notice.
 // In the iPad shell with native note ink (`lhHost.noteInk`) the note is the whole document instead: a 720 px
 // viewport that WebKit scales to fit, the column at the document origin and no PNG (the shell draws the ink).
+import { pageLabel } from "@/lib/labels";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { BookOpen, Folder as FolderIcon } from "lucide-react";
 import { api, Conflict, fileUrl } from "@/lib/api";
@@ -19,6 +20,7 @@ import { nowIso, slugify } from "@/lib/utils";
 import { setTabView, type Pane } from "@/lib/workspace";
 import { PaneBar } from "../PaneBar";
 import { Empty, Spinner } from "../ui";
+import { Gone } from "../Gone";
 import { folderLabel, folderOf, MoveMenu } from "./Folders";
 import { NoteEditor, type NoteEditorHandle } from "./NoteEditor";
 
@@ -34,6 +36,7 @@ export function NoteView({ pane, project, path, bare }: { pane?: Pane; project: 
   const [conflict, setConflict] = useState<null | { text: string; sha: string }>(null);
   const [saving, setSaving] = useState<"idle" | "dirty" | "saving" | "error">("idle");
   const [zoom, setZoom] = useState(1);
+  const [paneW, setPaneW] = useState(0);
   const sha = useRef<string | null>(null);
   const base = useRef<NoteDoc | null>(null); // the version our edits are based on
   const editor = useRef<NoteEditorHandle>(null);
@@ -163,7 +166,7 @@ export function NoteView({ pane, project, path, bare }: { pane?: Pane; project: 
   useLayoutEffect(() => {
     const el = outer.current;
     if (!el || noteInkHost) return;
-    const ro = new ResizeObserver(() => { const w = el.clientWidth; if (w > 0) setZoom(Math.min(1.25, (w - (w > COLUMN + 48 ? 48 : 0)) / COLUMN)); });
+    const ro = new ResizeObserver(() => { const w = el.clientWidth; if (w > 0) { setPaneW(w); setZoom(Math.min(1.25, (w - (w > COLUMN + 48 ? 48 : 0)) / COLUMN)); } });
     ro.observe(el);
     return () => ro.disconnect();
   }, [doc === null]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -188,12 +191,15 @@ export function NoteView({ pane, project, path, bare }: { pane?: Pane; project: 
   }, [path, doc === null]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const ink = useInk(project, noteInkHost ? null : path);
+  // narrower than the column: the text reflows at its normal size, unless the note has ink (which needs the fixed
+  // 720 px column, scaled, to stay over its words)
+  const reflow = !noteInkHost && !ink && paneW > 0 && paneW < COLUMN + 48;
   const anchor = doc?.meta.anchor;
   const anchorSource = anchor ? d.sources?.find((s) => s.id === anchor.source) : undefined;
   const folder = folderOf(path);
 
   const meta = doc && (
-    <div className="mb-6 mt-1 flex h-7 items-center gap-x-1.5 overflow-hidden whitespace-nowrap text-[13px] text-stone-500" data-note-meta>
+    <div className="mb-6 mt-1 flex h-7 items-center gap-x-1.5 overflow-hidden whitespace-nowrap text-ui text-stone-500" data-note-meta>
       {!isIpad && (
         <MoveMenu folders={d.folders} current={folder} align="start" onMove={async (f) => {
           await save();
@@ -201,14 +207,14 @@ export function NoteView({ pane, project, path, bare }: { pane?: Pane; project: 
           catch (e) { toast(`Could not move: ${(e as Error).message}`); }
         }} trigger={<button id="note-folder" className="flex items-center gap-1 rounded px-1 hover:bg-stone-100 hover:text-stone-800"><FolderIcon className="size-3.5" />{folderLabel(folder)}</button>} />
       )}
-      {!isIpad && <span className="text-stone-300">·</span>}
+      {!isIpad && <span className="text-stone-500">·</span>}
       {anchor
-        ? <button id="note-anchor" onClick={() => openTarget({ kind: "source", source: anchor.source, page: anchor.page, quote: anchor.quote }, pane?.id)} className="flex min-w-0 items-center gap-1 truncate rounded px-1 text-indigo-600 hover:bg-stone-100">
-            <BookOpen className="size-3.5" />Pinned to p. {anchor.page}{anchorSource ? ` in ${anchorSource.title}` : ""}
+        ? <button id="note-anchor" onClick={() => openTarget({ kind: "source", source: anchor.source, page: anchor.page, quote: anchor.quote }, pane?.id)} className="flex min-w-0 items-center gap-1 truncate rounded px-1 text-accent hover:bg-stone-100">
+            <BookOpen className="size-3.5" />Pinned to p. {pageLabel(anchor.source, anchor.page)}{anchorSource ? ` in ${anchorSource.title}` : ""}
           </button>
         : <span>Not pinned to a passage</span>}
       {/* fixed width, always present: the state changing never reflows the meta line or moves the text below */}
-      <span className="ml-auto w-32 shrink-0 select-none whitespace-nowrap text-right text-[12px] text-stone-400" data-save-state={saving} aria-live="polite">
+      <span className="ml-auto w-32 shrink-0 select-none whitespace-nowrap text-right text-meta text-stone-500" data-save-state={saving} aria-live="polite">
         <span className={saving === "idle" ? "opacity-0 transition-opacity delay-1000 duration-700" : "opacity-100"}>
           {saving === "saving" ? "Saving…" : saving === "dirty" ? "Edited" : saving === "error" ? (conflict ? "" : "Not saved, retrying") : "Saved"}
         </span>
@@ -216,12 +222,12 @@ export function NoteView({ pane, project, path, bare }: { pane?: Pane; project: 
     </div>
   );
 
-  const body = missing ? <Empty>This note no longer exists.</Empty> : !doc ? <Empty><Spinner /></Empty> : (
+  const body = missing ? (pane ? <Gone pane={pane} name={titleRef.current || undefined} /> : <Empty>This note no longer exists.</Empty>) : !doc ? <Empty><Spinner /></Empty> : (
     <div ref={outer} className={noteInkHost ? "bg-white" : "min-h-0 flex-1 overflow-y-auto overflow-x-hidden bg-white"} id="note-view" data-note={path} data-ink-host={noteInkHost ? "" : undefined}>
       {/* a zero-height holder: the notice never pushes the column (and so the ink) down */}
       {conflict && (
         <div className={noteInkHost ? "fixed inset-x-0 top-0 z-20" : "sticky top-0 z-20 h-0 overflow-visible"}>
-        <div className="flex items-center gap-3 border-b border-amber-200 bg-amber-50 px-4 py-2 text-[13px] text-amber-900" id="note-conflict">
+        <div className="flex items-center gap-3 border-b border-amber-200 bg-amber-50 px-4 py-2 text-ui text-amber-900" id="note-conflict">
           This note was changed elsewhere while you were editing.
           <div className="flex-1" />
           <button className="font-medium hover:underline" id="conflict-theirs" onClick={() => { setConflict(null); dirty.current = false; setSaving("idle"); void load(); }}>Load their version</button>
@@ -229,12 +235,12 @@ export function NoteView({ pane, project, path, bare }: { pane?: Pane; project: 
         </div>
         </div>
       )}
-      <div style={noteInkHost ? undefined : { width: COLUMN * zoom, margin: "0 auto" }}>
-        <article id="note" data-note-column style={noteInkHost ? { minHeight: inkExtent + WRITING_ROOM } : { zoom, minHeight: ink ? ink.h + 160 : undefined }}>
+      <div style={noteInkHost ? undefined : reflow ? { width: "100%" } : { width: COLUMN * zoom, margin: "0 auto" }}>
+        <article id="note" data-note-column data-reflow={reflow ? "" : undefined} style={noteInkHost ? { minHeight: inkExtent + WRITING_ROOM } : reflow ? { width: "100%", padding: "28px 20px 120px" } : { zoom, minHeight: ink ? ink.h + 160 : undefined }}>
           <input id="note-title" defaultValue={doc.meta.title} key={`t${editorKey}`} aria-label="Title" readOnly={false}
             onChange={(e) => { titleRef.current = e.target.value; changed(); }}
             onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); editor.current?.editor?.commands.focus("start"); } }}
-            className="w-full bg-transparent text-[28px] font-semibold leading-[36px] tracking-tight text-stone-900 outline-none" />
+            className="w-full bg-transparent text-title font-semibold leading-[36px] tracking-tight text-stone-900 outline-none" />
           {meta}
           <NoteEditor key={editorKey} ref={editor} markdown={doc.body} onChange={changed} resolveSrc={resolveSrc} openLink={openLink} uploadImage={uploadImage} />
           {ink && <img id="note-ink" src={ink.url} alt="" draggable={false} className="pointer-events-none absolute left-0 top-0 z-10 select-none" style={{ width: ink.w, height: ink.h }} />}

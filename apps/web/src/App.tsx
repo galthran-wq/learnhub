@@ -3,8 +3,8 @@ import { api, setUnauthorizedHandler } from "@/lib/api";
 import { isIpad } from "@/lib/host";
 import { go, useRoute } from "@/lib/router";
 import { useStore } from "@/lib/store";
-import { toastStore } from "@/lib/toast";
-import { TooltipProvider, Spinner } from "@/components/ui";
+import { dismissToast, toastStore } from "@/lib/toast";
+import { Dialogs, TooltipProvider, Spinner } from "@/components/ui";
 import { Login } from "@/components/Login";
 import { Projects } from "@/components/Projects";
 import { Workspace } from "@/components/Workspace";
@@ -36,7 +36,13 @@ export function App() {
   return (
     <TooltipProvider>
       {body}
-      {toast && <div role="status" className="fixed bottom-6 left-1/2 z-[60] -translate-x-1/2 rounded-lg bg-stone-900 px-4 py-2 text-[13px] text-white shadow-lg">{toast.text}</div>}
+      {toast && (
+        <div role="status" key={toast.id} data-toast className="card-in fixed left-1/2 top-[54px] z-[96] flex -translate-x-1/2 items-center gap-3.5 rounded-full bg-stone-800 px-4 py-2 text-ui text-stone-50 shadow-[var(--sh-lg)]">
+          <span>{toast.text}</span>
+          {toast.action && <button data-toast-action className="font-semibold text-accent-line hover:text-white" onClick={() => { const a = toast.action!; dismissToast(); a.run(); }}>{toast.action.label}</button>}
+        </div>
+      )}
+      <Dialogs />
     </TooltipProvider>
   );
 }

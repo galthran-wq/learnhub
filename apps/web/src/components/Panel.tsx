@@ -56,7 +56,7 @@ function PanelInner({ route, project }: { route: Route; project: string }) {
     case "read": body = (
       <Empty>
         <span className="flex flex-col items-center gap-3">
-          <BookOpen className="size-6 text-stone-400" />
+          <BookOpen className="size-6 text-stone-500" />
           The book opens in the reader.
           <button className="rounded-md bg-stone-900 px-4 py-2 text-white" onClick={() => native.send("open", { url: lhSource(route.source, route.page ?? 1) })}>Open p. {route.page ?? 1}</button>
         </span>

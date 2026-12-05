@@ -192,7 +192,7 @@ export const NoteEditor = forwardRef<NoteEditorHandle, Props>(function NoteEdito
               <button key={it.id} data-slash={it.id} onMouseDown={(e) => { e.preventDefault(); runSlash(it); }} onMouseEnter={() => setSlashIdx(i)}
                 className={cn("flex w-full items-center gap-3 rounded-lg px-2 py-1.5 text-left [&_svg]:size-4 [&_svg]:text-stone-500", i === slashIdx && "bg-stone-100")}>
                 <span className="flex size-8 items-center justify-center rounded-md border border-stone-200 bg-white">{it.icon}</span>
-                <span className="min-w-0"><span className="block text-[13.5px] text-stone-900">{it.label}</span>{it.hint && <span className="block truncate text-[12px] text-stone-400">{it.hint}</span>}</span>
+                <span className="min-w-0"><span className="block text-ui text-stone-900">{it.label}</span>{it.hint && <span className="block truncate text-meta text-stone-500">{it.hint}</span>}</span>
               </button>
             ))}
           </div>
@@ -200,8 +200,8 @@ export const NoteEditor = forwardRef<NoteEditorHandle, Props>(function NoteEdito
       )}
       {mathEdit && (
         <div id="math-edit" className="card-in fixed z-50 w-80 rounded-xl border border-stone-200 bg-white p-2.5 shadow-xl" style={{ top: mathEdit.y + 8, left: Math.min(mathEdit.x, innerWidth - 330) }}>
-          <div className="mb-1 text-[12px] text-stone-500">LaTeX</div>
-          <input autoFocus defaultValue={mathEdit.latex} data-math-input className="w-full rounded-md border border-stone-200 px-2 py-1.5 font-mono text-[13px] focus:border-indigo-400 focus:outline-none"
+          <div className="mb-1 text-meta text-stone-500">LaTeX</div>
+          <input autoFocus defaultValue={mathEdit.latex} data-math-input className="w-full rounded-md border border-stone-200 px-2 py-1.5 font-mono text-ui focus:border-accent-line focus:outline-none"
             onKeyDown={(e) => {
               if (e.key === "Escape") setMathEdit(null);
               if (e.key === "Enter") {
@@ -211,7 +211,7 @@ export const NoteEditor = forwardRef<NoteEditorHandle, Props>(function NoteEdito
                 setMathEdit(null);
               }
             }} onBlur={() => setMathEdit(null)} />
-          <div className="mt-1 text-[11.5px] text-stone-400">Enter to apply</div>
+          <div className="mt-1 text-meta text-stone-500">Enter to apply</div>
         </div>
       )}
     </div>
