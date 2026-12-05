@@ -28,6 +28,7 @@ from ..workspace import Conflict
 from . import chats as chatmod
 from .ledger import CostCapReached, run_cost
 from .prompts import COMPACT
+from .providers import split as split_provider
 from .tools import fence
 
 log = logging.getLogger("learnhub.tutor")
@@ -187,7 +188,8 @@ async def compact(tutor, ws, chat_id: str, *, kind: str = "manual", instructions
         if instructions:
             parts.append(f"The learner's instructions for this summary: {instructions}")
         settings: dict = {"max_tokens": 4000}
-        if tutor.memory_model_override is None and "openrouter.ai" in tutor.s.tutor_base_url:
+        on_openrouter = split_provider(model_id)[0] is None and "openrouter.ai" in tutor.s.tutor_base_url
+        if tutor.memory_model_override is None and on_openrouter:
             settings.update({"openrouter_usage": {"include": True}, "openrouter_reasoning": {"enabled": False}})
         res = await Agent(instructions=COMPACT, name="compact").run(
             "\n\n".join(parts), model=tutor.model(model_id, memory=True), model_settings=settings
