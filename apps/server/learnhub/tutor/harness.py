@@ -4,6 +4,11 @@ Client -> server: `chat_send {chat_id?, text, quotes, source?, device, walkthrou
 `{chat_id, turn_id, steer?}`, `chat_stop {chat_id, turn_id}`. Server -> clients (broadcast): `chat_delta`, `chat_tool`,
 `chat_steer`, `chat_done`, `chat_error`, all with `{chat_id, turn_id}`.
 
+Turns are detached from connections (spec 11 §Reconnecting): a socket closing never cancels one (only `chat_stop`,
+a voice barge-in or an error end it). Each running turn keeps its events so far (`chat_delta`, `chat_tool`,
+`chat_steer`, `chat_user`, numbered by `seq`), and `chat_sync {chat_id, turn_id?, since?}` replays them to a client
+that (re)connects: `{chat_id, running: {turn_id, seq, events} | null}`.
+
 A `chat_send` while the chat's turn is running steers it (steering.py): the message is read at the model's next
 request, broadcast as `chat_steer`, and stored between the assistant text before and after it.
 
@@ -23,7 +28,7 @@ import json
 import logging
 import re
 import secrets
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from pydantic_ai import Agent, AgentRunResultEvent, SkipModelRequest
 from pydantic_ai.capabilities import AbstractCapability, ProcessHistory
@@ -143,6 +148,8 @@ class Running:
     steering: Steering
     spoken: str | None = None  # voice: the part of the answer actually played when the learner cut in (chat_stop)
     saving: bool = False  # the turn is being written and committed: too late to cancel it
+    seq: int = 0  # the number of the turn's latest event
+    events: list = field(default_factory=list)  # [{type, payload}] the turn's events so far, for chat_sync replays
 
 
 class Tutor:
@@ -166,8 +173,10 @@ class Tutor:
         self.running: dict[tuple[str, str], Running] = {}
         self.idle: dict[tuple[str, str], asyncio.TimerHandle | asyncio.Task] = {}
         self.named_refs: dict[tuple, dict] = {}  # figure, table and chapter references per source (links.py)
-        state.hub.on("chat_send", self.on_chat_send)
-        state.hub.on("chat_stop", self.on_chat_stop)
+        # a turn (and the chat_send that starts or steers it) outlives the socket it came on
+        state.hub.on("chat_send", self.on_chat_send, detached=True)
+        state.hub.on("chat_stop", self.on_chat_stop, detached=True)
+        state.hub.on("chat_sync", self.on_chat_sync)
         state.hub.on("chat_compact", self.on_chat_compact)
         self.compact_locks: dict[tuple[str, str], asyncio.Lock] = {}  # compact.py: one compaction per chat at a time
 
@@ -283,7 +292,25 @@ class Tutor:
         }
 
     async def emit(self, project: str, type_: str, payload: dict) -> None:
+        cur = self.running.get((project, payload.get("chat_id") or "")) if type_ in REPLAYED else None
+        if cur is not None and payload.get("turn_id") == cur.turn_id:
+            # numbered and kept, so a client that reconnects mid-turn gets exactly what it missed (chat_sync)
+            cur.seq += 1
+            payload = {**payload, "seq": cur.seq}
+            cur.events.append({"type": type_, "payload": payload})
         await self.st.hub.broadcast(project, type_, payload)
+
+    async def on_chat_sync(self, conn: Conn, p: dict) -> dict:
+        """{chat_id, turn_id?, since?} -> {chat_id, running: {turn_id, seq, events} | null}: the chat's running turn
+        as events (`since`: only the events after that seq, when `turn_id` is still the running turn). `null`: no
+        turn is running, so a client that was following one reloads the chat file (the turn's final message)."""
+        chat_id = str(p.get("chat_id") or "")
+        cur = self.running.get((conn.project, chat_id))
+        if cur is None:
+            return {"chat_id": chat_id, "running": None}
+        since = p.get("since") if p.get("turn_id") == cur.turn_id and isinstance(p.get("since"), int) else 0
+        return {"chat_id": chat_id, "running": {"turn_id": cur.turn_id, "seq": cur.seq,
+                                                "events": _merged(cur.events, since)}}  # fmt: skip
 
     # ---------------------------------------------------------------------------------------------- chats (REST)
     async def create_chat(
@@ -823,7 +850,10 @@ class Tutor:
         except ToolError:
             pass
         conn = self.st.hub.find(project, device)
-        return conn.view_state if conn is not None and isinstance(conn.view_state, dict) else None
+        if conn is not None and isinstance(conn.view_state, dict):
+            return conn.view_state
+        last = self.st.hub.last_view.get((project, device))  # the device is away: what it showed last
+        return last if isinstance(last, dict) else None
 
     # ---------------------------------------------------------------------------------------------- context
     def _study(self, ws, deps: Deps, user: dict, chat: chatmod.Chat, skills, voice: bool) -> dict:
@@ -1584,6 +1614,23 @@ def reasoning_effort(spec: str, model: str) -> str | None:
         if k.strip() == model and v.strip():
             return v.strip()
     return None
+
+
+REPLAYED = ("chat_delta", "chat_tool", "chat_steer", "chat_user")  # the running turn's events kept for chat_sync
+
+
+def _merged(events: list[dict], since: int) -> list[dict]:
+    """The events after `since`, consecutive chat_delta joined into one (carrying the last one's seq)."""
+    out: list[dict] = []
+    for e in events:
+        if e["payload"]["seq"] <= since:
+            continue
+        last = out[-1] if out else None
+        if e["type"] == "chat_delta" and last is not None and last["type"] == "chat_delta":
+            last["payload"] = {**e["payload"], "text": last["payload"]["text"] + e["payload"]["text"]}
+        else:
+            out.append({"type": e["type"], "payload": dict(e["payload"])})
+    return out
 
 
 def _valid_chat_id(s: str) -> bool:

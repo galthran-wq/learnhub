@@ -83,6 +83,8 @@ class Settings(BaseSettings):
     guide_figures: bool = True  # include up to ~15 figure pages per book as images
     guide_auto: bool = True  # build the guide when a book finishes processing
     tutor_intake: bool = True  # the intake on the first chat about a book with no recorded goals
+    # seconds a client tool waits for the learner's device to come back (an iPad app in the background), once per turn
+    tutor_device_grace: float = 45.0
 
     # sandbox for the `bash` tool (decision 0009): the `sandbox` Compose service (gVisor), see tutor/sandbox.py
     sandbox_url: str = "http://sandbox:8080"

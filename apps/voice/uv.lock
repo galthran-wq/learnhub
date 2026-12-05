@@ -586,7 +586,7 @@ requires-dist = [
     { name = "livekit-plugins-turn-detector", specifier = ">=1.9.1,<1.10" },
     { name = "numpy", specifier = ">=1.26" },
     { name = "pyyaml", specifier = ">=6" },
-    { name = "websockets", specifier = ">=13" },
+    { name = "websockets", specifier = ">=14" },
 ]
 provides-extras = ["extra-providers"]
 

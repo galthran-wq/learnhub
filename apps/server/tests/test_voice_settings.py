@@ -113,7 +113,10 @@ def _gate_turn(client, project, chat_id, voice=True, on_tool=None):
 
 
 def test_visual_tool_waits_for_its_sentence_then_is_forced(client, project):
-    events = _gate_turn(client, project, "c-g1")
+    with worker_ws(client, project) as w:  # a live call whose speech never reports progress
+        w.send_json({"id": "h", "type": "hello", "payload": {"device": "voice-worker", "kind": "voice-worker"}})
+        _reply(w, "h")
+        events = _gate_turn(client, project, "c-g1")
     assert any(e["type"] == "chat_tool" for e in events), events
     tool = next(e["payload"] for e in events if e["type"] == "chat_tool" and e["payload"]["status"] == "started")
     gate = next(e["payload"] for e in events if e["type"] == "voice_gate")
@@ -122,6 +125,14 @@ def test_visual_tool_waits_for_its_sentence_then_is_forced(client, project):
     assert gate["forced"] is True and 0.5 <= gate["waited"] < 2
     order = [e["type"] for e in events]
     assert order.index("voice_gate") < order.index("client:navigate")
+
+
+def test_gate_does_not_hold_after_the_call_ended(client, project):
+    # no voice worker on the socket: the call is over (hang-up, or the app went to the background), nothing is spoken
+    events = _gate_turn(client, project, "c-g0")
+    gate = next(e["payload"] for e in events if e["type"] == "voice_gate")
+    assert gate["forced"] is True and gate["waited"] < 0.3
+    assert any(e["type"] == "chat_done" for e in events)
 
 
 def test_visual_tool_is_released_by_the_playhead(client, project):

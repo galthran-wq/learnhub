@@ -51,6 +51,7 @@ async function fakeTutor(page: Page) {
         return ws.send(JSON.stringify({ id: m.id, ok: true, result: { chat_id, turn_id: state.running } }));
       }
       if (m.type === "chat_stop") return ws.send(JSON.stringify({ id: m.id, ok: true, result: { stopped: true } }));
+      if (m.type === "chat_sync") return ws.send(JSON.stringify({ id: m.id, ok: true, result: { chat_id: m.payload.chat_id, running: state.running ? { turn_id: state.running, seq: 0, events: [] } : null } }));
       server.send(raw);
     });
   });
@@ -121,7 +122,9 @@ test("steering: a message sent while the tutor answers is queued, read mid-turn 
   t.emit("chat_done", { turn_id: "t2", message: { id: "a3", role: "assistant", turn_id: "t2", text: "Because each call waits." }, steers_unused: [{ id: late.msg_id, text: "And an example?" }] });
   await expect.poll(() => t.sent.length).toBe(5);
   expect(t.sent[4].payload).toMatchObject({ chat_id: "c1", text: "And an example?" });
-  expect(t.sent[4].payload.msg_id).toBeUndefined();
+  // a new message of its own (every chat_send carries a msg_id: spec 11 §Reconnecting), not the steer's id
+  expect(t.sent[4].payload.msg_id).toBeTruthy();
+  expect(t.sent[4].payload.msg_id).not.toBe(late.msg_id);
   await expect(page.locator('#chat [data-role="user"]').last()).toHaveText("And an example?");
   await expect(page.locator('[data-steer="queued"]')).toHaveCount(0);
 

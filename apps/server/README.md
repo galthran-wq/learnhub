@@ -82,7 +82,7 @@ async with workspace.ai_turn("highlighted 2 passages") as turn:
 # turn.commit is the commit sha (None if nothing changed)
 ```
 
-**Live channel:** `wss://…/api/p/{p}/ws`, authenticated by the cookie, `Authorization: Bearer`, or `?token=`. Closes with 4401 (no session), 4403 (foreign Origin), 4404 (no project). Every message is `{id, type, payload}`; a request (non-empty `id`) gets exactly one reply `{id, ok: true, result}` or `{id, ok: false, error: {code, message}}`; events have `id: ""`.
+**Live channel:** `wss://…/api/p/{p}/ws`, authenticated by the cookie or `Authorization: Bearer` (`?token=` still works for one release but is deprecated: URLs reach logs, and the server redacts it from its access log). Closes with 4401 (no session), 4403 (foreign Origin), 4404 (no project). Every message is `{id, type, payload}`; a request (non-empty `id`) gets exactly one reply `{id, ok: true, result}` or `{id, ok: false, error: {code, message}}`; events have `id: ""`.
 
 Client → server requests:
 | type | payload | result |
@@ -116,6 +116,7 @@ A pydantic-ai agent ([0007](../../docs/decisions/0007-harness-pydantic-ai.md)) s
   - Prompt caching and OpenRouter's usage accounting are on. `LEARNHUB_TUTOR_BASE_URL` switches to any OpenAI-compatible endpoint.
   - `LEARNHUB_TUTOR_MAX_TOKENS` (default 16000) caps each model request, reasoning included. `LEARNHUB_TUTOR_REASONING` sets OpenRouter's reasoning effort: one effort for every model (`low`), or per model (`<id>=low,<id>=medium`); the default is `moonshotai/kimi-k3.1-pro=low`, and an empty value keeps every provider's default. Evals: [2026-12-04-tutor-evals](../../docs/research/2026-12-04-tutor-evals.md).
   - `LEARNHUB_TUTOR_MEMORY_MODEL` (default `deepseek/deepseek-v4.1-flash`, the same for every chat) consolidates memory and names chats: after a chat's first exchange it writes a 3–6 word title (until then the title is the first message, cut short), as one `ai: chat title: …` commit, broadcast as `chat_title {chat_id, title}`. The chat header gets `titled: true`.
+- **Reconnecting** ([11 §Reconnecting](../../docs/spec/11-mvp-contracts.md)): a turn never stops because its socket closed. Its events carry `seq` and are kept while it runs; `chat_sync {chat_id, turn_id?, since?}` replays them to a client that comes back (`running: null` once it has ended: reload the chat). Client tools wait up to `LEARNHUB_TUTOR_DEVICE_GRACE` (45 s) for the device that sent the message to reconnect, then return `device_away`.
 - **Steering** (`tutor/steering.py`): a `chat_send` while the chat's turn is running steers it instead of stopping it.
   - The message waits for the turn's next model request. A pydantic-ai history processor appends it there, after the tool results, and the server broadcasts `chat_steer`.
   - The chat file stores the turn split at each steer: assistant text, steer (`steer: true`), the rest of the answer.

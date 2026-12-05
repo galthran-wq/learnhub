@@ -57,7 +57,14 @@ def test_voice_off_without_livekit(anon):
 
 
 def worker_ws(client, project):
-    return client.websocket_connect(f"/api/p/{project}/ws?token={WORKER_TOKEN}")
+    # the worker authenticates with a header: a token in the URL would reach access logs
+    return client.websocket_connect(f"/api/p/{project}/ws", headers={"authorization": f"Bearer {WORKER_TOKEN}"})
+
+
+def test_worker_query_token_still_accepted(client, project):
+    with client.websocket_connect(f"/api/p/{project}/ws?token={WORKER_TOKEN}") as w:  # deprecated, one release
+        w.send_json({"id": "h", "type": "hello", "payload": {"device": "voice-worker", "kind": "voice-worker"}})
+        assert w.receive_json()["id"] in ("h", "")
 
 
 def test_worker_socket_usage_and_append(client, project):

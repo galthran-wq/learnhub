@@ -257,3 +257,17 @@ window.__lhVoiceTest = {
   setPending(text: string) { set({ pending: text }); },
   setAudioBlocked(b: boolean) { set({ audioBlocked: b }); },
 };
+
+// The app going to the background (spec 11 §Reconnecting). In the iPad app WKWebView stops the mic and suspends the
+// page, so the call ends here, cleanly: the room is left (the worker hangs up, the server's turn finishes in text)
+// and the audio session is released. Nothing tries to keep audio alive in the background. On any host, a call whose
+// room dropped while the page was away is cleared when it comes back, so the orb never stays on a dead call.
+if (typeof document !== "undefined") {
+  const away = () => {
+    if (document.visibilityState === "hidden") { if (shell && (room || voice.get().status !== "idle")) void hangUp(); return; }
+    if (room && room.state === "disconnected") void cleanup();
+  };
+  document.addEventListener("visibilitychange", away);
+  window.addEventListener("pagehide", () => { if (shell && room) void hangUp(); });
+  native.on("app_active", () => { if (room && room.state === "disconnected") void cleanup(); });
+}
