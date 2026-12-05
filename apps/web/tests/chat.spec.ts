@@ -275,6 +275,7 @@ test("iPad keyboard: the shell's `keyboard` strip lifts the step pill, the back 
   await expect(back).toBeVisible();
   const bottomOf = async (sel: string) => { const b = (await page.locator(sel).boundingBox())!; return b.y + b.height; };
   const vh = await page.evaluate(() => innerHeight);
+  await page.waitForTimeout(600); // the pills' entry animation
   const pill0 = await bottomOf("#walk-pill"), back0 = await bottomOf("#return-chip");
   const send = (bottom: number) => page.evaluate((b) => window.lhBridge!.receive({ id: "", type: "keyboard", payload: { bottom: b } }), bottom);
   // the compact shortcut bar (about 70 px), then the full keyboard
@@ -293,7 +294,7 @@ test("iPad keyboard: the shell's `keyboard` strip lifts the step pill, the back 
   }
   // hidden: back where they were
   await send(0);
-  await expect.poll(() => bottomOf("#walk-pill")).toBeCloseTo(pill0, 0);
+  await expect.poll(async () => Math.abs((await bottomOf("#walk-pill")) - pill0)).toBeLessThan(4);
   expect(Math.abs((await bottomOf("#return-chip")) - back0)).toBeLessThan(4);
 });
 

@@ -960,7 +960,12 @@ export function Reader({ pane, project, source, active = true }: Props) {
     // are on screen, in content px (call reportInkLayout() on every frame of such a gesture)
     const port = scrollport(el), layer = el.querySelector<HTMLElement>("[data-page-layer]");
     let k = 1, ox = 0, oy = 0;
-    if (layer && layer.offsetWidth > 0 && getComputedStyle(layer).transform !== "none") {
+    const zp = zg.current;
+    if (zp && layer) {
+      // a zoom preview: where it ends (an animated step reports its target at once; the computed transform would
+      // still be the animation's start)
+      k = zp.f; ox = zp.a.X * (1 - k); oy = zp.a.Y * (1 - k);
+    } else if (layer && layer.offsetWidth > 0 && getComputedStyle(layer).transform !== "none") {
       const lr = layer.getBoundingClientRect();
       k = lr.width / layer.offsetWidth;
       ox = lr.left - port.rect[0] + el.scrollLeft; // the layer sits at the content origin

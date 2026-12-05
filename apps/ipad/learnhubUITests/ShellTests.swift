@@ -92,7 +92,10 @@ final class ShellTests: AppUITestCase {
         if app.keyboards.firstMatch.exists {
             let kf = app.keyboards.firstMatch.frame
             measurements["2a-keyboardFrame"] = arr(kf)
-            XCTAssertEqual(bottom, max(0, webFrame.maxY - kf.minY), accuracy: 2, "the strip the keyboard covers")
+            // the keyboard element is the keys; the frame UIKit reports also has the shortcut/predictive bar above them
+            let keys = max(0, webFrame.maxY - kf.minY)
+            XCTAssertGreaterThanOrEqual(bottom, keys - 2, "the strip covers at least the keys")
+            XCTAssertLessThanOrEqual(bottom, keys + 90, "and no more than the keys and their bar")
         }
         XCTAssertEqual(k["kb"] as? String, "\(Int(bottom))px", "the web got the strip")
         let readout = rect(k["readout"])

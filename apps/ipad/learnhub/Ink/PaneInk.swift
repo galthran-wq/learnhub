@@ -73,7 +73,7 @@ final class PaneInkView: UIView {
 ///
 /// A new layout (zoom, spread, Pages flip) is applied in the commit that shows it: the report arrives before
 /// WebKit's layer tree commit, so it waits until the native scroll view's content size matches (or two frames when
-/// the size doesn't change, at most 0.3 s).
+/// the size doesn't change, at most 0.12 s).
 ///
 /// Edits are split back into layers: unchanged strokes keep their layer; new or changed strokes go to the surface
 /// under their centre (else the nearest one). Each changed layer is saved.
@@ -200,7 +200,7 @@ final class PaneInk: NSObject, PKCanvasViewDelegate {
         }
     }
 
-    /// Display-link tick while a layout is pending: content size still the old one → wait (≤ 0.3 s).
+    /// Display-link tick while a layout is pending: content size still the old one → wait (≤ 0.12 s: WebKit commits within a frame or two; a size that never matches exactly must not hold the ink back).
     func tick() -> Bool {
         guard let p = pending else { return false }
         pendingTicks += 1
@@ -208,7 +208,7 @@ final class PaneInk: NSObject, PKCanvasViewDelegate {
         let sizeChanges = !matches(p.content, report.content)
         if sizeChanges, let sv = scrollView {
             // KVO applies it in the commit; this is the fallback
-            if !matches(sv.contentSize, p.content), Date().timeIntervalSince(pendingSince) < 0.3 { return true }
+            if !matches(sv.contentSize, p.content), Date().timeIntervalSince(pendingSince) < 0.12 { return true }
         } else if pendingTicks < 2 {
             return true   // nothing to wait for: WebKit commits within a frame or two of the message
         }
