@@ -263,6 +263,7 @@ final class PaneInk: NSObject, PKCanvasViewDelegate {
         let fire: (UIScrollView) -> Void = { [weak self] _ in
             if Thread.isMainThread { MainActor.assumeIsolated { self?.scrolled() } } else { DispatchQueue.main.async { self?.scrolled() } }
         }
+        controller.applyScrollPolicy(to: self)
         kvo = [
             sv.observe(\.contentOffset, options: []) { s, _ in fire(s) },
             sv.observe(\.contentSize, options: []) { s, _ in fire(s) },
@@ -420,8 +421,8 @@ final class PaneInk: NSObject, PKCanvasViewDelegate {
     func canvasToWindow(_ layer: String, _ r: CGRect) -> CGRect {
         guard let s = report.surfaces.first(where: { $0.layer == layer }) else { return .null }
         let o = report.origin(s), z = canvas.zoomScale
-        let c = CGRect(x: (o.x + r.minX) * z - canvas.contentOffset.x, y: (o.y + r.minY) * z - canvas.contentOffset.y, width: r.width * z, height: r.height * z)
-        return canvas.convert(c, to: nil)
+        // a scroll view's own coordinates are its content's (bounds.origin = contentOffset)
+        return canvas.convert(CGRect(x: (o.x + r.minX) * z, y: (o.y + r.minY) * z, width: r.width * z, height: r.height * z), to: nil)
     }
 }
 

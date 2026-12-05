@@ -96,11 +96,20 @@ final class InkController: NSObject, UIGestureRecognizerDelegate, UIPencilIntera
         observers = []
     }
 
-    /// The Pencil (and, in simulator tests, fingers: `-uiTestAnyInput`) for our Pencil-only recognizers.
-    var pencilTypes: [NSNumber] {
-        var t = [NSNumber(value: UITouch.TouchType.pencil.rawValue)]
+    /// The Pencil, for our Pencil-only recognizers (tap, select).
+    var pencilTypes: [NSNumber] { [NSNumber(value: UITouch.TouchType.pencil.rawValue)] }
+    /// Who draws: the Pencil (and, in simulator tests, fingers: `-uiTestAnyInput`).
+    var drawTypes: [NSNumber] {
+        var t = pencilTypes
         if AppConfig.anyInput { t.append(NSNumber(value: UITouch.TouchType.direct.rawValue)) }
         return t
+    }
+
+    /// Simulator tests (fingers draw): a finger drag on a page must not also scroll it.
+    func applyScrollPolicy(to pane: PaneInk) {
+        guard AppConfig.anyInput, let pan = pane.scrollView?.panGestureRecognizer else { return }
+        let drawing = ["pen", "highlighter", "eraser"].contains(tool.tool)
+        if pan.isEnabled == drawing { pan.isEnabled = !drawing }
     }
 
     // MARK: layout from the web app
@@ -214,9 +223,10 @@ final class InkController: NSObject, UIGestureRecognizerDelegate, UIPencilIntera
         pane.canvas.tool = pkTool
         pane.canvas.drawingPolicy = AppConfig.anyInput ? .anyInput : .pencilOnly
         let rec = pane.drawingRecognizer
-        rec.allowedTouchTypes = pencilTypes   // never fingers on the device, never the trackpad/mouse pointer
+        rec.allowedTouchTypes = drawTypes   // never fingers on the device, never the trackpad/mouse pointer
         rec.isEnabled = !isSelectTool
         pane.setLasso(tool.tool == "lasso")
+        applyScrollPolicy(to: pane)
         if tool.tool == "lasso" { pane.canvas.becomeFirstResponder() }
     }
 
