@@ -43,6 +43,8 @@ Measured in the CI iPad simulator (iPad Pro 13-inch, iOS 26.2, Xcode 26.3), runs
 | Old ink | a `.pkdrawing` written as the old app wrote it shows on its page; a server-side delete clears it |
 | Undo / redo across a zoom; lasso move; relaunch | pass |
 
+The same tests pass on the final branch after the ui-v4 redesign merged (fit width capped at 780 px, so fit zoom is 1.27; the reader's own touch pinch with a CSS-transformed page layer): run [47525462798](https://github.com/galthran-wq/learnhub/actions/runs/47525462798), drift ≤ 0.46 pt while scrolled and flung, 0.000 pt per frame over 416 moving flick frames and 40 autoscroll frames, edge ramp 2 px at 3× (3.83).
+
 The web side (Playwright, Chromium, WebKit and WebKit at iPad size) checks that every page the DOM lays out is where `ink_layout` says within 0.5 px through zoom, pinch, a CSS-transformed page layer, spreads and Pages, and that scrolling alone sends no layout.
 
 Not measurable in the simulator: Pencil latency and feel (the drawing path is PencilKit's own canvas, recognizer on an ancestor view, as in S8 which the user found fine on notes), palm rejection, Pencil double-tap/squeeze, trackpad selection and Scribble. These are on the device checklist.
