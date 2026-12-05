@@ -1,4 +1,5 @@
-"""Text for the voice: tutor Markdown -> speakable sentences, and progress lines from tool events (pure functions)."""
+"""Text for the voice: tutor Markdown -> speakable sentences, the spoken/shown split, and progress lines from tool
+events (pure functions; no canned fillers: a spoken line always comes from real tool activity)."""
 
 from __future__ import annotations
 
@@ -34,27 +35,55 @@ def speakable(text: str) -> str:
     return re.sub(r"[ \t]+", " ", t)
 
 
+_RULE = re.compile(r"^\s*(?:-{3,}|\*{3,}|_{3,})\s*$")  # a Markdown rule on its own line: the end of the spoken part
+
+
 class SentenceBuffer:
-    """Collects streamed Markdown and releases whole sentences (never inside an open link or math span)."""
+    """Collects streamed Markdown and releases whole sentences (never inside an open link or math span).
+
+    `pieces()` also gives each sentence's end as an offset into everything pushed so far (the turn's streamed text),
+    which is how the worker tells the server how far the speech has got (sentence-gated tools)."""
 
     def __init__(self) -> None:
         self.buf = ""
+        self.base = 0  # characters pushed before `buf`
+
+    @property
+    def received(self) -> int:
+        return self.base + len(self.buf)
 
     def push(self, delta: str) -> list[str]:
+        return [t for t, _ in self.pieces(delta)]
+
+    def pieces(self, delta: str) -> list[tuple[str, int]]:
+        """(speakable sentence, raw end offset) for each sentence completed by `delta`; a rule line comes back as
+        ("---", end) so the caller can stop speaking there."""
         self.buf += delta
         out = []
         while True:
             cut = self._cut()
             if cut is None:
                 break
-            out.append(self.buf[:cut])
-            self.buf = self.buf[cut:]
-        return [s for s in (speakable(x).strip() for x in out) if s]
+            raw, self.buf = self.buf[:cut], self.buf[cut:]
+            self.base += cut
+            if _RULE.match(raw):
+                out.append(("---", self.base))
+                continue
+            t = speakable(raw).strip()
+            if t:
+                out.append((t, self.base))
+        return out
 
     def flush(self) -> list[str]:
+        return [t for t, _ in self.flush_pieces()]
+
+    def flush_pieces(self) -> list[tuple[str, int]]:
         rest, self.buf = self.buf, ""
+        self.base += len(rest)
+        if _RULE.match(rest):
+            return [("---", self.base)]
         s = speakable(rest).strip()
-        return [s] if s else []
+        return [(s, self.base)] if s else []
 
     def _cut(self) -> int | None:
         for m in _SENT_END.finditer(self.buf):
@@ -69,6 +98,41 @@ class SentenceBuffer:
                 continue
             return end
         return None
+
+
+class SpokenPart:
+    """What of a voice answer is spoken (research note §3; the voice rework): the sentences before a `---` line, at
+    most `max_sentences` of them. Everything after is shown in the chat, not spoken."""
+
+    def __init__(self, max_sentences: int = 5) -> None:
+        self.buf = SentenceBuffer()
+        self.max = max_sentences
+        self.n = 0
+        self.closed: str | None = None  # why speech ended early: "rule" | "cap"
+
+    @property
+    def received(self) -> int:
+        return self.buf.received
+
+    def push(self, delta: str) -> list[tuple[str, int]]:
+        return self._take(self.buf.pieces(delta))
+
+    def flush(self) -> list[tuple[str, int]]:
+        return self._take(self.buf.flush_pieces())
+
+    def _take(self, pieces: list[tuple[str, int]]) -> list[tuple[str, int]]:
+        out = []
+        for t, end in pieces:
+            if self.closed:
+                break
+            if t == "---":
+                self.closed = "rule"
+                break
+            out.append((t, end))
+            self.n += 1
+            if self.n >= self.max:
+                self.closed = "cap"
+        return out
 
 
 def _pages(a: dict) -> str:
@@ -95,6 +159,3 @@ def progress_line(name: str, args: dict) -> str | None:
         "bash": "Running a quick calculation.",
     }
     return lines.get(name)
-
-
-FILLERS = ["Still working on it.", "Almost there.", "Give me a moment more.", "Still on it."]

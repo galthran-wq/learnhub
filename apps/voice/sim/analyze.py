@@ -8,7 +8,9 @@ Prints one JSON object per test with the numbers RESULTS.md uses:
 - test 2: barge-in: learner speech start -> agent audio off; the cut turn stored stopped with `spoken`; the next
   answer mentions one of `expect_any`;
 - test 3: false cut-offs: a learner turn the worker closed while the utterance was still going (pause steps);
-- test 4: client tools per named-passage prompt: correct page, wrong highlights, highlight skew vs first audio.
+- test 4: client tools per named-passage prompt: correct page, wrong highlights, highlight skew vs first audio;
+- screen vs voice (voice rework): for every sentence-gated tool, the time it was applied minus the time the sentence
+  leading to it started playing (worker log: `voice_gate`, `sentence_start`), and the sentences dropped as stale.
 """
 
 from __future__ import annotations
@@ -76,8 +78,14 @@ def analyze(script: dict, sim: list[dict], worker: list[dict]) -> dict:
             na = next((e for e in wk if e["ev"] == "narration" and ut and e["t"] >= ut["t"]), None)
             if ut:
                 row["eou"] = round(ut["t"] - end, 3)  # end of speech -> turn closed (VAD + ASR + detector)
-            if ut and ft:
-                row["tutor_first_text"] = round(ft["t"] - ut["t"], 3)
+            # the tutor's own words, not a progress line or filler (old worker logs label a filler first_text too):
+            # its first streamed text after the turn closed, and the first audio start after that
+            fd = next((e for e in worker if e["ev"] == "chat_delta" and ut and ut["t"] <= e["t"] <= w["t1"]), None)
+            if ut and fd:
+                row["tutor_first_text"] = round(fd["t"] - ut["t"], 3)
+                fw = next((e["t"] for e in w["events"] if e["ev"] == "agent_audio_on" and e["t"] >= fd["t"]), None)
+                if fw:
+                    row["first_words"] = round(fw - end, 3)
             row["narrated_first"] = bool(na and ft and na["t"] <= ft["t"])
             # realtime: the delegated answer (spoken after the tutor's turn), learner's speech end -> its audio
             rs = next((e for e in worker if e["ev"] == "tutor_result_spoken" and end < e["t"] < w["t1"]), None)
@@ -92,6 +100,9 @@ def analyze(script: dict, sim: list[dict], worker: list[dict]) -> dict:
     ans = [r["answer"] for r in rows if r.get("answer") is not None]
     if ans:
         res["test1"].update(answer_n=len(ans), answer_p50=pct(ans, 0.5), answer_p95=pct(ans, 0.95))
+    fws = [r["first_words"] for r in rows if r.get("first_words") is not None]
+    if fws:
+        res["test1"].update(first_words_p50=pct(fws, 0.5), first_words_p95=pct(fws, 0.95))
     if worker:
         for k in ("eou", "tutor_first_text"):
             xs = [r[k] for r in rows if r.get(k) is not None]
@@ -165,7 +176,37 @@ def analyze(script: dict, sim: list[dict], worker: list[dict]) -> dict:
                     "skew_p50": pct(skews, 0.5), "skew_min": min(skews) if skews else None,
                     "skew_max": max(skews) if skews else None,
                     "within_1s": sum(1 for s in skews if abs(s) <= 1.0), "rows": t_rows}  # fmt: skip
+    if any(e["ev"] == "voice_gate" for e in worker):
+        res["skew"] = screen_vs_voice(worker)
     return res
+
+
+def screen_vs_voice(worker: list[dict]) -> dict:
+    """Sentence-gated tools: applied time minus the start of the sentence leading to them (positive: the screen
+    moved after the voice got there). A tool called before any text is measured against the first sentence after it
+    (the one that refers to it)."""
+    rows, lead, first = [], [], []
+    for g in (e for e in worker if e["ev"] == "voice_gate" and e.get("name") in ("navigate", "highlight", "annotate")):
+        starts = [e for e in worker if e["ev"] == "sentence_start" and e.get("turn") == g.get("turn")
+                  and not e.get("progress") and not e.get("dropped")]  # fmt: skip
+        need = int(g.get("need") or 0)
+        if need:
+            st = next((e for e in sorted(starts, key=lambda e: e["end"]) if e["end"] >= need), None)
+        else:
+            st = next((e for e in starts if e["t"] >= g["t"] - 30), None)
+        row = {"turn": g.get("turn"), "name": g.get("name"), "need": need, "waited": g.get("waited"),
+               "forced": g.get("forced")}  # fmt: skip
+        if st:
+            row["skew"] = round(g["t"] - st["t"], 3)
+            (lead if need else first).append(row["skew"])
+        rows.append(row)
+    allx = lead + first
+    dropped = [e for e in worker if e["ev"] == "sentence_dropped" and e.get("why") == "screen moved"]
+    return {"n": len(rows), "measured": len(allx), "abs_p50": pct([abs(x) for x in allx], 0.5),
+            "abs_p95": pct([abs(x) for x in allx], 0.95), "max_abs": max((abs(x) for x in allx), default=None),
+            "after_text_p50": pct(lead, 0.5), "before_text_p50": pct(first, 0.5),
+            "forced": sum(1 for r in rows if r["forced"]), "waited_p50": pct([r["waited"] or 0 for r in rows], 0.5),
+            "dropped_sentences": len(dropped), "rows": rows}  # fmt: skip
 
 
 def replies(worker: list[dict], t0: float, t1: float) -> str:
@@ -266,7 +307,13 @@ def analyze_task(script: dict, sim: list[dict], worker: list[dict]) -> dict:
         noticed = next((e for e in worker if e["ev"] == "scrolled_away" and e["t"] >= sc["t"] - 0.5), None)
         nxt = by.get("t6-answer" if key == "t6-scroll" else "t6-answer2")
         t_end = nxt["t1"] if nxt else sc["t"] + 60
+        nsay = next((e for e in (nxt or {}).get("events", []) if e["ev"] == "said"), None)
+        cut_by_scroll = [e for e in worker if e["ev"] in ("chat_stop", "scrolled_away", "heard_cut")
+                         and sc["t"] <= e["t"] <= (nsay["start"] if nsay else t_end)]  # fmt: skip
         out[key] = {"notice_s": round(noticed["t"] - sc["t"], 2) if noticed else None,
+                    "interrupted_by_scroll": bool(cut_by_scroll),
+                    "next_answer": next((e.get("text") for e in sim if e["ev"] == "chat_done" and nsay
+                                         and e["t"] > nsay["end"] and not e.get("stopped")), None),
                     "agent_after_scroll": replies(worker, sc["t"], (nxt or {}).get("t0", sc["t"] + 30))[:400],
                     "held_or_dropped": [e["ev"] for e in worker if e["ev"] in ("tutor_result_held",
                                         "tutor_result_dropped", "tutor_result_spoken", "chat_stop")

@@ -7,10 +7,10 @@ last few messages, and three tools:
   words", when the voice layer is not speaking.
 - `cancel_tutor()`: stops the running tutor turn.
 - `whats_on_screen()`: the page the learner is on (from the last view_state).
-Tutor progress and settled page changes are injected silently (system messages; Phonic's add_system_message). A
-silence of more than `progress_after` seconds while the tutor works gets one short spoken progress line. If the
-learner scrolls away from the page a running task is about, the layer asks whether to go on; a result that has gone
-stale meanwhile is held, not spoken unasked.
+Tutor progress and settled page changes are injected silently (system messages; Phonic's add_system_message):
+scrolling only updates what the layer knows, it never interrupts. A silence of more than `progress_after` seconds (8)
+while the tutor works gets at most one short spoken line per task, made from the tool the tutor is running; no
+canned fillers.
 """
 
 from __future__ import annotations
@@ -57,7 +57,8 @@ class RealtimeAgent(Agent):
         self.task_page: int | None = None
         self.stale: bool = False
         self.last_speech_end = time.time()
-        self.progress_after = 3.5
+        self.progress_after = float(call.cfg.cascade.progress_after or 8.0)
+        self.progress_said = False
         self.progress_lines: list[str] = []
         self.watch: asyncio.Task | None = None
 
@@ -78,6 +79,7 @@ class RealtimeAgent(Agent):
         self.task, self.task_page, self.stale = turn, self.call.view.page, False
         self.last_speech_end = time.time() + 2  # its acknowledgement comes first
         self.progress_lines = []
+        self.progress_said = False
         if self.watch is None or self.watch.done():
             self.watch = asyncio.create_task(self._follow(turn))
         return "The tutor is on it. Say a very short acknowledgement (like 'Let me look.') and wait."
@@ -106,10 +108,11 @@ class RealtimeAgent(Agent):
                 type_, p = await asyncio.wait_for(turn.queue.get(), timeout=0.5)
             except TimeoutError:
                 if (session.agent_state == "listening" and session.user_state != "speaking"
+                        and not self.progress_said and self.progress_lines
                         and time.time() - self.last_speech_end > self.progress_after):  # fmt: skip
-                    line = self.progress_lines[-1] if self.progress_lines else "The tutor is still working."
+                    line = self.progress_lines[-1]
                     self.call.log("progress_spoken", text=line)
-                    self.last_speech_end = time.time() + 3  # don't stack them
+                    self.progress_said = True
                     with contextlib.suppress(Exception):
                         session.generate_reply(instructions=f"In one short sentence, tell the learner: {line}")
                 continue
@@ -126,11 +129,6 @@ class RealtimeAgent(Agent):
         text = speakable(msg.get("text") or "").strip()
         if msg.get("stopped") or not text:
             self.call.log("tutor_result_dropped", turn=turn.turn_id, stopped=msg.get("stopped"))
-            return
-        if self.stale:
-            await self._inject(f"The tutor's answer about page {self.task_page} (the learner moved on; say it only "
-                               f"if they ask for it):\n{text[:3000]}")  # fmt: skip
-            self.call.log("tutor_result_held", turn=turn.turn_id)
             return
         await self._wait_quiet(session)
         self.call.log("tutor_result_spoken", turn=turn.turn_id, chars=len(text))
@@ -157,26 +155,10 @@ class RealtimeAgent(Agent):
             self.last_speech_end = time.time()
 
     def on_view(self, old: int | None, new: int | None) -> None:
+        """The learner settled on another page: the layer knows it for its next words. Never an interruption."""
         if new is None or self.call.tutor_moved(new):
             return
         asyncio.create_task(self._inject(f"The learner is now on page {new}."))
-        session = self.session_ref
-        about = self.task.pages[-1] if self.task and self.task.pages else self.task_page
-        if self.task is not None and about is not None and abs(new - about) >= 2:
-            self.stale = True
-            self.call.log("scrolled_away", about=about, page=new, task=self.task.turn_id)
-            with contextlib.suppress(Exception):
-                session.interrupt()
-                session.generate_reply(instructions=f"The learner just scrolled from page {about} to page {new} "
-                                       f"while the tutor works on page {about}. Ask in one short sentence whether "
-                                       f"to keep going with page {about} or switch to page {new}.")  # fmt: skip
-        elif session.agent_state == "speaking" and old is not None and abs(new - old) >= 2:
-            self.call.log("scrolled_away", about=old, page=new, task=None)
-            with contextlib.suppress(Exception):
-                session.interrupt()
-                session.generate_reply(instructions=f"The learner scrolled from page {old} to page {new} while you "
-                                       f"were talking. Pause and ask briefly whether to continue or talk about "
-                                       f"page {new}.")  # fmt: skip
 
 
 def build_model(call: Call):

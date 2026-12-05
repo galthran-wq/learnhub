@@ -30,6 +30,7 @@ services:
       LEARNHUB_VOICE_WORKER_TOKEN: ${LEARNHUB_VOICE_WORKER_TOKEN:?}
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
       PHONIC_API_KEY: ${PHONIC_API_KEY:-}
+      ELEVEN_API_KEY: ${ELEVENLABS_API_KEY:-} # the LiveKit ElevenLabs plugin reads ELEVEN_API_KEY
       LEARNHUB_VOICE_CONFIG: /config/voice.yaml
     mem_limit: 2g
     cpu_shares: 8192 # shared host: VAD, the turn model and audio playout must not starve (S9 RESULTS)

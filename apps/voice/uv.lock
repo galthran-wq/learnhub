@@ -549,6 +549,7 @@ dependencies = [
     { name = "httpx" },
     { name = "livekit-agents" },
     { name = "livekit-api" },
+    { name = "livekit-plugins-elevenlabs" },
     { name = "livekit-plugins-phonic" },
     { name = "livekit-plugins-silero" },
     { name = "livekit-plugins-turn-detector" },
@@ -561,7 +562,6 @@ dependencies = [
 extra-providers = [
     { name = "livekit-plugins-cartesia" },
     { name = "livekit-plugins-deepgram" },
-    { name = "livekit-plugins-elevenlabs" },
     { name = "livekit-plugins-soniox" },
 ]
 
@@ -579,7 +579,7 @@ requires-dist = [
     { name = "livekit-api", specifier = ">=1.0" },
     { name = "livekit-plugins-cartesia", marker = "extra == 'extra-providers'", specifier = ">=1.9.1,<1.10" },
     { name = "livekit-plugins-deepgram", marker = "extra == 'extra-providers'", specifier = ">=1.9.1,<1.10" },
-    { name = "livekit-plugins-elevenlabs", marker = "extra == 'extra-providers'", specifier = ">=1.9.1,<1.10" },
+    { name = "livekit-plugins-elevenlabs", specifier = ">=1.9.1,<1.10" },
     { name = "livekit-plugins-phonic", specifier = ">=1.9.1,<1.10" },
     { name = "livekit-plugins-silero", specifier = ">=1.9.1,<1.10" },
     { name = "livekit-plugins-soniox", marker = "extra == 'extra-providers'", specifier = ">=1.9.1,<1.10" },

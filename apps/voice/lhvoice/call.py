@@ -202,6 +202,17 @@ class Call:
     def call_record(self) -> dict:
         return {"id": self.call_id, "mode": self.cfg.mode, "provider": self.cfg.provider, "started": self.started}
 
+    def playhead(self, turn_id: str, heard: int) -> None:
+        """Tell the server how far the speech of a turn has got (it releases the gated visual tools; no wait)."""
+
+        async def send():
+            with contextlib.suppress(Exception):
+                await self.lh.request("voice_playhead", {"chat_id": self.chat_id, "turn_id": turn_id, "heard": heard},
+                                      timeout=5)  # fmt: skip
+
+        with contextlib.suppress(RuntimeError):
+            asyncio.get_running_loop().create_task(send())
+
     def usage(self, kind: str, model: str, cost: float, how: str = "provider", **extra) -> None:
         """Report one voice charge to the ledger (fire and forget)."""
         self.cost += cost
