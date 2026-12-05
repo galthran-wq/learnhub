@@ -19,7 +19,16 @@ export interface Command {
   children?: () => Command[] | Promise<Command[]>;
   /** A command made from the typed text, or null when it doesn't apply. */
   query?: (q: string) => Command | null;
+  /** Also a slash command in the tutor's composer (`/new`, `/compact keep the exercise`): `name` after the slash,
+   *  `args` a placeholder for what may follow ("[instructions]", "<name>"); `run` gets that text (default: the
+   *  command's own `run`, or its `children` as sub-options filtered by it). */
+  slash?: { name: string; args?: string; run?: (arg: string) => void | Promise<void> };
+  /** false: only in the composer's slash menu, not in the ⌘K palette. */
+  palette?: false;
 }
+
+/** The commands the tutor's composer offers after "/" (those with `slash`, available now), in registry order. */
+export const slashCommands = (all: Command[]) => all.filter((c) => c.slash && (!c.when || c.when()));
 
 export const commands = createStore<Command[]>([]);
 

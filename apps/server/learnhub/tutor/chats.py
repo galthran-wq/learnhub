@@ -10,7 +10,10 @@ the chat runs on, see models.py; `titled`: the memory model wrote the title afte
   assistant text is then split into one assistant message before and one after each steer, all with its turn_id)
 - `{type: "message", id, role: "assistant", turn_id, text, tools?: [{name, args, status, summary?}],
    skill?, walkthrough?: {active, step, total, title?}, suggestions?, stopped?, error?, model?, cost?, at}`
-- `{type: "summary", upto, text, at}`: older messages compacted for the model (the messages stay in the file)
+- `{type: "summary", kind?: "manual"|"auto", upto, text, tokens_before?, tokens_after?, instructions?, model?, cost?,
+   at}`: the messages up to `upto` compacted for the model (compact.py; the messages stay in the file). The model gets
+  the latest summary and the messages after it. Without `kind` (written before 2026-12-05 by the memory
+  consolidation) it covered the whole chat and went in only for chats over the history cap.
 - `{type: "memory", upto, at}`: MEMORY.md was consolidated from the messages up to here
 
 The server is the only writer; files are rewritten whole inside the AI turn's commit.
@@ -25,6 +28,7 @@ from datetime import UTC, datetime
 
 from ..util import now_iso
 
+COMPACTION_KEYS = ("kind", "upto", "text", "tokens_before", "tokens_after", "instructions", "at")  # public fields
 CHAT_ID_RE = r"^c[0-9]{8}-[0-9]{6}-[0-9a-f]{4}$"
 
 
@@ -84,6 +88,10 @@ class Chat:
     def public(self) -> dict:
         msgs = [{k: v for k, v in m.items() if k != "type"} for m in self.messages]
         out = {"id": self.id, "title": self.title, "created": self.created, "messages": msgs}
+        summaries = [e for e in self.entries if e.get("type") == "summary" and e.get("kind")]
+        comps = [{k: e[k] for k in COMPACTION_KEYS if k in e} for e in summaries]
+        if comps:
+            out["compactions"] = comps  # the dividers "Context compacted · ~N tokens → M" (compact.py)
         if self.source:
             out["source"] = self.source
         if self.model:
