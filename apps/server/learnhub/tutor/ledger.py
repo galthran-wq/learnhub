@@ -83,7 +83,9 @@ def run_cost(messages, usage, price_in: float, price_out: float) -> tuple[float,
 
     def estimate(u) -> float:
         i, o = getattr(u, "input_tokens", 0) or 0, getattr(u, "output_tokens", 0) or 0
-        return i * price_in / 1e6 + o * price_out / 1e6
+        cr = min(getattr(u, "cache_read_tokens", 0) or 0, i)  # cached input is billed at about a tenth
+        cw = getattr(u, "cache_write_tokens", 0) or 0  # writing the cache costs about a quarter more
+        return ((i - cr) + cr * 0.1 + cw * 0.25) * price_in / 1e6 + o * price_out / 1e6
 
     total, how = 0.0, set()
     for m in messages:

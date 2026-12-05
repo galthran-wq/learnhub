@@ -56,6 +56,8 @@ from .steering import Steering, steer_processor
 from .tools import TOOLS, Deps, fence
 
 log = logging.getLogger("learnhub.tutor")
+VENICE_PREFIX = "venice:"
+VENICE_BASE_URL = "https://api.venice.ai/api/v1"
 NOT_CONFIGURED = "Tutor not configured: add OPENROUTER_API_KEY"
 PAGE_TEXT_CAP = 6000
 ON_SCREEN_CAP = 3000
@@ -174,10 +176,20 @@ class Tutor:
             return self.model_overrides[name]
         if self.model_override is not None:
             return self.model_override
+        name = name or self.s.tutor_model
+        if name.startswith(VENICE_PREFIX):
+            from pydantic_ai.models.openai import OpenAIChatModel
+            from pydantic_ai.providers.openai import OpenAIProvider
+
+            vkey = (self.s.venice_api_key or "").strip()
+            if not vkey:
+                raise NotConfigured("VENICE_API_KEY is not set on the server.")
+            return OpenAIChatModel(
+                name[len(VENICE_PREFIX) :], provider=OpenAIProvider(base_url=VENICE_BASE_URL, api_key=vkey)
+            )
         key = (self.s.openrouter_api_key or "").strip()
         if not key:
             raise NotConfigured(NOT_CONFIGURED)
-        name = name or self.s.tutor_model
         if "openrouter.ai" in self.s.tutor_base_url:
             from pydantic_ai.models.openrouter import OpenRouterModel
             from pydantic_ai.providers.openrouter import OpenRouterProvider
@@ -189,6 +201,10 @@ class Tutor:
         return OpenAIChatModel(name, provider=OpenAIProvider(base_url=self.s.tutor_base_url, api_key=key))
 
     def model_settings(self, model_id: str | None = None, effort: str | None = None) -> dict:
+        if self.model_override is None and (model_id or self.s.tutor_model).startswith(VENICE_PREFIX):
+            # no Venice system prompt or web search; Claude prompt caching on Venice is automatic
+            venice = {"include_venice_system_prompt": False, "enable_web_search": "off"}
+            return {"max_tokens": self.s.tutor_max_tokens, "extra_body": {"venice_parameters": venice}}
         if self.model_override is not None or "openrouter.ai" not in self.s.tutor_base_url:
             return {"max_tokens": self.s.tutor_max_tokens}
         out = {

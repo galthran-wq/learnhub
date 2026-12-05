@@ -1,6 +1,6 @@
 // The conversation with the tutor, written like a document rather than a messenger: no bubbles for the tutor, quote
 // cards with page chips, a quote tray. ui-v4 header: ‹ Chats, the title, new chat, close (floating adds dock and
-// minimise). The model chip (with today's spend) and the voice button sit by the composer. In iPad portrait (or any
+// minimise). The model chip and the voice button sit by the composer. In iPad portrait (or any
 // window under 900 px) the docked tutor is a bottom sheet over the book. PC: the side panel; iPad shell: a panel route.
 import { useEffect, useRef, useState } from "react";
 import { Quote as QuoteIcon, ArrowUp, AudioLines, ChevronDown, ChevronLeft, ChevronRight, Ellipsis, History, MessageSquare, MessageSquarePlus, Mic, Minus, PanelRight, Pencil, PictureInPicture2, Square, SquarePen, Trash2, X } from "lucide-react";
@@ -313,7 +313,7 @@ export function ChatPanel({ project, variant = "side", floating = false }: { pro
             placeholder={turn ? "Add to your question…" : s.tray.length ? "What do you want to know?" : "Ask the tutor"}
             className={cn("block max-h-36 min-h-10 w-full resize-none rounded-[14px] bg-transparent px-3 pb-1 pt-2.5 text-body leading-6 outline-none placeholder:text-stone-500")} />
           <div className="flex items-center gap-1 px-1.5 pb-1.5" data-composer-footer>
-            {(s.tutor?.models?.length ?? 0) > 1 && <ModelPicker models={s.tutor!.models!} value={chatModel(s, id)} onChange={(m) => void setModel(m)} costs={s.tutor?.costs} />}
+            {(s.tutor?.models?.length ?? 0) > 1 && <ModelPicker models={s.tutor!.models!} value={chatModel(s, id)} onChange={(m) => void setModel(m)} />}
             <div className="flex-1" />
             {/* the voice slot (voice v2 puts its mic here) */}
             {turn && <Tip label="Stop"><Button type="button" size="icon-sm" variant="outline" aria-label="Stop" id="chat-stop" onClick={() => void stop()} className="rounded-full"><Square className="!size-3 fill-current" /></Button></Tip>}
@@ -426,8 +426,7 @@ function ControlDivider({ c }: { c: NonNullable<ChatMsg["control"]> }) {
 }
 
 /** The tutor model of this chat (contract 11 §Models). */
-function ModelPicker({ models, value, onChange, costs }: { models: TutorModel[]; value?: string; onChange: (id: string) => void; costs?: { today?: number; month?: number } }) {
-  const spend = costs?.today != null ? `$${costs.today.toFixed(2)} today${costs.month != null ? ` · $${costs.month.toFixed(2)} this month` : ""}` : null;
+function ModelPicker({ models, value, onChange }: { models: TutorModel[]; value?: string; onChange: (id: string) => void }) {
   const price = (m: TutorModel) => (m.price_in != null && m.price_out != null ? ` · $${fmtPrice(m.price_in)} / $${fmtPrice(m.price_out)} per M tokens` : "");
   const cur = models.find((m) => m.id === value);
   // a compact label over an invisible native select: the system picker (also on the iPad) lists names and prices
@@ -435,11 +434,9 @@ function ModelPicker({ models, value, onChange, costs }: { models: TutorModel[];
     <label title={cur ? `Tutor model for this chat: ${cur.id}${price(cur)}` : "Tutor model for this chat"}
       className={cn("relative flex h-7 min-w-0 max-w-[12rem] shrink cursor-pointer items-center gap-0.5 rounded-md px-1.5 text-meta text-stone-600 hover:bg-stone-100 focus-within:ring-2 focus-within:ring-accent-line", coarse && "h-10 text-ui")}>
       <span className="truncate" id="chat-model-name">{cur?.name ?? value ?? "Model"}</span>
-      {costs?.today != null && costs.today > 0 && <span className="shrink-0 tabular-nums text-stone-500">· ${costs.today.toFixed(2)}</span>}
       <ChevronDown className="size-3.5 shrink-0 text-stone-500" />
       <select id="chat-model" aria-label="Tutor model" value={cur ? value : ""} onChange={(e) => onChange(e.target.value)} className="absolute inset-0 cursor-pointer opacity-0">
         {!cur && <option value="" disabled>{value ?? "Model"}</option>}
-        {spend && <option value="__spend" disabled>{`Spent: ${spend}`}</option>}
         {models.map((m) => <option key={m.id} value={m.id}>{m.name}{price(m)}</option>)}
       </select>
     </label>
