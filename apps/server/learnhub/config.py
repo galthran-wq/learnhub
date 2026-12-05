@@ -60,6 +60,8 @@ class Settings(BaseSettings):
         "venice:claude-opus-5-5,venice:claude-sonnet-5-5"
     )
     tutor_memory_model: str = "deepseek/deepseek-v4.1-flash"  # memory consolidation and chat compaction (global)
+    # describes page images for a tutor model without image input (view_page)
+    tutor_vision_model: str = "deepseek/deepseek-v4.1-flash"
     tutor_base_url: str = "https://openrouter.ai/api/v1"
     # USD per million tokens, used only when the provider reports no cost (OpenRouter does)
     tutor_price_input: float = 2.0

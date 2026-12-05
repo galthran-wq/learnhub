@@ -16,10 +16,20 @@ import statistics
 from pathlib import Path
 
 from .checks import evaluate, tool_calls
+from .judge import run_judges
 from .run import FIXTURE, HOME, PROJECT_SRC
 from .scenarios import BY_ID, SCENARIOS, SRC
 
 PAGES = str(FIXTURE / "repos" / PROJECT_SRC / "sources" / SRC / "pages")
+
+
+def book_pdf() -> Path | None:
+    try:
+        sha = json.loads((FIXTURE / "repos" / PROJECT_SRC / "sources" / SRC / "source.json").read_text())["sha256"]
+    except (OSError, ValueError, KeyError):
+        return None
+    f = FIXTURE / "blobs" / sha[:2] / sha
+    return f if f.is_file() else None
 
 
 def _short(v, n=160) -> str:
@@ -34,7 +44,21 @@ def score_run(root: Path) -> dict:
         if not f.is_file():
             continue
         res = json.loads(f.read_text())
-        turns = evaluate(res, root / "traces", PAGES, sc, root / "data" / "repos" / sc["id"])
+
+        def judge(rub, m, t, sid=sc["id"]):
+            return run_judges(
+                rub,
+                m["text"],
+                t.get("say") or "",
+                root / sid / f"judge-{t['index']}.json",
+                PAGES,
+                book_pdf(),
+                root.parent / "judge-costs.jsonl",
+                f"{root.name}/{sid}/{t['index']}",
+                m.get("notes"),
+            )
+
+        turns = evaluate(res, root / "traces", PAGES, sc, root / "data" / "repos" / sc["id"], judge=judge)
         out[sc["id"]] = {
             "turns": turns,
             "runner_error": res.get("runner_error"),
@@ -66,6 +90,14 @@ def digest(root: Path, scores: dict) -> str:
                 lines.append(f"- bare page refs: {m['bare_pages']}")
             if m["links_invalid"]:
                 lines.append(f"- invalid links: {m['links_invalid']}")
+            if m["refs"]["unanchored"] or m["refs"]["quotes_unlinked"]:
+                r = m["refs"]
+                lines.append(f"- unanchored: {r['unanchored']}; quotes unlinked: {r['quotes_unlinked']}")
+            if m["banned"]:
+                lines.append(f"- banned phrases: {m['banned']}")
+            for kind, j in (m.get("judge") or {}).items():
+                if isinstance(j, dict):
+                    lines.append(f"- judge {kind}: {_short(j, 900)}")
             trace = None
             tf = root / "traces" / f"{t.get('chat_id')}__{t.get('turn_id')}.json"
             if tf.is_file():
@@ -87,6 +119,11 @@ def digest(root: Path, scores: dict) -> str:
     return "\n".join(lines)
 
 
+def _paraphrases(m: dict) -> int:
+    j = ((m.get("judge") or {}).get("notes") or {}).get("notes") or []
+    return sum(bool(isinstance(n, dict) and n.get("paraphrase")) for n in j)
+
+
 def summarize(scores: dict, judged: dict | None) -> dict:
     turns = [m for s in scores.values() for m in s["turns"]]
     if not turns:
@@ -96,6 +133,12 @@ def summarize(scores: dict, judged: dict | None) -> dict:
     ft = [m["t_first_text"] for m in turns if m["t_first_text"] is not None]
     tt = [m["t_total"] for m in turns if m["t_total"] is not None]
     sc_pass = [statistics.mean(m["pass"] for m in s["turns"]) for s in scores.values() if s["turns"]]
+    shares = [m["refs"]["ref_share"] for m in turns if m["refs"]["ref_share"] is not None and "refs" in m["checks"]]
+    ov = [(m.get("judge") or {}).get("overview") for m in turns]
+    ov = [j for j in ov if isinstance(j, dict) and "n_specifics" in j]
+    fig = [(m.get("judge") or {}).get("figure") for m in turns]
+    fig = [j for j in fig if isinstance(j, dict) and "correct" in j]
+    overview_turns = [m for m in turns if "chapter_read" in m["checks"]]
     return {
         "scenarios": len(scores),
         "turns": len(turns),
@@ -106,6 +149,7 @@ def summarize(scores: dict, judged: dict | None) -> dict:
         "walls": sum(not m["checks"].get("no_wall", True) for m in turns),
         "bare_pages": sum(bool(m["bare_pages"]) for m in turns),
         "invalid_links": sum(len(m["links_invalid"]) for m in turns),
+        "raw_invalid_links": sum(len(m.get("raw_links_invalid") or []) for m in turns),
         "links": sum(m["links"] for m in turns),
         "multi_endings": sum(not m["ending"]["ok"] for m in texted),
         "pages_read_mean": round(statistics.mean(m["pages_read"] for m in turns), 1),
@@ -123,6 +167,24 @@ def summarize(scores: dict, judged: dict | None) -> dict:
         "cost_per_turn": round(sum(m["cost"] for m in turns) / len(turns), 4),
         "errors": sum(bool(m["error"]) for m in turns),
         "judged": round(statistics.mean(judged.values()), 2) if judged else None,
+        "ref_share": round(100 * statistics.mean(shares), 1) if shares else None,
+        "refs_pass": sum(m["checks"].get("refs", False) for m in turns),
+        "refs_turns": sum("refs" in m["checks"] for m in turns),
+        "quotes_unlinked": sum(len(m["refs"]["quotes_unlinked"]) for m in turns),
+        "banned": sum(len(m["banned"]) for m in turns),
+        "overview_read": " / ".join(str(m["pages_read"]) for m in overview_turns),
+        "overview_highlights": " / ".join(str(sum(h["ok"] for h in m["highlights"])) for m in overview_turns),
+        "overview_specifics": " / ".join(f"{j['n_specifics']}-{j.get('n_not_in_source', 0)}" for j in ov),
+        "overview_judge": " / ".join(str(j.get("score")) for j in ov),
+        "figure_correct": f"{sum(bool(j.get('correct')) and bool(j.get('describes_figure')) for j in fig)}/{len(fig)}"
+        if fig
+        else None,
+        "figure_judge": " / ".join(str(j.get("score")) for j in fig),
+        "view_page_calls": sum(m["tools"].count("view_page") for m in turns),
+        "plain_refs": sum(len(m.get("plain_refs") or []) for m in turns),
+        "notes": sum(len(m.get("notes") or []) for m in turns),
+        "notes_paraphrase": sum(_paraphrases(m) for m in turns),
+        "rereads": sum(m.get("rereads", 0) for m in turns),
     }
 
 
@@ -137,6 +199,7 @@ ROWS = [
     ("bare_pages", "turns with bare page numbers"),
     ("links", "lh:// source links"),
     ("invalid_links", "links whose quote isn't on the page"),
+    ("raw_invalid_links", "links the model wrote with a quote not on the page (before the server's check)"),
     ("pages_read_mean", "pages read per turn, mean"),
     ("pages_read_max", "pages read in one turn, max"),
     ("searches", "search calls"),
@@ -151,6 +214,22 @@ ROWS = [
     ("cost_per_turn", "cost per turn, $"),
     ("cost", "cost, all turns, $"),
     ("errors", "turns with errors"),
+    ("ref_share", "substantive blocks with a valid book link, % (mean per turn)"),
+    ("refs_pass", "turns where every substantive block is linked"),
+    ("refs_turns", "turns checked for links"),
+    ("quotes_unlinked", "quotations without a link"),
+    ("banned", "banned filler phrases"),
+    ("overview_read", "overviews: pages read (per overview turn)"),
+    ("overview_highlights", "overviews: highlights"),
+    ("overview_specifics", "overviews: specifics in source - not in source (judge)"),
+    ("overview_judge", "overviews: judge score 1-5"),
+    ("figure_correct", "figure turns described correctly (judge)"),
+    ("figure_judge", "figure turns: judge score 1-5"),
+    ("view_page_calls", "view_page calls"),
+    ("plain_refs", "plain references in the model's text (Figure N, Chapter N, next page)"),
+    ("notes", "notes on passages (margin notes, highlight notes)"),
+    ("notes_paraphrase", "notes that only paraphrase their passage (judge)"),
+    ("rereads", "pages read again that an earlier turn of the chat had read"),
 ]
 
 

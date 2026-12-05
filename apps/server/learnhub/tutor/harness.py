@@ -45,10 +45,10 @@ from ..util import now_iso
 from ..workspace import Conflict
 from . import chats as chatmod
 from .ledger import CostCapReached, Ledger, responses_usage, run_cost
-from .links import link_pages
+from .links import check_link_quotes, link_named, link_pages, named_index
 from .models import Models
-from .pdf import Pdfs
-from .prompts import CONSOLIDATE, SYSTEM, TITLE, VOICE
+from .pdf import Pdfs, figure_hint
+from .prompts import CONSOLIDATE, DESCRIBE_PAGE, SYSTEM, TITLE, VOICE
 from .providers import PROVIDERS, provider_settings
 from .providers import api_key as provider_key
 from .providers import base_url as provider_base_url
@@ -68,6 +68,9 @@ ANN_QUOTE_CHARS = 120
 ANN_COMMENT_CHARS = 300
 HISTORY_TOOLS_MAX = 12  # tool calls replayed per earlier assistant message (the latest ones)
 HISTORY_ARG_CHARS = 120  # each string argument of a replayed call, clipped
+# page text read in earlier turns is replayed in full, newest first, up to this many characters (~30k tokens):
+# follow-ups don't read the same pages again (prompt caching keeps the repeated prefix cheap)
+HISTORY_PAGES_CHARS = 120_000
 
 
 class NotConfigured(Exception):
@@ -159,6 +162,7 @@ class Tutor:
         self.memory_model_override = None
         self.running: dict[tuple[str, str], Running] = {}
         self.idle: dict[tuple[str, str], asyncio.TimerHandle | asyncio.Task] = {}
+        self.named_refs: dict[tuple, dict] = {}  # figure, table and chapter references per source (links.py)
         state.hub.on("chat_send", self.on_chat_send)
         state.hub.on("chat_stop", self.on_chat_stop)
 
@@ -225,6 +229,38 @@ class Tutor:
 
     def skills(self, ws):
         return load_skills(ws.root)
+
+    def sees_images(self, model_id: str | None) -> bool:
+        """Whether a model takes image input (OpenRouter's input_modalities); unknown counts as yes."""
+        if model_id is None or model_id in self.model_overrides or self.model_override is not None:
+            return True
+        return self.models.info(model_id).get("vision") is not False
+
+    async def describe_image(self, deps: Deps, png: bytes, page: int, fig: dict | None) -> str:
+        """A page image in words, by the vision model (`tutor_vision_model`), for a tutor model without image input.
+        Costs go to the ledger as `kind: vision`."""
+        from pydantic_ai import BinaryContent
+
+        self.ledger.check()
+        name = self.s.tutor_vision_model
+        hint = figure_hint(fig) or "no figure detected by the PDF parser"
+        prompt = [
+            f"Page {page}. Parser hint: {hint}\nThe learner's message: " + fence(deps.question[:1500], kind="message"),
+            BinaryContent(data=png, media_type="image/png"),
+        ]
+        settings: dict = {"max_tokens": 3000}
+        if name not in self.model_overrides and "openrouter.ai" in self.s.tutor_base_url:
+            settings.update({"openrouter_usage": {"include": True}, "openrouter_reasoning": {"enabled": False}})
+        res = await Agent(instructions=DESCRIBE_PAGE, name="vision").run(
+            prompt, model=self.model(name), model_settings=settings
+        )
+        with contextlib.suppress(Exception):
+            cost, how = run_cost(res.all_messages(), res.usage, *self.models.prices(name))
+            self.ledger.add({"project": deps.project, "chat": deps.chat.id, "turn": deps.turn_id, "kind": "vision",
+                             "model": name, "requests": res.usage.requests, "input_tokens": res.usage.input_tokens,
+                             "output_tokens": res.usage.output_tokens, "images": 1, "cost": cost,
+                             "cost_source": how})  # fmt: skip
+        return res.output if isinstance(res.output, str) else str(res.output)
 
     async def status(self) -> dict:
         await self.models.refresh()
@@ -488,12 +524,15 @@ class Tutor:
                         walk_move(deps, user.get("walkthrough") or typed_walk(user["text"]))
                     deps.voice = bool(voice)
                     deps.raw_text = lambda: "".join(text_parts)
+                    deps.question = user.get("text") or ""
                     deps.view_state = await self._view_state(project, device, timeout=1.0 if voice else 3.0)
                     if deps.view_state:
                         user["view_state"] = deps.view_state
                     on_screen = await self._on_screen(ws, deps.view_state)
-                    prompt = self._user_prompt(ws, user, deps, on_screen)
-                    history = self._history(chat, exclude=user["id"])
+                    figures = await self._figures_in_view(ws, deps.view_state)
+                    in_context: dict[str, set[int]] = {}
+                    history = self._history(chat, exclude=user["id"], ws=ws, read=in_context)
+                    prompt = self._user_prompt(ws, user, deps, on_screen, figures, in_context)
                     instructions = self._instructions(ws, deps, skills)
                     if voice:
                         instructions.append(VOICE)
@@ -501,6 +540,7 @@ class Tutor:
                         if voice.get("model") and self.models.resolve(voice["model"]) == voice["model"]:
                             model_id = voice["model"]
                     model = self.model(model_id)
+                    deps.model_id = model_id
                     async with self.agent.run_stream_events(
                         prompt,
                         model=model,
@@ -511,22 +551,28 @@ class Tutor:
                         usage_limits=UsageLimits(request_limit=self.s.tutor_max_requests_per_turn),
                     ) as events:
                         part_open = False
+
+                        async def delta(t: str) -> None:
+                            await self.emit(project, "chat_delta", {**base, "text": t})
+
+                        live = LiveText(text_parts, delta)
+                        tools_at = 0  # len(deps.tools) when the latest text part started
                         async for ev in events:
                             if deps.ended and isinstance(ev, PartStartEvent | PartDeltaEvent):
                                 continue  # the turn ended after suggest_replies (EndAfterReplies)
                             if isinstance(ev, PartStartEvent) and isinstance(ev.part, TextPart):
-                                sep = "\n\n" if text_parts and text_parts[-1].strip() else ""
-                                text_parts.append(sep + ev.part.content)
                                 part_open = True
-                                if sep + ev.part.content:
-                                    await self.emit(project, "chat_delta", {**base, "text": sep + ev.part.content})
+                                await live.start(ev.part.content, after_tool=len(deps.tools) > tools_at)
+                                tools_at = len(deps.tools)
                             elif isinstance(ev, PartDeltaEvent) and isinstance(ev.delta, TextPartDelta) and part_open:
-                                text_parts.append(ev.delta.content_delta)
-                                await self.emit(project, "chat_delta", {**base, "text": ev.delta.content_delta})
+                                await live.add(ev.delta.content_delta)
                             elif isinstance(ev, PartStartEvent):
                                 part_open = False
+                                await live.settle()
                             elif isinstance(ev, AgentRunResultEvent):
+                                await live.settle()
                                 result = ev.result
+                        await live.settle()
                 except asyncio.CancelledError:
                     stopped = True
                     task = asyncio.current_task()
@@ -555,6 +601,8 @@ class Tutor:
                             before["tools"] = tools[k0 : tk.tools_at]
                         if before["text"] or before.get("tools"):
                             with contextlib.suppress(Exception):
+                                await self._check_links(ws, before)
+                            with contextlib.suppress(Exception):
                                 self._link_pages(ws, before, deps, user, chat)
                             chat.entries.append(before)
                         chat.entries.append(tk.message)
@@ -568,6 +616,9 @@ class Tutor:
                         assistant["tools"] = tools[k0:]
                     # text written again after a tool call (seen after suggest_replies) keeps one copy
                     assistant["text"] = drop_repeat(assistant["text"], assistant.get("tools"))
+                    assistant["text"] = tidy_blank_lines(assistant["text"], assistant.get("tools"))
+                    with contextlib.suppress(Exception):
+                        await self._check_links(ws, assistant)
                     with contextlib.suppress(Exception):
                         self._link_pages(ws, assistant, deps, user, chat)
                     if deps is not None:
@@ -612,10 +663,15 @@ class Tutor:
                         cost, how = run_cost(responses or result.new_messages(), result.usage if result else None,
                                              *self.models.prices(model_id),
                                              *self.models.cache_prices(model_id))  # fmt: skip
+                        images = deps.images if deps is not None else 0
+                        if images and how != "provider":
+                            # page images: their tokens are in input_tokens (priced above); some providers also
+                            # charge per image (OpenRouter's pricing.image)
+                            cost = round(cost + images * self.models.image_price(model_id), 6)
                         assistant["cost"] = cost
                         self.ledger.add({
                             "project": project, "chat": chat.id, "turn": turn_id, "kind": "turn", "model": model_id,
-                            **usage, "cost": cost, "cost_source": how,
+                            **usage, "cost": cost, "cost_source": how, **({"images": images} if images else {}),
                             **({} if result is not None else {"partial": True}),
                         })  # fmt: skip
                     chat.entries.append(assistant)
@@ -644,6 +700,40 @@ class Tutor:
         if first and not error and not chat.titled and assistant.get("text"):
             self.st.spawn(self.title_chat(ws, chat.id))
 
+    async def _check_links(self, ws, msg: dict) -> None:
+        """The answer's lh://source links: each `q` phrase verified against the book (links.check_link_quotes)."""
+        if "lh://source/" not in (msg.get("text") or ""):
+            return
+
+        async def verify(source: str, phrase: str, page: int | None) -> dict:
+            return await self.pdfs.verify(ws, source, phrase, page)
+
+        calls = msg.get("tools") or []
+        with_offset = [c for c in calls if isinstance(c.get("offset"), int)]
+        text, offs, stats = await asyncio.wait_for(
+            check_link_quotes(msg["text"], verify, [c["offset"] for c in with_offset]), 20
+        )
+        msg["text"] = text
+        for c, o in zip(with_offset, offs, strict=True):
+            c["offset"] = o
+        if stats["moved"] or stats["dropped"] or stats["corrected"]:
+            log.info("answer links: %s", stats)
+
+    def _named_index(self, ws, source: str, meta: dict) -> dict:
+        """Figure / table captions and chapters of a source (links.named_index), cached per source.json version."""
+        from .tools import _page_text
+
+        got = ws.read(f"sources/{source}/source.json")
+        key = (ws.project, source, got[1] if got else None)
+        idx = self.named_refs.get(key)
+        if idx is None:
+            n = int(meta.get("pages") or 0)
+            idx = named_index(((p, _page_text(ws, source, p, meta)) for p in range(1, n + 1)), meta.get("toc") or [])
+            if len(self.named_refs) > 16:
+                self.named_refs.pop(next(iter(self.named_refs)))
+            self.named_refs[key] = idx
+        return idx
+
     def _link_pages(self, ws, assistant: dict, deps: Deps | None, user: dict, chat: chatmod.Chat) -> None:
         """Bare "p. 12" / "pp. 25–28" left in the answer become lh:// links to the book in view (or the chat's)."""
         from .tools import _source_meta
@@ -652,10 +742,14 @@ class Tutor:
         source = (vs or {}).get("source") or user.get("source") or chat.source
         if not source or not assistant.get("text"):
             return
-        pages = int(_source_meta(ws, source).get("pages") or 0)
+        meta = _source_meta(ws, source)
+        pages = int(meta.get("pages") or 0)
         calls = assistant.get("tools") or []
         with_offset = [c for c in calls if isinstance(c.get("offset"), int)]
-        text, offs = link_pages(assistant["text"], source, pages, [c["offset"] for c in with_offset])
+        text, offs = assistant["text"], [c["offset"] for c in with_offset]
+        with contextlib.suppress(Exception):
+            text, offs = link_named(text, source, self._named_index(ws, source, meta), offs)
+        text, offs = link_pages(text, source, pages, offs)
         assistant["text"] = text
         for c, o in zip(with_offset, offs, strict=True):
             c["offset"] = o
@@ -719,8 +813,40 @@ class Tutor:
         lines = visible_lines(pt.raw, pt.boxes, top * h, bottom * h)
         return display_text("\n".join(lines)) if lines else None
 
-    def _user_prompt(self, ws, user: dict, deps: Deps, on_screen: str | None = None) -> str:
+    async def _figures_in_view(self, ws, vs: dict | None) -> list[str]:
+        """Hints for the figures on the visible pages (PDFium's image and path objects, captions from the text)."""
+        if not vs or not vs.get("source"):
+            return []
+        src = str(vs["source"])
+        bands = {}
+        for r in vs.get("visible") or []:
+            with contextlib.suppress(TypeError, ValueError, AttributeError):
+                bands[int(r.get("page"))] = (float(r.get("top", 0)), float(r.get("bottom", 1)))
+        pages = sorted(bands) or ([int(vs["page"])] if vs.get("page") else [])
+        out = []
+        for pg in pages[:3]:
+            try:
+                fig = await self.pdfs.figures(ws, src, pg)
+            except Exception:
+                fig = None
+            hint = figure_hint(fig)
+            if not hint:
+                continue
+            seen = ""
+            if pg in bands:
+                top, bottom = bands[pg]
+                on = [b for b in fig["boxes"] if b[1] < bottom and b[1] + b[3] > top]
+                seen = " The figure is in view now." if on else " The figure is on this page but not in view."
+            out.append(f"Page {pg}: {hint}{seen}")
+        return out
+
+    def _user_prompt(self, ws, user: dict, deps: Deps, on_screen: str | None = None,
+                     figures: list[str] | None = None, in_context: dict | None = None) -> str:  # fmt: skip
         ctx = []
+        if in_context:
+            ctx.append("Pages already read in this chat, their text is in the conversation above (don't read them "
+                       "again): " + "; ".join(f"{src} {page_ranges(sorted(pg))}"
+                                              for src, pg in sorted(in_context.items())) + ".")  # fmt: skip
         vs = deps.view_state
         if vs and vs.get("source"):
             desc = f"The learner is looking at source {vs.get('source')}, page {vs.get('page')}"
@@ -743,6 +869,8 @@ class Tutor:
                 ctx.append("On screen now (the part of that page in view, from the top of the screen down):\n"
                            + fence(on_screen[:ON_SCREEN_CAP], kind="book", source=vs["source"],
                                    page=vs.get("page")))  # fmt: skip
+            if figures:
+                ctx.append("Figures on the visible pages (the page text doesn't contain them):\n" + "\n".join(figures))
             with contextlib.suppress(Exception):
                 anns = self._visible_annotations(ws, vs)
                 if anns:
@@ -806,10 +934,13 @@ class Tutor:
             out.append(f"- … {more} more")
         return "\n".join(out)
 
-    def _history(self, chat: chatmod.Chat, exclude: str | None = None) -> list[ModelMessage]:
+    def _history(self, chat: chatmod.Chat, exclude: str | None = None, ws=None,
+                 read: dict | None = None) -> list[ModelMessage]:  # fmt: skip
         """The chat so far for the model: the recent messages, and before them the summary of older ones. An
         assistant message's tool calls are replayed compactly (clipped arguments; the result as its one-line summary
-        and the id or path it made), so a follow-up like "move that highlight" knows what "that" is."""
+        and the id or path it made), so a follow-up like "move that highlight" knows what "that" is. The text of
+        pages read in earlier turns comes back in full, newest first, within HISTORY_PAGES_CHARS (each page once);
+        `read` gets {source: pages} of what is in. Page images never come back, only a stub."""
         msgs = [m for m in chat.messages if m.get("id") != exclude and (m.get("text") or m.get("tools"))]
         n = self.s.tutor_history_messages
         out: list[ModelMessage] = []
@@ -822,6 +953,7 @@ class Tutor:
             msgs = msgs[-n:]
         while msgs and msgs[0].get("role") != "user":
             msgs = msgs[1:]
+        pages = _page_replays(ws, msgs, read) if ws is not None else {}
         for m in msgs:
             if m["role"] == "user":
                 t = m["text"]
@@ -836,7 +968,7 @@ class Tutor:
                     t += "\n" + fence(q.get("quote", ""), kind="quote", source=q.get("source"), page=q.get("page"))
                 out.append(ModelRequest(parts=[UserPromptPart(content=t)]))
             else:
-                out.extend(_replayed_tools(m))
+                out.extend(_replayed_tools(m, pages))
                 text = m.get("text") or "(no text)"
                 if m.get("stopped") and isinstance(m.get("spoken"), str):  # a voice answer the learner cut off
                     text = (m["spoken"].strip() or "(nothing yet)") + " [the learner interrupted here]"
@@ -977,13 +1109,86 @@ class Tutor:
 
 
 # ---------------------------------------------------------------------------------------------------------- helpers
-def _replayed_tools(m: dict) -> list[ModelMessage]:
-    """An earlier assistant message's tool calls as a call/return pair for the history: the latest
-    HISTORY_TOOLS_MAX calls, string arguments clipped, each result one line ("done: p.66, annotation_id ann_…")."""
+def _history_tools(m: dict) -> tuple[int, list[dict]]:
+    """The calls of an earlier assistant message that the history replays (the latest HISTORY_TOOLS_MAX)."""
     tools = [t for t in m.get("tools") or [] if isinstance(t, dict) and t.get("name")]
+    return max(0, len(tools) - HISTORY_TOOLS_MAX), tools[-HISTORY_TOOLS_MAX:]
+
+
+def page_ranges(pages: list[int]) -> str:
+    """[25, 26, 27, 30] -> "pp. 25–27, 30"."""
+    runs: list[list[int]] = []
+    for p in pages:
+        if runs and p == runs[-1][1] + 1:
+            runs[-1][1] = p
+        else:
+            runs.append([p, p])
+    body = ", ".join(f"{a}" if a == b else f"{a}–{b}" for a, b in runs)
+    return ("p. " if len(pages) == 1 else "pp. ") + body
+
+
+def _page_replays(ws, msgs: list[dict], read: dict | None = None) -> dict[tuple[str, int], str]:
+    """The page text to replay for earlier `read_pages` calls, {(message id, call index): text}: newest calls
+    first, each page once (at its latest read), within HISTORY_PAGES_CHARS. `read` collects {source: pages}."""
+    from .tools import _source_meta, pages_block
+
+    out: dict[tuple[str, int], str] = {}
+    covered: dict[str, set[int]] = {}
+    used = 0
+    for m in reversed(msgs):
+        if m.get("role") != "assistant":
+            continue
+        _, tools = _history_tools(m)
+        for i in range(len(tools) - 1, -1, -1):
+            t = tools[i]
+            a = t.get("args") or {}
+            if t["name"] != "read_pages" or t.get("status") != "done" or used >= HISTORY_PAGES_CHARS:
+                continue
+            try:
+                src, start = str(a["source"]), int(a["start"])
+                meta = _source_meta(ws, src)
+                end = min(int(a.get("end") or start), start + 9, int(meta.get("pages") or 0))
+            except Exception:
+                continue
+            seen = covered.setdefault(src, set())
+            todo = [p for p in range(start, end + 1) if p not in seen]
+            if not todo:
+                out[(m.get("id", "m"), i)] = (
+                    f"[the text of {page_ranges(list(range(start, end + 1)))} is in a later turn]"
+                )
+                continue
+            runs: list[list[int]] = []
+            for p in todo:
+                if runs and p == runs[-1][1] + 1:
+                    runs[-1][1] = p
+                else:
+                    runs.append([p, p])
+            parts, got = [], []
+            for a0, b0 in runs:
+                text, last = pages_block(ws, src, meta, a0, b0)
+                if used + len(text) > HISTORY_PAGES_CHARS:
+                    break
+                parts.append(text)
+                got += list(range(a0, last + 1))
+                used += len(text)
+            if not parts:
+                continue
+            seen.update(got)
+            out[(m.get("id", "m"), i)] = "\n".join(parts)
+    if read is not None:
+        for src, pg in covered.items():
+            if pg:
+                read[src] = pg
+    return out
+
+
+def _replayed_tools(m: dict, pages: dict | None = None) -> list[ModelMessage]:
+    """An earlier assistant message's tool calls as a call/return pair for the history: the latest
+    HISTORY_TOOLS_MAX calls, string arguments clipped, each result one line ("done: p.66, annotation_id ann_…"),
+    or for `read_pages` the page text when `pages` has it (_page_replays)."""
+    skipped, tools = _history_tools(m)
     if not tools:
         return []
-    skipped, tools = max(0, len(tools) - HISTORY_TOOLS_MAX), tools[-HISTORY_TOOLS_MAX:]
 
     def clip(v):
         if isinstance(v, str):
@@ -1000,6 +1205,12 @@ def _replayed_tools(m: dict) -> list[ModelMessage]:
         calls.append(ToolCallPart(tool_name=t["name"], args=clip(t.get("args") or {}), tool_call_id=cid))
         status = {"done": "done", "error": "error"}.get(t.get("status"), "not finished")
         result = status + (f": {t['summary']}" if t.get("summary") else "")
+        if t["name"] == "view_page" and status == "done":  # never the image again, only that it was seen
+            result = f"[looked at p. {(t.get('args') or {}).get('page', '?')} image]"
+        full = (pages or {}).get((m.get("id", "m"), i))
+        if full is not None:
+            returns.append(ToolReturnPart(tool_name=t["name"], content=full, tool_call_id=cid))
+            continue
         for k, v in (t.get("ref") or {}).items():
             result += f", {k} {v}"
         if i == 0 and skipped:
@@ -1069,6 +1280,93 @@ def repeat_share(tail: str, head: str) -> float:
     sm = SequenceMatcher(None, h, t, autojunk=False)
     got = sum(b.size for b in sm.get_matching_blocks() if b.size >= REPEAT_BLOCK)
     return got / len(t)
+
+
+class LiveText:
+    """The turn's text as it streams (`chat_delta`): text parts joined by one blank line, a part's leading blank
+    lines dropped, and a part that starts after a tool call held back (HOLD_CHARS, or until the part ends) until
+    it is clear it doesn't write the answer again. A repeat is never shown: it and the rest of its part are dropped
+    (the stored message drops it too, drop_repeat). `parts` is the turn's text_parts, appended as shown."""
+
+    HOLD_CHARS = 240
+
+    def __init__(self, parts: list[str], emit):
+        self.parts, self.emit = parts, emit
+        self.hold: list[str] | None = None
+        self.drop = False
+        self.fresh = True  # nothing of the current part shown yet
+
+    def text(self) -> str:
+        return "".join(self.parts)
+
+    async def start(self, content: str, after_tool: bool = False) -> None:
+        await self.settle()
+        self.drop, self.fresh = False, True
+        if after_tool and self.text().strip():
+            self.hold = []
+        await self.add(content)
+
+    async def add(self, t: str) -> None:
+        if self.drop or not t:
+            return
+        if self.fresh:
+            t = t.lstrip("\n")
+            if not t.strip():
+                return
+            self.fresh = False
+            cur = self.text()
+            if cur.strip():
+                cur_nl = len(cur) - len(cur.rstrip("\n"))
+                t = "\n" * max(0, 2 - cur_nl) + t
+        if self.hold is not None:
+            self.hold.append(t)
+            if sum(len(x) for x in self.hold) >= self.HOLD_CHARS:
+                await self.settle()
+            return
+        await self._out(t)
+
+    async def _out(self, t: str) -> None:
+        self.parts.append(t)
+        await self.emit(t)
+
+    async def settle(self) -> None:
+        if self.hold is None:
+            return
+        held, self.hold = "".join(self.hold), None
+        if len(held.strip()) >= REPEAT_MIN_CHARS and repeat_share(held, self.text()) >= REPEAT_COVERAGE:
+            self.drop = True
+            return
+        if held:
+            await self._out(held)
+
+
+_FENCE = re.compile(r"```[\s\S]*?(?:```|$)")
+
+
+def tidy_blank_lines(text: str, tools: list[dict] | None = None) -> str:
+    """Runs of blank lines (left where text was dropped) become one, outside code blocks; `tools[].offset` moves
+    with the text."""
+    calls = [c for c in tools or [] if isinstance(c.get("offset"), int)]
+    out, pos, removed = [], 0, []  # removed: (position in the old text, chars removed there)
+
+    def plain(seg: str, base: int) -> None:
+        last = 0
+        for m in re.finditer(r"\n[ \t]*\n(?:[ \t]*\n)+", seg):
+            out.append(seg[last : m.start()] + "\n\n")
+            removed.append((base + m.end(), len(m.group(0)) - 2))
+            last = m.end()
+        out.append(seg[last:])
+
+    for m in _FENCE.finditer(text):
+        plain(text[pos : m.start()], pos)
+        out.append(m.group(0))
+        pos = m.end()
+    plain(text[pos:], pos)
+    if not removed:
+        return text
+    for c in calls:
+        c["offset"] -= sum(n for end, n in removed if end <= c["offset"])
+    return "".join(out)
 
 
 def drop_repeat(text: str, tools: list[dict] | None = None) -> str:

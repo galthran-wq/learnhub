@@ -724,7 +724,7 @@ def test_view_page(client, project):
     assert r.status_code == 201
     script = Script(
         [("view_page", {"source": "book", "page": 1})],
-        [("view_page", {"source": "book", "page": 2, "region": [0, 0, 200, 100]})],
+        [("view_page", {"source": "book", "page": 2, "region": [0, 0, 0.5, 0.5]})],
         "I see it.",
     )
     use_model(client, script)
@@ -743,9 +743,11 @@ def test_view_page(client, project):
         imgs.append((meta, Image.open(io.BytesIO(content[0].data))))
     (m1, im1), (m2, im2) = imgs
     assert m1["ink"] is True and m1["size_pt"] == [612, 792]
-    assert im1.size[1] == 1568 and im1.getpixel((10, 10))[:3] == (255, 0, 0)  # the ink layer is on top
+    assert im1.size[1] == 1400 and im1.getpixel((10, 10))[:3] == (255, 0, 0)  # the ink layer is on top
     assert m2["size_pt"] == [792, 612]  # rotated page, display orientation
-    assert m2["region"] == [0.0, 0.0, 200, 100] and abs(im2.size[0] / im2.size[1] - 2) < 0.05
+    # the top-left quarter, rendered sharper: its long side is 1400 px too
+    assert m2["region"] == [0.0, 0.0, 0.5, 0.5] and im2.size[0] == 1400
+    assert abs(im2.size[0] / im2.size[1] - 792 / 612) < 0.02
 
 
 def test_search_and_outline(client, project):

@@ -214,6 +214,15 @@ class Models:
     def list(self) -> list[dict]:
         return [self.info(x) for x in allowed_ids(self.s)]
 
+    def image_price(self, model_id: str) -> float:
+        """USD per input image when the catalog has one (OpenRouter `pricing.image`), else 0."""
+        if self.catalog is None:
+            self._load_cache()
+        try:
+            return float((((self.catalog or {}).get(model_id) or {}).get("pricing") or {}).get("image") or 0)
+        except (TypeError, ValueError):
+            return 0.0
+
     def prices(self, model_id: str) -> tuple[float, float]:
         """Per-million prices for the cost estimate when the provider reports none (the configured ones if unknown)."""
         i = self.info(model_id)
