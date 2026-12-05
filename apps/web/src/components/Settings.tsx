@@ -59,7 +59,12 @@ function Row({ label, hint, children, htmlFor }: { label: string; hint?: React.R
   );
 }
 
-const selectCls = "h-8 max-w-[15rem] rounded-md border border-stone-200 bg-white px-2 text-[13.5px] text-stone-800 focus:border-indigo-400 focus:outline-none disabled:opacity-50";
+const selectCls = "h-8 max-w-[15rem] rounded-md border border-stone-200 bg-white px-2 text-[13.5px] text-stone-800 focus:border-[var(--accent,#57534e)] focus:outline-none disabled:opacity-50";
+// the two voice setups, as in the ui-v4 Settings > Voice (cards rather than a select)
+const SETUPS: Record<string, { title: string; text: string; tag: string }> = {
+  cascade: { title: "Tutor voice", text: "Your tutor hears and speaks: speech-to-text, the tutor, text-to-speech. It uses the book and its tools.", tag: "Recommended" },
+  realtime: { title: "Phonic", text: "A speech-to-speech voice that answers quickly and hands book questions to the tutor; it sometimes answers without it.", tag: "Experimental · about 4.5× the cost" },
+};
 
 function VoiceSection() {
   const [data, setData] = useState<SettingsResponse | null>(null);
@@ -101,11 +106,20 @@ function VoiceSection() {
 
   return (
     <Section id="voice" title="Voice" note={<>Applies from your next call.{saved && <span id="settings-saved" className="ml-2 text-emerald-600">{saved === "saving" ? "Saving…" : "Saved"}</span>}</>}>
-      <Row label="Mode" htmlFor="voice-mode" hint={mode === "realtime" ? "A speech-to-speech voice that hands questions to the tutor." : "Speech recognition, the tutor and a voice: the tutor answers every turn."}>
-        <select id="voice-mode" className={selectCls} value={mode} onChange={(e) => void save({ mode: e.target.value as VoiceSettings["mode"] })}>
-          {o.modes.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
-        </select>
-      </Row>
+      <div id="voice-mode" role="radiogroup" aria-label="Voice setup" data-value={mode} className="grid gap-2 px-4 py-3 sm:grid-cols-2">
+        {o.modes.map((m) => {
+          const info = SETUPS[m.id] ?? { title: m.label, text: "", tag: "" };
+          const on = m.id === mode;
+          return (
+            <button key={m.id} type="button" role="radio" aria-checked={on} data-mode={m.id} onClick={() => { if (!on) void save({ mode: m.id as VoiceSettings["mode"] }); }}
+              className={cn("rounded-lg border px-3 py-2.5 text-left transition-colors", on ? "border-[var(--accent,#57534e)] bg-stone-50" : "border-stone-200 hover:border-stone-300")}>
+              <b className="block text-[13.5px] font-medium text-stone-900">{info.title}</b>
+              <small className="mt-0.5 block text-[12.5px] leading-snug text-stone-500">{info.text}</small>
+              {info.tag && <span className="mt-1.5 inline-block rounded bg-stone-100 px-1.5 py-0.5 text-[11.5px] text-stone-600">{info.tag}</span>}
+            </button>
+          );
+        })}
+      </div>
       <Row label="Voice" htmlFor="voice-voice" hint={!tts ? "The realtime mode uses its own voice." : voicesErr ?? undefined}>
         {preview && tts && <PreviewButton url={preview} />}
         <select id="voice-voice" className={selectCls} disabled={!tts || !voices?.length} value={voiceId} onChange={(e) => void save({ voice_id: e.target.value || null })}>
@@ -122,7 +136,7 @@ function VoiceSection() {
             // saved once the slider rests, not on every step
             speedTimer.current = window.setTimeout(() => { void save({ speed: n }).then(() => setSpeed(null)); }, 400);
           }}
-          className="w-36 accent-indigo-600 disabled:opacity-50" />
+          className="w-36 accent-[var(--accent,#57534e)] disabled:opacity-50" />
         <span className="w-10 text-right text-[13px] tabular-nums text-stone-600" id="voice-speed-value">{curSpeed.toFixed(2)}×</span>
       </Row>
       <Row label="Language" htmlFor="voice-language" hint="What you speak; the tutor answers in it too.">

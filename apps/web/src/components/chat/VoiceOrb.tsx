@@ -1,9 +1,9 @@
 // The call UI at the bottom of the chat panel (in place of the composer while a call runs): an animated sphere that
 // follows the audio, and only mute and hang up next to it. The sphere is a canvas drawn every frame from
 // lib/voice.ts `levels()` (WebAudio analysers), so React renders only when the call's state changes.
-//   connecting: grey, still · listening: a quiet indigo breath · user (the learner is speaking): cool blue with a
-//   rippling edge that follows the mic · thinking: violet, a slow pulse · speaking: warm violet to rose, swelling
-//   with the tutor's voice.
+//   connecting: grey, still · listening: a quiet neutral breath · user (the learner is speaking): cool blue with a
+//   rippling edge that follows the mic · thinking: the app's accent (--accent), a slow pulse · speaking: the accent,
+//   warmer, swelling with the tutor's voice.
 import { useEffect, useRef } from "react";
 import { Mic, MicOff, PhoneOff, Volume2 } from "lucide-react";
 import { useStore } from "@/lib/store";
@@ -14,13 +14,23 @@ import { Button, Tip } from "../ui";
 export type OrbState = "connecting" | "listening" | "user" | "thinking" | "speaking";
 type RGB = [number, number, number];
 // [core, rim] colours per state; the drawn colour eases towards the current state's
-const COLORS: Record<OrbState, [RGB, RGB]> = {
-  connecting: [[214, 211, 209], [168, 162, 158]],
-  listening: [[199, 210, 254], [129, 140, 248]],
-  user: [[186, 230, 253], [56, 132, 246]],
-  thinking: [[221, 214, 254], [139, 92, 246]],
-  speaking: [[251, 207, 232], [168, 85, 247]],
-};
+const mix = (a: RGB, b: RGB, t: number): RGB => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+/** The --accent CSS colour as RGB (a warm stone when the theme has none). */
+function accentRGB(): RGB {
+  const v = getComputedStyle(document.documentElement).getPropertyValue("--accent").trim();
+  const m = /^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(v);
+  return m ? [parseInt(m[1], 16), parseInt(m[2], 16), parseInt(m[3], 16)] : [120, 113, 108];
+}
+function palette(): Record<OrbState, [RGB, RGB]> {
+  const a = accentRGB(), white: RGB = [255, 255, 255], warm: RGB = [245, 158, 11];
+  return {
+    connecting: [[214, 211, 209], [168, 162, 158]],
+    listening: [[231, 229, 228], [168, 162, 158]],
+    user: [[186, 230, 253], [56, 132, 246]],
+    thinking: [mix(a, white, 0.78), mix(a, white, 0.25)],
+    speaking: [mix(mix(a, warm, 0.3), white, 0.7), mix(a, warm, 0.3)],
+  };
+}
 const USER_LEVEL = 0.12; // mic level above which the learner counts as speaking (the orb turns blue)
 
 function orbState(status: CallStatus, mic: number): OrbState {
@@ -42,6 +52,7 @@ export function VoiceOrb({ className }: { className?: string }) {
     if (!ctx) return;
     let raf = 0, last = performance.now(), t = 0, shown: OrbState | "" = "";
     let amp = 0, scale = 1;
+    const COLORS = palette();
     const col: [RGB, RGB] = [[...COLORS.connecting[0]], [...COLORS.connecting[1]]];
     const fit = () => {
       const r = cv.getBoundingClientRect(), dpr = Math.min(devicePixelRatio || 1, 2);
@@ -132,8 +143,8 @@ export function CallDock({ otherChat, onShowChat }: { otherChat: string | null; 
       <span className="sr-only" id="call-status" aria-live="polite">{LABEL[v.status] ?? ""}</span>
       {(v.audioBlocked || otherChat) && (
         <div className="flex items-center gap-2 text-[12px] text-stone-500">
-          {v.audioBlocked && <button type="button" id="call-enable-audio" onClick={resumeAudio} className="flex items-center gap-1 text-indigo-600 hover:underline"><Volume2 className="size-3.5" />Enable audio</button>}
-          {otherChat && <button type="button" onClick={onShowChat} className="text-indigo-600 hover:underline" title="This call belongs to that chat: show it">Call in {trunc(otherChat, 40)}</button>}
+          {v.audioBlocked && <button type="button" id="call-enable-audio" onClick={resumeAudio} className="flex items-center gap-1 text-[var(--accent,#57534e)] hover:underline"><Volume2 className="size-3.5" />Enable audio</button>}
+          {otherChat && <button type="button" onClick={onShowChat} className="text-[var(--accent,#57534e)] hover:underline" title="This call belongs to that chat: show it">Call in {trunc(otherChat, 40)}</button>}
         </div>
       )}
     </div>

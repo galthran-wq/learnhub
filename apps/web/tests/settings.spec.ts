@@ -34,7 +34,7 @@ test("settings: the voice section loads and saves each change", async ({ page })
   await expect(page.locator("h1")).toHaveText("Settings");
   const sec = page.locator("#settings-voice");
   await expect(sec).toContainText("Applies from your next call.");
-  await expect(page.locator("#voice-mode")).toHaveValue("cascade");
+  await expect(page.locator("#voice-mode")).toHaveAttribute("data-value", "cascade");
   await expect(page.locator("#voice-voice")).toHaveValue("v-def");
 
   await page.selectOption("#voice-voice", "v-2");
@@ -50,21 +50,21 @@ test("settings: the voice section loads and saves each change", async ({ page })
   await expect(page.locator("#voice-speed-value")).toHaveText("1.15×");
   await expect.poll(() => puts.at(-1)).toEqual({ speed: 1.15 });
 
-  await page.selectOption("#voice-mode", "realtime");
+  await page.click("#voice-mode [data-mode=realtime]");
   await expect.poll(() => puts.at(-1)).toEqual({ mode: "realtime" });
   await expect(page.locator("#voice-voice")).toBeDisabled();
   await expect(page.locator("#voice-speed")).toBeDisabled();
 
   await page.click("#voice-reset");
   await expect.poll(() => puts.at(-1)).toEqual({ mode: null, voice_id: null, speed: null, language: null, tutor_model: null });
-  await expect(page.locator("#voice-mode")).toHaveValue("cascade");
+  await expect(page.locator("#voice-mode")).toHaveAttribute("data-value", "cascade");
 });
 
 test("settings: ⌘K → Voice settings opens the page", async ({ page }) => {
   await mock(page);
   const project = await newProject();
   await page.goto(`/p/${project}`);
-  await page.locator("[data-switcher]").first().waitFor();
+  await page.getByRole("tablist", { name: "Open tabs" }).waitFor();
   await page.keyboard.press("ControlOrMeta+k");
   await page.locator("[data-switcher-menu] input").fill("voice set");
   await page.locator('[data-switcher-menu] [data-switch="Voice settings"]').click();
