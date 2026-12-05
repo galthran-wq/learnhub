@@ -57,7 +57,7 @@ def read_config(path: Path | None) -> dict:
         out["mode"] = m.group(1)
     block = re.search(rf"^{re.escape(out['mode'])}:\s*\n((?:[ \t]+.*\n?|\s*\n)*)", text, re.M)
     if block:
-        p = re.search(r"^[ \t]+(?:provider|realtime|llm_label):\s*['\"]?([^'\"\n#]+)", block.group(1), re.M)
+        p = re.search(r"^[ \t]+(?:provider|stt):\s*['\"]?([^'\"\n#]+)", block.group(1), re.M)
         if p:
             out["provider"] = p.group(1).strip()
     return out

@@ -72,6 +72,7 @@ class TutorBridge:
             pg = (p.get("args") or {}).get("page")
             if isinstance(pg, int):
                 t.pages.append(pg)
+                self.call.last_nav = (pg, time.time())
         elif type_ == "chat_done":
             t.done, t.message = True, p.get("message")
             if self.current is t:
@@ -187,8 +188,16 @@ class Call:
         mode_cfg = cfg.realtime if cfg.mode == "realtime" else cfg.cascade
         self.tutor_model = mode_cfg.tutor_model or ""
         self.tutor_reasoning = mode_cfg.tutor_reasoning or ""
+        self.last_nav: tuple[int, float] = (
+            0,
+            0.0,
+        )  # the tutor's last navigate: the view moving there isn't the learner
         self.bridge = TutorBridge(self)
         self.view = ViewWatcher(self)
+
+    def tutor_moved(self, page: int | None) -> bool:
+        """The view settled on a page the tutor just navigated to (its own move, not the learner scrolling)."""
+        return page is not None and page == self.last_nav[0] and time.time() - self.last_nav[1] < 15
 
     def call_record(self) -> dict:
         return {"id": self.call_id, "mode": self.cfg.mode, "provider": self.cfg.provider, "started": self.started}

@@ -94,6 +94,7 @@ class Running:
     task: asyncio.Task
     steering: Steering
     spoken: str | None = None  # voice: the part of the answer actually played when the learner cut in (chat_stop)
+    saving: bool = False  # the turn is being written and committed: too late to cancel it
 
 
 class Tutor:
@@ -240,7 +241,8 @@ class Tutor:
             # heard) and this message starts a new one instead of steering it
             if isinstance(p.get("spoken"), str):
                 cur.spoken = p["spoken"][:20_000]
-            cur.task.cancel()
+            if not cur.saving:
+                cur.task.cancel()
             await asyncio.wait([cur.task])
             cur = None
         elif cur is None and voice and p.get("interrupt") is True and isinstance(p.get("cut_turn"), str):
@@ -323,6 +325,8 @@ class Tutor:
             return {"stopped": False}
         if isinstance(p.get("spoken"), str):  # voice: what the learner heard before cutting in
             cur.spoken = p["spoken"][:20_000]
+        if cur.saving:  # already writing its answer: it ends by itself
+            return {"stopped": False}
         cur.task.cancel()
         return {"stopped": True}
 
@@ -428,6 +432,9 @@ class Tutor:
                     log.exception("turn failed")
                     error = ("model_error", _error_text(e))
                 finally:
+                    cur_run = self.running.get((project, chat.id))
+                    if cur_run is not None:
+                        cur_run.saving = True
                     # no model request is left to read a steer sent from now on: the client sends it as a turn
                     unused = steering.close()
                     tools = deps.tools if deps is not None else []

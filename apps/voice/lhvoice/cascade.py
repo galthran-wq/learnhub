@@ -76,7 +76,7 @@ class CascadeAgent(Agent):
         """The learner settled on another page. If an answer about a different page is being spoken or worked on,
         stop it and ask (S9 test 6)."""
         turn = self.playing if self.playing is not None else self.call.bridge.running
-        if turn is None or new is None:
+        if turn is None or new is None or self.call.tutor_moved(new):
             return
         about = turn.pages[-1] if turn.pages else self.topic.get(turn.turn_id)
         if about is None or abs(new - about) < 2:
