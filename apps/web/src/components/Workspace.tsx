@@ -242,7 +242,7 @@ function FullscreenControls({ chatShown }: { chatShown: boolean }) {
   const btn = "flex size-9 items-center justify-center rounded-full text-stone-600 hover:bg-stone-100 hover:text-stone-900";
   return (
     <div data-fs-controls data-shown={shown ? "" : undefined}
-      className={cn("fixed right-3 top-3 z-[60] flex items-center gap-0.5 rounded-full border border-stone-200 bg-white/95 p-0.5 shadow-lg backdrop-blur transition-opacity duration-300", shown ? "opacity-100" : "pointer-events-none opacity-0")}>
+      className={cn("fixed right-3 top-3 z-[60] flex items-center gap-0.5 rounded-full border border-stone-200 bg-white/95 p-0.5 shadow-lg backdrop-blur transition-opacity duration-300", shown ? "opacity-100" : "opacity-0 hover:opacity-100 focus-within:opacity-100")}>
       {!chatShown && <button aria-label="Open the tutor" title={`Tutor  ${keyLabel("Mod+J")}`} id="fs-chat" className={btn} onClick={() => setFsChat(true)}><MessageSquare className="size-4" /></button>}
       <button aria-label="Leave full screen" title="Leave full screen  Esc" id="fs-exit" className={btn} onClick={() => setFullscreen(false)}><Minimize2 className="size-4" /></button>
     </div>
