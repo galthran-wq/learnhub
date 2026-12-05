@@ -156,13 +156,14 @@ final class InkTests: AppUITestCase {
         d = ink("dump 0")
         let p1 = try XCTUnwrap((d["pages"] as? [[String: Any]])?.first { ($0["n"] as? Int) == 1 })
         let f = rect(p1["domWin"]), s = f.width / 612
+        sleep(1)   // the command field's keyboard has gone (while it shows, WebKit scrolls the web view)
         let a = CGPoint(x: 200, y: 260), b = CGPoint(x: 330, y: 300)
         drag(CGPoint(x: f.minX + a.x * s, y: f.minY + a.y * s), CGPoint(x: f.minX + b.x * s, y: f.minY + b.y * s))
         sleep(1)
         d = ink("dump 0")
         if ((d["strokes"] as? [String: [[Double]]])?["ink/markers/0001"] ?? []).isEmpty {
             // XCUITest's synthesized drag sometimes never reaches the app's recognizers (seen in CI): once more
-            measurements["2a-dragRetried"] = true
+            measurements["2a-dragRetried"] = ["recognizerOn": d["recognizerOn"] ?? "", "tool": d["tool"] ?? "", "policy": d["drawingPolicy"] ?? "", "lasso": d["lasso"] ?? "", "recognizerTypes": d["recognizerTypes"] ?? []] as [String: Any]
             sleep(1)
             drag(CGPoint(x: f.minX + a.x * s, y: f.minY + a.y * s), CGPoint(x: f.minX + b.x * s, y: f.minY + b.y * s))
             sleep(1)
