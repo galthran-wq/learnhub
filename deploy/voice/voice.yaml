@@ -1,20 +1,28 @@
-# Voice calls (spike S9): which pipeline a call uses. Read by the voice worker for every call (no restart needed);
+# Voice calls (spike S9): which pipeline a call uses. The voice worker reads it for every call (no restart needed);
 # the api reads `mode` and the provider only to show them. Format and options: apps/voice/lhvoice/config.py.
+# Values: the S9 recommendation (spikes/s9-voice/RESULTS.md).
 mode: cascade # cascade | realtime
 
 cascade:
-  stt: openrouter:deepgram/nova-3 # OpenRouter /audio/transcriptions; untested options: deepgram:nova-3, soniox:
-  tts: openrouter:x-ai/grok-voice-tts-1.0:eve # OpenRouter /audio/speech; untested: cartesia:sonic-3:<voice>, elevenlabs:...
-  tutor_model: deepseek/deepseek-v4.1-flash # voice profile ("" = the chat's model); see RESULTS.md
+  # OpenRouter /audio/transcriptions; models joined by | run in parallel and the first transcript wins
+  # (untested options without keys: deepgram:nova-3, soniox:)
+  stt: openrouter:deepgram/nova-3|x-ai/grok-stt-2.0
+  # OpenRouter /audio/speech <model>:<voice> (untested options: cartesia:sonic-3:<voice>, elevenlabs:<model>:<voice>)
+  tts: openrouter:x-ai/grok-voice-tts-1.0:eve
+  # voice profile: the chat's default (Kimi, low reasoning) takes ~8 s to its first token; reasoning off ~2 s
+  tutor_model: moonshotai/kimi-k3.1-pro
+  tutor_reasoning: "off"
   language: en
-  endpointing: { min_delay: 0.5, max_delay: 2.5 }
-  interruption: { min_duration: 0.3 }
+  endpointing: { min_delay: 0.4, max_delay: 2.5 }
+  interruption: { min_duration: 0.2 }
+  vad: { min_silence_duration: 0.35, activation_threshold: 0.5 }
   narration_after: 3.0
-  detector: model # model | vad
+  detector: model # model (LiveKit turn detector, local) | vad
 
 realtime:
   provider: phonic # phonic; gemini_live / gpt_live are not reachable with our keys
   model: phonic_v1_1
   voice: ""
-  tutor_model: deepseek/deepseek-v4.1-flash
+  tutor_model: moonshotai/kimi-k3.1-pro
+  tutor_reasoning: "off"
   language: en

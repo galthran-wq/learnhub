@@ -428,12 +428,17 @@ class Workspace:
             yield turn
         finally:
             self.turns.remove(turn)
-            async with self.lock:
-                if await self._stage(sorted(turn.paths)):
-                    msg = "ai: " + (turn.summary or summarize(turn.descs))
-                    turn.commit = (await self._commit(msg, "ai"))["commit"]
-                    for p in turn.paths:
-                        self.pending.pop(p, None)
+            # shielded: a turn cancelled while committing (a voice barge-in, chat_stop) must not kill git mid-write,
+            # which leaves .git/index.lock behind and makes every later commit fail (seen in S9)
+            await asyncio.shield(self._commit_turn(turn))
+
+    async def _commit_turn(self, turn: Turn) -> None:
+        async with self.lock:
+            if await self._stage(sorted(turn.paths)):
+                msg = "ai: " + (turn.summary or summarize(turn.descs))
+                turn.commit = (await self._commit(msg, "ai"))["commit"]
+                for p in turn.paths:
+                    self.pending.pop(p, None)
 
     # history and undo ----------------------------------------------------------
     async def history(self, limit: int = 50, path: str | None = None) -> list[dict]:

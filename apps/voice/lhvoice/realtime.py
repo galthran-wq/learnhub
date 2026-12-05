@@ -157,7 +157,7 @@ class RealtimeAgent(Agent):
             self.last_speech_end = time.time()
 
     def on_view(self, old: int | None, new: int | None) -> None:
-        if new is None:
+        if new is None or self.call.tutor_moved(new):
             return
         asyncio.create_task(self._inject(f"The learner is now on page {new}."))
         session = self.session_ref
