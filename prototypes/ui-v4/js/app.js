@@ -19,7 +19,7 @@ const S = {
 const views = new Map();
 if (params.get("ipad") === "1") document.body.classList.add("ipad");
 if (params.get("portrait") === "1") document.body.classList.add("frame-portrait");
-document.body.dataset.accent = ACCENTS[params.get("accent")] ? params.get("accent") : "ink";
+document.body.dataset.accent = ACCENTS[params.get("accent")] ? params.get("accent") : "terracotta";
 if (params.get("tab")) S.active = params.get("tab");
 
 const HOME = { id: "home", kind: "home" };
@@ -744,7 +744,7 @@ function dev() {
   d.innerHTML = `<button title="Prototype switches (not part of the design)">dev</button>`;
   d.firstElementChild.onclick = () => {
     if ($(".dev-p", d)) return $(".dev-p", d).remove();
-    const cur = document.body.dataset.accent || "ink";
+    const cur = document.body.dataset.accent || "terracotta";
     const p = h(`<div class="dev-p"><b>Prototype switches</b>
       <div class="dev-acc"><span>Accent</span>${Object.entries(ACCENTS).map(([k, l]) => `<button data-acc="${k}" class="${k === cur ? "on" : ""}" title="${l}"><i data-sw="${k}"></i>${l}</button>`).join("")}</div>
       <label><input type="checkbox" data-k="ipad" ${keys.ipad() ? "checked" : ""}> iPad mode (touch sizes, Pencil)</label>
@@ -768,7 +768,7 @@ function dev() {
 function setAccent(k) { document.body.dataset.accent = k; syncUrl(); }
 function syncUrl() {
   const u = new URL(location); ["ipad", "portrait", "accent"].forEach(k => u.searchParams.delete(k));
-  if (document.body.dataset.accent && document.body.dataset.accent !== "ink") u.searchParams.set("accent", document.body.dataset.accent);
+  if (document.body.dataset.accent && document.body.dataset.accent !== "terracotta") u.searchParams.set("accent", document.body.dataset.accent);
   if (keys.ipad()) u.searchParams.set("ipad", "1"); if (document.body.classList.contains("frame-portrait")) u.searchParams.set("portrait", "1");
   history.replaceState(null, "", u);
 }
