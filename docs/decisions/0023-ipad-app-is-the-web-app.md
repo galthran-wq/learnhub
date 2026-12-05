@@ -27,7 +27,25 @@ Status: accepted · Date: 2026-12-05 · Supersedes [0002](0002-native-ipad-reade
 - Pencil feel and the latency itself can only be judged on the device; the PencilKit drawing path is the same as before (a plain canvas, recognizer on an ancestor view).
 
 ## Evidence
-MEASUREMENTS
+Measured in the CI iPad simulator (iPad Pro 13-inch, iOS 26.2, Xcode 26.3), runs [47515636136](https://github.com/galthran-wq/learnhub/actions/runs/47515636136) and [47518489907](https://github.com/galthran-wq/learnhub/actions/runs/47518489907), UI tests `InkTests` (screenshots and `*-measurements.json` in the `ipad-screenshots` artifact). The book is a generated PDF with six teal boxes per page; a magenta stroke is seeded 6 pt under every box, and the ink-to-box offset is measured in screenshot pixels against the model offset (S8's method), so no app geometry is trusted.
+
+| Check | Result |
+|---|---|
+| WebKit backs the reader's `overflow: auto` scroller with a native scroll view | yes, found by frame on every run (`nativeScroll: true`); notes too |
+| Ink vs page while scrolled (3 offsets) and after flicks, fit zoom 1.07 | drift ≤ 0.30 pt (≤ 0.32 screen pt); ink and boxes vs the DOM's page rect ≤ 0.79 pt |
+| Per frame, scroll view vs ink canvas (presentation layers) | **0.000 pt** in 26 moving frames of a 16 000–21 000 pt/s autoscroll and 408–417 moving frames of finger flicks with momentum |
+| Zoom: 2× (the shell's pinch path), a real two-finger pinch (2.95), 3× fit (3.22) | drift 0.14, 0.16, 0.05 pt |
+| Sharp at 3× | stroke edge ramp **2 px** (10–90 %), the same as the PDF's own box edges at that zoom; S8: 1.5 px for the overlay, 7.5 px for ink rendered at 1× and scaled |
+| Two-up spreads, Pages mode, a flip (zoom 0.68) | drift 0.57, 0.30, 0.30 pt (≤ 0.39 screen pt), 12–26 box/ink pairs each |
+| Two sides: the book and a note (book 0.75, note 0.72) | book drift 0.51 pt, note 0.55 note pt (≤ 0.39 screen pt) |
+| Notes at zoom 1.25: rest, scrolled, after flicks; per frame | drift 0.00; per frame 0.000 pt over 270–280 moving frames |
+| A finger stroke (simulator stand-in for the Pencil) | stored on page 1 within 0.8 pt of where it was drawn; `.pkdrawing`, a 1836 × 2376 px PNG and `{w: 612, h: 792, scale: 3, page: 1}` uploaded |
+| Old ink | a `.pkdrawing` written as the old app wrote it shows on its page; a server-side delete clears it |
+| Undo / redo across a zoom; lasso move; relaunch | pass |
+
+The web side (Playwright, Chromium, WebKit and WebKit at iPad size) checks that every page the DOM lays out is where `ink_layout` says within 0.5 px through zoom, pinch, a CSS-transformed page layer, spreads and Pages, and that scrolling alone sends no layout.
+
+Not measurable in the simulator: Pencil latency and feel (the drawing path is PencilKit's own canvas, recognizer on an ancestor view, as in S8 which the user found fine on notes), palm rejection, Pencil double-tap/squeeze, trackpad selection and Scribble. These are on the device checklist.
 
 ## Revisit when
 - WebKit stops backing overflow scrolling with native scroll views, or the frame matching fails on a new iPadOS: fall back to (b) or to a reader that scrolls the main web view.
