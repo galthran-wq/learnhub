@@ -351,3 +351,37 @@ test("chat against the real server without an API key: not configured", async ({
   await expect(page.locator('[data-chat-error="not_configured"]')).toBeVisible({ timeout: 20_000 });
   await expect(page.locator("#chat-send")).toBeVisible(); // the turn is over (chat_done followed)
 });
+
+test("chat: streaming follows the bottom only until the reader scrolls up; Latest jumps back", async ({ page }) => {
+  const t = await fakeTutor(page);
+  await page.setViewportSize({ width: 1280, height: 640 });
+  await page.goto(`/p/${project}/read/${source}`);
+  await expect(page.locator("#tutor")).toBeVisible();
+  await page.fill("#tutor-input", "Explain recursion at length.");
+  await page.keyboard.press("Enter");
+  await expect.poll(() => t.sent.length).toBe(1);
+  const base = { chat_id: "c1", turn_id: "t1" };
+  const para = (i: number) => `Paragraph ${i}: a function that calls itself needs a base case, or the stack keeps growing until it overflows.\n\n`;
+  const list = page.locator("#chat");
+  const gap = () => list.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight);
+  for (let i = 1; i <= 25; i++) t.emit("chat_delta", { ...base, text: para(i) });
+  await expect(page.locator("[data-streaming]")).toContainText("Paragraph 25");
+  await expect.poll(gap).toBeLessThan(48); // at the bottom: it follows
+  await expect(page.locator("#chat-latest")).toHaveCount(0);
+
+  // the reader scrolls up to read: new tokens don't pull them down
+  await list.evaluate((el) => el.scrollTo({ top: 0 }));
+  await expect(page.locator("#chat-latest")).toBeVisible();
+  for (let i = 26; i <= 40; i++) t.emit("chat_delta", { ...base, text: para(i) });
+  await expect(page.locator("[data-streaming]")).toContainText("Paragraph 40");
+  await page.waitForTimeout(300);
+  expect(await list.evaluate((el) => el.scrollTop)).toBe(0);
+
+  // Latest jumps back and following resumes
+  await page.click("#chat-latest");
+  await expect.poll(gap).toBeLessThan(48);
+  await expect(page.locator("#chat-latest")).toHaveCount(0);
+  for (let i = 41; i <= 45; i++) t.emit("chat_delta", { ...base, text: para(i) });
+  await expect(page.locator("[data-streaming]")).toContainText("Paragraph 45");
+  await expect.poll(gap).toBeLessThan(48);
+});

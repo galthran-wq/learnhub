@@ -61,7 +61,19 @@ export function ChatPanel({ project, variant = "side", floating = false }: { pro
   };
   // open the most recent chat the first time
   useEffect(() => { if (s.chats && s.chats.length && s.activeId === null && !s.pendingNew.length) void openChat(s.chats[0].id); }, [s.chats]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { list.current?.scrollTo({ top: 1e9, behavior: "smooth" }); }, [msgs.length, queued.length, turn?.text, turn?.tools.length, id]);
+  // follow new text only while the reader is at the bottom; scrolling up stops it, "Latest" or sending resumes it
+  const stick = useRef(true);
+  const [away, setAway] = useState(false);
+  const toBottom = (smooth = false) => { const el = list.current; if (el) el.scrollTo({ top: el.scrollHeight, behavior: smooth ? "smooth" : "auto" }); };
+  const onListScroll = () => {
+    const el = list.current; if (!el) return;
+    const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+    stick.current = atBottom; setAway(!atBottom);
+  };
+  const lastRole = msgs[msgs.length - 1]?.role;
+  useEffect(() => { stick.current = true; setAway(false); toBottom(); }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (lastRole === "user") { stick.current = true; setAway(false); toBottom(true); } }, [msgs.length, queued.length]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (stick.current) toBottom(); }, [msgs.length, queued.length, turn?.text, turn?.tools.length]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (s.tray.length) input.current?.focus(); }, [s.tray.length]);
   // unread steers of a stopped turn come back into the composer
   useEffect(() => { const r = takeRestore(); if (r) setText((t) => [r, t].filter(Boolean).join("\n\n")); }, [s.restore]);
@@ -224,7 +236,7 @@ export function ChatPanel({ project, variant = "side", floating = false }: { pro
           {s.chats?.length === 0 && <div className="px-3 py-4 text-ui text-stone-500">No chats yet.</div>}
         </div>
       ) : (
-        <div ref={list} id="chat" className="min-h-0 flex-1 overflow-auto px-5 py-5 text-body leading-[1.65] text-stone-800">
+        <div ref={list} id="chat" onScroll={onListScroll} className="relative min-h-0 flex-1 overflow-auto px-5 py-5 text-body leading-[1.65] text-stone-800">
           {s.tutor && !s.tutor.configured && <p className="mb-4 rounded-lg bg-amber-50 px-3 py-2 text-ui leading-snug text-amber-900" id="tutor-not-configured">The tutor is not configured yet. Add <code className="rounded bg-amber-100 px-1">OPENROUTER_API_KEY</code> to the server's environment and restart it.</p>}
           {msgs.length === 0 && !turn && (
             <div className="text-ui text-stone-500">
@@ -244,6 +256,12 @@ export function ChatPanel({ project, variant = "side", floating = false }: { pro
             )}
             {queued.map((m) => <Item key={m.id} m={m} title={srcTitle} onLink={onLink} onQuote={openQuote} current={false} last={false} busy />)}
           </div>
+          {away && (
+            <button type="button" id="chat-latest" onClick={() => { stick.current = true; setAway(false); toBottom(true); }}
+              className="sticky bottom-1 left-full z-10 mt-2 flex items-center gap-1 rounded-full border border-stone-200 bg-white/95 px-3 py-1.5 text-meta text-stone-700 shadow-sm hover:bg-stone-50 [@media(pointer:coarse)]:py-2.5">
+              <ChevronDown className="size-3.5" aria-hidden /> Latest
+            </button>
+          )}
         </div>
       )}
 
