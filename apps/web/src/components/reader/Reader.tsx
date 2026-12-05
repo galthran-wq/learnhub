@@ -204,7 +204,7 @@ export function Reader({ pane, project, source, active = true }: Props) {
 
   function setZoom(z: number, isFit = false) {
     const clamped = Math.round(Math.min(4, Math.max(0.3, z)) * 1000) / 1000;
-    if (Math.abs(clamped - zoomRef.current) < 0.002) { if (isFit !== fit) setFit(isFit); return; }
+    if (Math.abs(clamped - zoomRef.current) < 0.002) { anchor.current = null; if (isFit !== fit) setFit(isFit); return; }
     if (!pending.current && !anchor.current) { const pos = position(); if (pos) pending.current = pos; }
     setFit(isFit);
     setZoomState(clamped);

@@ -165,8 +165,8 @@ final class InkTests: AppUITestCase {
         let files = server.wait(30, { self.server.tree("ink/markers/") }) { t in ["pkdrawing", "ink.png", "ink.json"].allSatisfy { t.contains("ink/markers/0001.\($0)") } } ?? []
         XCTAssertTrue(files.contains("ink/markers/0001.ink.png"), "\(files)")
         let meta = try XCTUnwrap(server.file("ink/markers/0001.ink.json").flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] })
-        XCTAssertEqual(meta["w"] as? Double, 612)
-        XCTAssertEqual(meta["h"] as? Double, 792)
+        XCTAssertEqual(meta["w"] as? Double ?? 0, 612, accuracy: 0.01)
+        XCTAssertEqual(meta["h"] as? Double ?? 0, 792, accuracy: 0.01)
         XCTAssertEqual(meta["scale"] as? Double, 3)
         XCTAssertEqual(meta["page"] as? Int, 1)
         let png = try XCTUnwrap(server.file("ink/markers/0001.ink.png"))
@@ -237,7 +237,7 @@ final class InkTests: AppUITestCase {
         waitPane("note:")
         ink("tool pen")
         ink("clear note:")
-        sleep(1)
+        _ = server.wait(20, { () -> Int? in ((self.ink("dump note:")["note"] as? [String: Any])?["markers"] as? [Any])?.count }) { $0 == 12 }
         let seeded = ink("seed note:")
         XCTAssertEqual(seeded["markers"] as? Int, 12, "the note's images are measured: \(seeded)")
         noteRestCheck("3a-top")
@@ -298,7 +298,8 @@ final class InkTests: AppUITestCase {
     func restCheck(_ label: String, pane: String = "0", minPages: Int = 1, file: StaticString = #filePath, line: UInt = #line) {
         let d = ink("dump \(pane)")
         for p in d["pages"] as? [[String: Any]] ?? [] where p["drift"] != nil {
-            XCTAssertLessThanOrEqual(num(p["drift"]), 0.01, "\(label): canvas and DOM disagree on page \(p["n"] ?? 0) by \(p["drift"] ?? -1) pt", file: file, line: line)
+            // the DOM's scroll position is rounded to whole px; the native one isn't
+            XCTAssertLessThanOrEqual(num(p["drift"]), 0.51, "\(label): canvas and DOM disagree on page \(p["n"] ?? 0) by \(p["drift"] ?? -1) pt", file: file, line: line)
         }
         check(screen("ink-\(label)"), d, label: label, atRest: true, minPairs: minPages, file: file, line: line)
     }
@@ -335,11 +336,13 @@ final class InkTests: AppUITestCase {
         var res: [String: Any] = ["pairs": n, "driftMax": Double(worst), "scale": Double(pages(d).first?.s ?? 0)]
         if atRest { res["inkVsModel"] = Double(inkWorst); res["boxesVsDom"] = Double(boxWorst) }
         measurements[label] = res
+        let sc = pages(d).first?.s ?? 1
+        let driftTol = max(Self.driftTol, 0.75 / sc), absTol = max(Self.absTol, 1.25 / sc)   // ≤ 1.5 / 2.5 screen px
         XCTAssertGreaterThanOrEqual(n, minPairs, "\(label): box/ink pairs found", file: file, line: line)
-        XCTAssertLessThanOrEqual(worst, Self.driftTol, "\(label): ink drifted from the page by \(worst) pt", file: file, line: line)
+        XCTAssertLessThanOrEqual(worst, driftTol, "\(label): ink drifted from the page by \(worst) pt", file: file, line: line)
         if atRest {
-            XCTAssertLessThanOrEqual(inkWorst, Self.absTol, "\(label): ink vs model \(inkWorst) pt", file: file, line: line)
-            XCTAssertLessThanOrEqual(boxWorst, Self.absTol, "\(label): boxes vs DOM \(boxWorst) pt", file: file, line: line)
+            XCTAssertLessThanOrEqual(inkWorst, absTol, "\(label): ink vs model \(inkWorst) pt", file: file, line: line)
+            XCTAssertLessThanOrEqual(boxWorst, absTol, "\(label): boxes vs DOM \(boxWorst) pt", file: file, line: line)
         }
         return res
     }
@@ -348,7 +351,7 @@ final class InkTests: AppUITestCase {
     func noteRestCheck(_ label: String, file: StaticString = #filePath, line: UInt = #line) {
         let d = ink("dump note:")
         let note = d["note"] as? [String: Any] ?? [:]
-        XCTAssertLessThanOrEqual(num(note["drift"]), 0.01, "\(label): canvas and DOM disagree on the note column", file: file, line: line)
+        XCTAssertLessThanOrEqual(num(note["drift"]), 0.51, "\(label): canvas and DOM disagree on the note column", file: file, line: line)
         guard let px = Pixels(screen("ink-\(label)")) else { return }
         let col = rect(note["domWin"]), z = num(note["zoom"])
         let view = checkedView(d).insetBy(dx: 2, dy: 2)

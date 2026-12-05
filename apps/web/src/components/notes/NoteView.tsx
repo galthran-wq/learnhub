@@ -178,12 +178,13 @@ export function NoteView({ pane, project, path, bare }: { pane?: Pane; project: 
   useInkScroller(inkId, outer, () => {
     const el = outer.current, col = article.current;
     if (!el || !col || !el.isConnected || el.clientWidth < 100) return null;
-    const b = el.getBoundingClientRect(), a = col.getBoundingClientRect();
+    // the column's unzoomed wrapper: WebKit's getBoundingClientRect of an element with CSS zoom isn't in viewport px
+    const b = el.getBoundingClientRect(), a = (col.parentElement ?? col).getBoundingClientRect();
     const x = a.left - b.left - el.clientLeft + el.scrollLeft, y = a.top - b.top - el.clientTop + el.scrollTop;
     const shas: Record<string, string> | null = inkTree ? {} : null;
     const e = inkTree?.find((t) => t.path === `${inkLayer}.pkdrawing`);
     if (shas && e) shas[inkLayer] = e.sha;
-    return { id: inkId, project, ...scrollport(el), scale: round(a.width / COLUMN * 1e4) / 1e4, zoomable: false, pages: null,
+    return { id: inkId, project, ...scrollport(el), scale: zoom, zoomable: false, pages: null,
       surfaces: [{ layer: inkLayer, kind: "note" as const, rect: [round(x), round(y), round(a.width), round(a.height)] as [number, number, number, number] }], shas };
   }, [zoom, doc === null, editorKey, inkTree, inkExtent]);
 

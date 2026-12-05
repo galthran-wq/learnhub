@@ -154,6 +154,7 @@ extension ShellViewController: UITextFieldDelegate {
                         d.strokes.append(Self.line(from: CGPoint(x: a.x + o.x, y: a.y + o.y), to: CGPoint(x: z.x + o.x, y: z.y + o.y), width: w))
                     }
                     pane.canvas.drawing = d
+                    pane.refreshRender()
                     after(0.5) { done(["strokes": pane.canvas.drawing.strokes.count, "markers": markers.count]) }
                 }
                 return
@@ -167,6 +168,7 @@ extension ShellViewController: UITextFieldDelegate {
                 }
             }
             pane.canvas.drawing = d
+                    pane.refreshRender()
             after(0.5) { done(["strokes": pane.canvas.drawing.strokes.count, "surfaces": pane.report.surfaces.count]) }
         case "scroll":
             guard let pane = findPane(arg(1)) else { return done(["error": "no pane"]) }
@@ -219,10 +221,12 @@ extension ShellViewController: UITextFieldDelegate {
             guard i < d.strokes.count else { return done(["error": "no stroke \(i)"]) }
             d.strokes[i].transform = d.strokes[i].transform.concatenating(CGAffineTransform(translationX: dx, y: dy))
             pane.canvas.drawing = d
+                    pane.refreshRender()
             after(0.3) { done(["moved": i]) }
         case "clear":
             guard let pane = findPane(arg(1)) else { return done(["error": "no pane"]) }
             pane.canvas.drawing = PKDrawing()
+            pane.refreshRender()
             after(0.3) { done(["strokes": 0]) }
         case "undo", "redo":
             ink.undo(p[0])

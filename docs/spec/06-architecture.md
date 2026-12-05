@@ -2,6 +2,8 @@
 
 Decisions: [0018](../decisions/0018-hosting-on-existing-vps.md), [0019](../decisions/0019-single-user-login.md), [0020](../decisions/0020-server-api-and-sync.md), [0002](../decisions/0002-native-ipad-reader.md), [0003](../decisions/0003-swift-shell-not-capacitor.md), [0004](../decisions/0004-web-ui-vite-react.md), [0007](../decisions/0007-harness-pydantic-ai.md), [0008](../decisions/0008-no-mcp-in-core.md), [0009](../decisions/0009-single-vm-gvisor-sandbox.md), [0014](../decisions/0014-ios-builds-in-cloud.md), [0016](../decisions/0016-no-database-files-and-object-store.md), [0021](../decisions/0021-pdfium-not-pymupdf.md)
 
+> **iPad app since [0023](../decisions/0023-ipad-app-is-the-web-app.md) (2026-12-05):** one full-screen WKWebView with the web app; native code only for the login, Pencil ink over the web content and the voice audio session. The diagram below shows the earlier native reader.
+
 ```
 iPad app (native Swift shell, iPadOS 17+)
   ├─ Reader (NATIVE): PDFKit PDFView, continuous scroll/zoom

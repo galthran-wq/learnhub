@@ -229,7 +229,7 @@ test("iPad app: a note reports its column to the shell and keeps writing room be
   await expect(page.locator("[data-ink-tools]")).toBeVisible();
 
   const dom = () => page.evaluate(() => {
-    const el = document.getElementById("note-view")!, col = document.getElementById("note")!;
+    const el = document.getElementById("note-view")!, col = document.getElementById("note")!.parentElement!; // the unzoomed wrapper
     const b = el.getBoundingClientRect(), a = col.getBoundingClientRect();
     return { x: a.left - b.left - el.clientLeft + el.scrollLeft, y: a.top - b.top - el.clientTop + el.scrollTop, w: a.width, h: a.height };
   });

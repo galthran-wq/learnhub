@@ -3,18 +3,18 @@
 Status: working contract for the MVP build (2026-12-04). The server API itself is in `apps/server/README.md` (0020). This file fixes what the three parallel workstreams must agree on. Change it only together with every side that uses it.
 
 ## Web app routes (apps/web, served by `api` at `/`)
-One React app. Two hosts:
-- **PC browser:** full app, pdf.js reader included.
-- **iPad web panels:** the same build, loaded from the server in WKWebView with `?host=ipad`. In this mode the web app never renders the PDF; the native reader does. Book actions go over the bridge (0003).
+One React app, the same interface on both hosts (0023):
+- **PC browser:** the full app, pdf.js reader included.
+- **iPad app:** the same full app, loaded from the server in one full-screen WKWebView. The shell adds the login, Pencil ink drawn natively over pages and notes, and the voice call's audio session (§iPad bridge).
 
 Routes:
 - `/login`
 - `/` home: projects; inside a project: sources, notes folder tree, maps tree, collections
-- `/p/:project/read/:source?page=N` reader (PC only)
+- `/p/:project/read/:source?page=N` reader
 - `/p/:project/notes/*path` note editor
 - `/p/:project/maps/*path` map
 - `/p/:project/collections/:name`
-- `/p/:project/chat/:chatId?` chat panel (on PC it's the side panel; on iPad a panel route)
+- `/p/:project/chat/:chatId?` chat (the side panel)
 
 ## Chat over the project WebSocket
 Client → server request `chat_send`:
@@ -60,13 +60,13 @@ Message shapes (added 2026-12-04 by the server build; everything beyond the orig
 - **Tool calls in the text:** `tools[].offset` is a character offset into `text` (as stored, after leading whitespace is trimmed). Clients split `text` at the offsets and show each run of consecutive calls as one collapsible line between the text segments (collapsed by default, a summary such as "Read pages 65–67, searched 2×"; expanded, one line per call built from `args` and `summary`; errors in red with `summary` as the reason). Calls without `offset` (older messages) go before the text.
 - **Page references:** every page or section the tutor mentions is an `lh://source` link (system prompt). Bare "p. 12", "pp. 25–28" or "page 12" left in an answer are linked by the server to the book in view (else the chat's book) before the message is stored; a range links to its first page.
 - **Chips:** `lh://` link chips are inline and wrap like words; link texts over 60 characters are clamped with "…" and the full text is in the tooltip.
-- **Walkthrough step controls:** when the latest assistant message has `walkthrough.active`, show "Step n of total" with Back / Next / ×. They send `chat_send` with `walkthrough: "prev" | "next" | "exit"` and a visible `text` ("Back", "Next", "Stop"). The iPad bridge's `walkthrough {active, step, total, title?}` is this object; `walkthrough_step {action}` maps to the same three values.
+- **Walkthrough step controls:** when the latest assistant message has `walkthrough.active`, show "Step n of total" with Back / Next / ×. They send `chat_send` with `walkthrough: "prev" | "next" | "exit"` and a visible `text` ("Back", "Next", "Stop").
 - `suggestions`: quick replies; tapping one sends it as `text`.
 - `chat_error` codes: `not_configured` (message `Tutor not configured: add OPENROUTER_API_KEY`), `cost_cap`, `model_error`, `internal`. `chat_done` follows every turn that started, also after `chat_stop` (`stopped: true`) or an error. A `chat_send` while that chat is still answering steers the turn (§Steering). It no longer gets `busy`.
 - `GET /api/tutor` → `{configured, model, models: [{id, name, price_in, price_out, vision, tools}], memory_model, costs: {today, month, daily_cap, monthly_cap}, message}`. `model` is the default for new chats (the last pick). Prices are USD per million tokens, and any field the catalog doesn't know is `null`.
 
 ## Client tools (server → the device that sent the chat message)
-Sent as server→client WebSocket requests (`hub.request`). The web app answers them on PC; on iPad the web panel forwards them over the bridge to the native reader and returns the result.
+Sent as server→client WebSocket requests (`hub.request`). The web app answers them, on the PC and in the iPad app alike.
 - `get_view_state {}` → `{source, page, visible_pages, visible?, selection?, active_annotation?}`
   - `selection`: `{page, quote, prefix?, suffix?}`.
   - `visible` (optional, added 2026-12-04): `[{page, top, bottom}]`, one entry per page on screen. `top` and `bottom` are the on-screen part of the page, **page-normalized 0..1** from the top edge of the displayed page (display orientation, `/Rotate` applied; 0 = top, 1 = bottom), rounded to 3 decimals. A fully visible page is `{top: 0, bottom: 1}`. The server multiplies by the page's display height (`sizes` in `source.json`) to find the lines in view.
@@ -80,19 +80,19 @@ Sent as server→client WebSocket requests (`hub.request`). The web app answers 
   - `{kind: "brace", span: {page, quote}, label?}`
   - `{kind: "underline", span: {page, quote}}`
   - `{kind: "margin_note", at: {page, quote}, text}`
-  - The client computes geometry from the text layer (PC) or PDFKit selections (iPad). Quotes that can't be found are reported back as `missing: [...]`.
+  - The client computes geometry from pdf.js glyphs. Quotes that can't be found are reported back as `missing: [...]`.
 - `clear_annotations {source}` → `{ok}`
-- `map_mermaid {mermaid, id_prefix}` → `{elements, nodes}`: Mermaid → new Excalidraw elements at their own origin (ids `<id_prefix><node id>` for nodes and edges), `nodes` = Mermaid node id → element id. Errors `bad_mermaid` (syntax, with the parser's message) and `unsupported_diagram`. Answered by the web app itself, also in the iPad's web panel (not forwarded to the native reader); see §Maps.
+- `map_mermaid {mermaid, id_prefix}` → `{elements, nodes}`: Mermaid → new Excalidraw elements at their own origin (ids `<id_prefix><node id>` for nodes and edges), `nodes` = Mermaid node id → element id. Errors `bad_mermaid` (syntax, with the parser's message) and `unsupported_diagram`. Answered by the web app; see §Maps.
 If no device answers: `no_reader`.
 
-Each call goes to exactly one connection of that device: a non-panel connection (`kind` not ending in `-panel`, so the iPad's native app) before a panel, then the most recent. The server verifies every quote before sending it: in `navigate`, `highlight` and `annotate`, `page` is the verified page and `quote` is the page's own text for the passage. `navigate` and `highlight` also carry optional `prefix`, `suffix` (≤ 32 chars of page text) and `rects` (display space, the 0005 fallback). Clients may use these to break ties or to fall back on when their own search fails.
+Each call goes to exactly one connection of that device: a connection whose `kind` doesn't end in `-panel` before a panel, then the most recent. The iPad app's web view connects with `kind: "ipad-web"`. The server verifies every quote before sending it: in `navigate`, `highlight` and `annotate`, `page` is the verified page and `quote` is the page's own text for the passage. `navigate` and `highlight` also carry optional `prefix`, `suffix` (≤ 32 chars of page text) and `rects` (display space, the 0005 fallback). Clients may use these to break ties or to fall back on when their own search fails.
 
 ## Notes (0017)
 `notes/<folder…>/<slug>.md` with frontmatter `title`, `created`, `updated`, `author: you|ai`, optional `anchor: {source, page, quote, prefix?, suffix?}` (0005). Images next to the note (`<slug>.assets/…`) or `/api/blobs/<sha>`. Ink: `<slug>.pkdrawing`, `<slug>.ink.png`, `<slug>.ink.json` in note coordinates; the note column is **720 CSS px wide** (scaled to fit). Body Markdown: math `$…$`/`$$…$$`, fenced code, images, `lh://` links. A fenced ` ```mermaid ` block stays plain Mermaid in the file; the app renders it as a diagram (Pele, loaded on demand), with an edit mode (source + live preview), inline errors and "Copy to map" (§Maps, Mermaid).
 
 **Note ink** (added 2026-12-04, spike S8). Written only by the iPad; every client finds it from the note's path:
 - Files: `notes/<folder…>/<slug>.md` → `notes/<folder…>/<slug>.pkdrawing`, `.ink.png`, `.ink.json`, next to the note. They move with the note (the web's move copies them).
-- **Note coordinates:** CSS px from the top-left corner of the note column `#note` (its border box, which holds the title, the meta line and the body), unzoomed. The column is 720 px wide on every host and lays out the same: bundled Inter, integer line heights, and a meta line of fixed height (touch sizing on the iPad must not move the text).
+- **Note coordinates:** CSS px from the top-left corner of the note column `#note` (its border box, which holds the title, the meta line and the body), unzoomed. The column is 720 px wide on every host and lays out the same: bundled Inter, integer line heights, and a meta line of fixed height.
 - `.pkdrawing`: strokes in note coordinates. `.ink.png`: `PKDrawing.image` of `[0, 0, 720, h]` at scale 3 (2160 × 3h px), light appearance, rendered in bands of at most 2000 pt and stitched (GPU texture limit). `h` follows the ink, not the text: the bottom of the lowest stroke + 2, rounded up. `.ink.json`: `{v: 1, w: 720, h, scale: 3, layer: "<slug>", space: "note column (top-left origin)"}`.
 - Saving: the `.pkdrawing` is written locally on every change. After a pause in writing it is queued in the outbox, then the PNG and the sidecar are rendered in the background and queued after it (whole-file PUTs with `If-Match`, as for PDF ink). Erasing every stroke deletes all three files.
 - **PC:** the PNG is an `<img>` at the column origin, stretched to `w × h` note px, under the column's zoom, `pointer-events: none`. The column is at least `h + 160` px tall.
@@ -104,7 +104,7 @@ On an element, `customData.lh` is `{anchor: {source, page, quote: {exact}}}`, `{
 
 **Mermaid.** A Mermaid diagram becomes ordinary, editable elements (shapes with bound labels, arrows bound to them, text, lines), converted by `@excalidraw/mermaid-to-excalidraw` (layout by Pele, no Mermaid runtime). Flowchart, sequence, class, state, ER, Gantt, quadrant and timeline diagrams convert; other types are refused (`unsupported_diagram`), never stored as images. The diagram is placed as one block at the nearest free spot (16 px margin): nothing already on the map moves, nothing overlaps. Elements the AI adds carry `customData.by = "ai"`.
 - In the app: "Insert a diagram" on the map (code box, live preview of the elements, Insert); placed around the viewport centre.
-- The tutor: `map_add_mermaid {path, mermaid, near?, links?, title?}`. `near` is an element id, or an `lh://` link of an element on the map (placed below it, else right of everything); `links` maps Mermaid node ids to `lh://` URLs (passage quotes verified, as in `map_add`). The server sends the client tool `map_mermaid` (§Client tools) to a connected web app (the sender's first; not the iPad's native app), then checks the elements, places them, sets links and writes the map with its normalizer in the turn's commit. A syntax error comes back to the model (`bad_mermaid`).
+- The tutor: `map_add_mermaid {path, mermaid, near?, links?, title?}`. `near` is an element id, or an `lh://` link of an element on the map (placed below it, else right of everything); `links` maps Mermaid node ids to `lh://` URLs (passage quotes verified, as in `map_add`). The server sends the client tool `map_mermaid` (§Client tools) to a connected web app (the sender's first), then checks the elements, places them, sets links and writes the map with its normalizer in the turn's commit. A syntax error comes back to the model (`bad_mermaid`).
 - With no app connected (or none answering), the server writes a **pending diagram**: a placeholder rectangle with `customData: {by: "ai", kind: "mermaid", mermaid, links: {<node id>: <customData.lh>}}` and a bound label. The web app converts it when the map is opened: the diagram goes to the free spot nearest the placeholder (element ids `<placeholder id>_<node id>`, so two devices agree), the placeholder is removed and the map saved. `map_read` lists it as `{type: "pending_mermaid", mermaid}`.
 
 ## Collections
@@ -113,33 +113,29 @@ On an element, `customData.lh` is `{anchor: {source, page, quote: {exact}}}`, `{
 ## Annotations
 `annotations/<source>.jsonl` via record ops. Record: `{id, kind: highlight|ai, color, anchor: {page, quote, prefix?, suffix?, rects?}, comment?, note?: "<note path>", created, author}`.
 
-## iPad bridge (web panel ↔ native shell, 0003)
-Only in `?host=ipad`. The shell injects, before any page script, `window.lhHost = {host: "ipad", device, project, noteInk?}`. `device` is the iPad's device name (`ipad-<uuid>`): the panel uses it in `hello {device, kind: "ipad-panel"}` and in `chat_send.device`. The native app is also connected under the same name and answers the client tools itself, so a tool call reaches the reader whichever connection the server picks.
+## iPad bridge (web app ↔ native shell, 0003, 0023)
+The iPad app is the web app in one full-screen WKWebView. Before any page script the shell injects `window.lhHost = {host: "ipad", device, ink: true, version: 2}`. `device` is the iPad's device name (`ipad-<uuid>`): the web app uses it in `hello {device, kind: "ipad-web"}` and in `chat_send.device`, and answers client tools itself. The shell logs in natively (0019) and sets its device token as the `lh_session` cookie; WebKit's page zoom stays at 1 (`user-scalable=no`), so 1 CSS px = 1 pt for the ink layer.
 
-**Native note ink** (added 2026-12-04, spike S8). `noteInk: true` (pane panels, not the chat panel) means the shell draws note ink itself with a PencilKit layer over the web view, which copies the web view's scroll view (zoom, offset, content size) on every change. While a note is open in such a panel, the web app:
-- sets `<meta name="viewport" content="width=720, maximum-scale=6">`, so WebKit scales the column to the pane's width and pinch zooms it. The shell loads pane panels with `preferredContentMode = .mobile`; desktop-class browsing would ignore the fixed width.
-- puts the column `#note` at the document origin, unzoomed, and lets the document scroll (`html.note-ink-host`: no inner scroller, no CSS zoom). One note pt = one CSS px = one unit of the shell's ink layer. Nothing may sit above or left of the column; notices are `position: fixed`.
-- keeps 480 px of writing room below the last text and below the ink (`min-height` = ink extent + 480).
-- doesn't show the PNG overlay (the shell shows the live ink), and restores the viewport when the note closes.
-A panel without `noteInk` (an older shell) keeps the PC layout and the PNG overlay.
+Envelope as on the WebSocket: `{id, type, payload}` → `{id, ok: true, result}` | `{id, ok: false, error: {code, message}}`. Web → native: `await window.webkit.messageHandlers.lh.postMessage(env)` resolves to the reply envelope. Native → web: the shell calls `window.lhBridge.receive(env)`; events have `id: ""`.
 
-The shell's input routing: the Pencil draws, fingers scroll, place the caret, select and type. The canvas's drawing recognizer sits on an ancestor of the web view and accepts only the Pencil. WebKit's own recognizers (and the scroll view's pan and pinch) don't accept the Pencil, and Scribble is off. While the lasso tool is picked, the canvas takes touches itself. In "Pencil selects" (⌘⇧D) the canvas takes nothing and the Pencil is given back to WebKit.
+**Web → native**
+- `voice_audio_session {active}` → `{ok, granted?}`: before getUserMedia the shell sets the audio session to `.playAndRecord` / `.voiceChat` (echo cancellation); `{active: false}` after hang-up (S9).
+- `auth_required {logout?}`: the web app got a 401, or the user logged out on the projects page (`logout: true`, the session is already revoked). The shell shows its login screen; queued ink waits for the next login.
+- `ink_layout {seq, scrollers: [Scroller], occluders: [[x, y, w, h]]}`: every ink scroll container on screen, sent in the same frame as any change of their layout (zoom, spread, Pages flip, resize, pane moves, a note growing) and never for scrolling alone. `occluders`: web UI floating over the pages (menus, popovers, the ink capsules), viewport px; the shell shows no ink there.
+  - `Scroller = {id, project, rect, content, scroll, scale, zoomable, pages, surfaces, shas}`: `rect` = the scrollport in viewport px; `content` = `[scrollWidth, scrollHeight]`; `scroll` = `[scrollLeft, scrollTop]` at the time; `scale` = CSS px per layer pt (the reader's zoom, the note column's zoom); `zoomable`: a reader (the shell's pinch zooms it).
+  - `pages = {prefix: "ink/<source>/", first, rects: [x, y, w, h, …]}`: page `first + i` is at `rects[4i…4i+3]`, content px. Every page in scroll mode, the row on screen in Pages mode. Its layer is `prefix` + the page number in 4 digits.
+  - `surfaces = [{layer: "notes/…/<slug>", kind: "note", rect}]`: the note column `#note`, content px.
+  - `shas = {layer: sha}`: the server version of each layer's `.pkdrawing` (layers without one are absent); `null` while the file list is loading.
+- `ink_tool {tool, color, width, eraser}`: `tool` is `pen | highlighter | eraser | lasso | select`; `color` `#rrggbb`; `width` in layer pt; `eraser` `stroke | pixel`. `select` = the Pencil selects text instead of drawing.
+- `ink_undo {action: "undo" | "redo"}`.
 
-Envelope as on the WebSocket: `{id, type, payload}` → `{id, ok: true, result}` | `{id, ok: false, error: {code, message}}`.
-- **Web → native:** `await window.webkit.messageHandlers.lh.postMessage(env)` resolves to the reply envelope.
-  - The client tools, unchanged: forward each server request whose type is `get_view_state | navigate | highlight | annotate | clear_annotations` and send the reply's `result`/`error` back over the WebSocket.
-  - `open {url}`: an `lh://source|note|map/…` link (or an app path such as `/p/x/notes/a.md`). The shell opens it in the *other* pane (from the chat: sources in the reader, notes and maps in the second pane). Panels should not navigate themselves for `lh://` links.
-  - `walkthrough {active, step, total, title?}`: the chat panel reports walkthrough state; the shell shows "Step 2 of 6 ‹ › ×" over the reader. Send `{active: false}` when it ends.
-  - `focus_changed {focused}` (a text input got/lost focus) and `focus_reader {}` (Esc): keyboard plumbing.
-  - `note_view {path, column: 720}` / `note_view {path: null}` (only with `lhHost.noteInk`): a note is laid out for native ink (`path` = `notes/…/<slug>.md`), or none is any more. The shell puts its ink layer over that note (files per §Notes, Note ink) and removes it on `null`, a reload or another route.
-- **Native → web:** the shell calls `window.lhBridge.receive(env)`; requests return a value or a Promise (timeout 5 s on the shell's side), events have `id: ""`.
-  - `ask_tutor {quotes: [{source, page, quote, prefix?, suffix?}]}` (chat panel): add the quote cards to the composer and focus it.
-  - `insert_quote {source, page, quote, prefix?, suffix?}` (note panel): insert a quote block with an `lh://source` citation at the cursor.
-  - `walkthrough_step {action: "next" | "prev" | "exit"}` (chat panel).
-  - `focus_input {}` / `blur_input {}` (⌘L toggles between the chat input and the reader).
-  - Events: `view_changed {source, page, visible_pages, visible?, active_annotation?}` (fields as in `get_view_state`), `selection_changed {source, page, quote, prefix, suffix}` or `null`.
-  - `ink_extent {h}` event (note panel with `noteInk`): the bottom of the note's ink in note px (0 = no ink), sent after `note_view` and whenever it changes by more than 1 px. The note grows to `h` + 480.
-- "New note" from a selection is created by the shell (a note file per §Notes with `anchor`, body = a quote block) and opened in the second pane at `/p/:project/notes/<path>?host=ipad`.
+**Native → web** (events)
+- `ink_state {canUndo, canRedo}`; `ink_tool_changed {tool?, color?, eraser?}` (Pencil double-tap / squeeze changed the tool); `ink_palette {}` (they asked for the colours).
+- `ink_extent {layer, h}`: the bottom of a note's ink in note px (0 = none). The note is at least `h` + 480 px tall.
+- `ink_pinch {scroller, phase: "begin" | "change" | "end", scale, x, y}`: two fingers pinching over a reader (viewport px); the reader zooms by `scale` about that point.
+- `ink_tap {x, y}`: a Pencil tap outside the ink areas (or with the Select text tool): the web app clicks there. `ink_select {phase, x, y}`: a Pencil drag with the Select text tool: the web app selects from the drag's start to the point, as a mouse drag would.
+
+**Ink.** Files and formats are those of 0006 and §Notes "Note ink": `ink/<source>/<page:04>.pkdrawing|.ink.png|.ink.json` in page display space (PNG `[0, 0, w, h]` at scale 3, sidecar `{v: 1, w, h, scale: 3, page}`), notes in note coordinates. The shell draws them with one PencilKit canvas per scroller over the web view, clipped to the scrollport, synced every frame to WebKit's native scroll view for that element, with `zoomScale = scale`; the web app doesn't show the PNGs. Strokes belong to the page (or note) under their centre. Input: fingers and the trackpad/mouse pointer always go to WebKit (scroll, select, tap, long-press); WebKit never gets the Pencil; the Pencil draws in the ink areas, taps elsewhere, and selects with the Select text tool. ⌘⇧D toggles Select text. With the lasso, the canvas takes touches in its pane.
 
 ## Bookmarks
-`bookmarks/<source>.json` = `{v: 1, pages: [N, …]}`, written whole with version checks. Written by the iPad; the PC may show them.
+`bookmarks/<source>.json` = `{v: 1, pages: [N, …]}`, written whole with version checks by the reader (both hosts).

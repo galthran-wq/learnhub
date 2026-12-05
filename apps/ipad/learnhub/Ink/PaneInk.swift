@@ -347,6 +347,18 @@ final class PaneInk: NSObject, PKCanvasViewDelegate {
         container.um.removeAllActions()
         needsAssemble = false
         assembleCount += 1
+        refreshRender()
+    }
+
+    /// S1: a drawing set while zoomed may not be drawn until the canvas re-renders; a zoom nudge forces it.
+    func refreshRender() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, !self.isDrawing else { return }
+            let z = self.canvas.zoomScale
+            self.canvas.zoomScale = z * 1.001
+            self.canvas.zoomScale = z
+            self.sync()
+        }
     }
 
     func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {

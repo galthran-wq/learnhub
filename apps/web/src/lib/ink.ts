@@ -233,12 +233,15 @@ function dom(id: string) {
   const col = el.querySelector<HTMLElement>("#note");
   let note = null;
   if (col) {
+    // images in note px: both rects are in the column's own (possibly zoomed) space, so divide by its apparent zoom
     const c = col.getBoundingClientRect(), z = c.width / 720;
+    const wrap = (col.parentElement ?? col).getBoundingClientRect();
+    const loaded = [...col.querySelectorAll<HTMLImageElement>("img")].every((i) => i.complete && i.naturalHeight > 0);
     const markers = [...col.querySelectorAll<HTMLElement>("img")].filter((i) => !i.id).map((i, k) => {
       const r = i.getBoundingClientRect();
       return { id: `M${String(k + 1).padStart(2, "0")}`, rect: [round((r.left - c.left) / z), round((r.top - c.top) / z), round(r.width / z), round(r.height / z)] };
     });
-    note = { rect: r4v(c), zoom: z, markers };
+    note = { rect: r4v(wrap), zoom: round(wrap.width / 720 * 1e4) / 1e4, markers: loaded ? markers : [] };
   }
   return { pages, note, scroll: [el.scrollLeft, el.scrollTop], viewport: r4v(el.getBoundingClientRect()) };
 }

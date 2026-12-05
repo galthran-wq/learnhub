@@ -10,8 +10,8 @@ Each file is one decision: why we made it, what else we considered, and what wou
 | # | Decision | Status |
 |---|---|---|
 | [0001](0001-workspace-is-a-git-repo.md) | A workspace is a git repo of plain files | accepted (amended by 0016) |
-| [0002](0002-native-ipad-reader.md) | Native iPad reader (PDFKit + live PencilKit); pdf.js reader on PC | accepted |
-| [0003](0003-swift-shell-not-capacitor.md) | iPad app = Swift shell hosting web views, not Capacitor | accepted |
+| [0002](0002-native-ipad-reader.md) | Native iPad reader (PDFKit + live PencilKit); pdf.js reader on PC | superseded by 0023 |
+| [0003](0003-swift-shell-not-capacitor.md) | iPad app = Swift shell hosting web views, not Capacitor | superseded by 0023 |
 | [0004](0004-web-ui-vite-react.md) | Web UI with Vite + React, not Next.js | accepted |
 | [0005](0005-quote-anchors.md) | Anchors are quotes, verified by the server | accepted (amended by 0021) |
 | [0006](0006-ink-storage.md) | Ink stored as .pkdrawing + PNG | accepted (amended) |
@@ -31,6 +31,7 @@ Each file is one decision: why we made it, what else we considered, and what wou
 | [0020](0020-server-api-and-sync.md) | Server API and sync: versioned writes, record ops, one WebSocket | accepted |
 | [0021](0021-pdfium-not-pymupdf.md) | Server PDF work uses PDFium (pypdfium2), not PyMuPDF (AGPL) | accepted |
 | [0022](0022-voice-mode.md) | Voice mode: self-hosted LiveKit, cascade around the tutor by default, Phonic optional | proposed |
+| [0023](0023-ipad-app-is-the-web-app.md) | The iPad app is the web app; Pencil ink is a native PencilKit layer per scroll container | accepted |
 
 ## Template
 ```markdown
