@@ -9,10 +9,14 @@ import { Spinner } from "../ui";
 
 export type Segment = { kind: "text"; text: string } | { kind: "tools"; calls: ToolLine[] };
 
+/** Calls that are the tutor's own bookkeeping, not something it did for the learner: never shown. The mode switch,
+ *  the quick replies (they show as chips) and the walkthrough's step marks (the step header and dividers show them). */
+export const HIDDEN_TOOLS = new Set(["use_skill", "end_skill", "suggest_replies", "walkthrough_step", "walkthrough_end"]);
+
 /** Split the (left-trimmed) text at the tool calls' offsets. Calls without an offset go first (older messages). */
 export function interleave(text: string, tools: ToolLine[] = []): Segment[] {
   const t = text.replace(/^\s+/, "");
-  const at = tools.map((c, i) => ({ c, i, at: Math.min(Math.max(0, c.offset ?? 0), t.length) })).sort((a, b) => a.at - b.at || a.i - b.i);
+  const at = tools.filter((c) => !HIDDEN_TOOLS.has(c.name)).map((c, i) => ({ c, i, at: Math.min(Math.max(0, c.offset ?? 0), t.length) })).sort((a, b) => a.at - b.at || a.i - b.i);
   const out: Segment[] = [];
   let pos = 0;
   for (const { c, at: p } of at) {
@@ -94,8 +98,8 @@ export function describe(c: ToolLine, title: (source: string) => string | undefi
 // short phrases for the group's summary line, by tool
 const SHORT: Record<string, string> = {
   list_sources: "listed the books", outline: "read the contents", search: "searched", list_files: "listed files", read_file: "opened a file",
-  locate_quote: "found a passage", view_page: "looked at a page", get_view_state: "looked at your page", navigate: "moved the book",
-  highlight: "highlighted", annotate: "marked up the page", clear_annotations: "cleared the marks", create_note: "created a note",
+  locate_quote: "found a passage", view_page: "looked at a page", get_view_state: "looked at your page", navigate: "turned the page",
+  highlight: "highlighted a passage", annotate: "marked up the page", clear_annotations: "cleared the marks", create_note: "created a note",
   edit_note: "edited a note", map_read: "opened a map", map_add: "added to a map", map_add_mermaid: "drew a diagram", collection_upsert: "saved to a collection",
   collection_find: "looked up a collection", memory_update: "updated memory", bash: "ran a command", history: "looked at the history",
   undo: "undid a change", use_skill: "switched mode", end_skill: "ended the mode", walkthrough_step: "walkthrough step",
@@ -113,6 +117,13 @@ export function summarize(calls: ToolLine[]): string {
       const ps = calls.filter((c) => c.name === name).flatMap((c) => { const a = (c.args ?? {}) as Args; const st = Number(a.start), en = Number(a.end ?? a.start); return st ? [st, en || st] : []; });
       const lo = Math.min(...ps), hi = Math.max(...ps);
       parts.push(ps.length ? (lo === hi ? `read page ${lo}` : `read pages ${lo}–${hi}`) : "read pages");
+      continue;
+    }
+    if (name === "navigate" || name === "highlight") { // as results: "showed p. 39", "highlighted 2 passages on p. 39"
+      const done = calls.filter((c) => c.name === name && c.status !== "error");
+      const pages = [...new Set(done.map((c) => pageIn(c.summary) ?? Number((c.args as Args | undefined)?.page)).filter((p) => p > 0))];
+      if (name === "navigate") parts.push(pages.length === 1 ? `showed p. ${pages[0]}` : n > 1 ? `turned the page ${n}×` : "turned the page");
+      else parts.push(done.length ? `highlighted ${plural(done.length, "passage")}${pages.length === 1 ? ` on p. ${pages[0]}` : ""}` : "tried to highlight");
       continue;
     }
     const base = SHORT[name] ?? name.replace(/_/g, " ");

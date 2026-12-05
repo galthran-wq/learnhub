@@ -1,6 +1,9 @@
 // The client side of the chat contract (11 §Chat over the project WebSocket).
 //   chat_send {chat_id?, text, quotes, source?, device, walkthrough?: "prev"|"next"|"exit", model?, msg_id?} → {chat_id, turn_id, steer?}
 //   events chat_delta {text} · chat_tool {name, args, status, summary?, offset?} · chat_steer {message} · chat_done {message, steers_unused?} · chat_error {code, message}
+//   · chat_title {chat_id, title} (the memory model named the chat after its first exchange)
+// Walkthrough Next / Back / End presses are control events: chat_send with `walkthrough`, stored as a user message with
+// `walkthrough` (and `to`, the step it moved to) and shown as a thin divider ("→ Step 2 · Title"), not a bubble.
 //   chat_stop {chat_id, turn_id}; chat_done follows every started turn (stopped: true after chat_stop).
 // Steering: a message sent while the tutor answers goes to the running turn. It shows as "queued" under the answer
 // until the turn reads it (chat_steer); then the answer so far is frozen above it and the rest streams below. One the
@@ -23,7 +26,10 @@ export interface ChatMsg {
   steer?: "queued" | "taken";
   /** Said in a voice call (the user's message is the transcript). */
   voice?: boolean;
+  /** A walkthrough step control press (Next / Back / End), shown as a divider; `to` is the step it moved to. */
+  control?: { action: WalkAction; to?: Walkthrough };
 }
+export type WalkAction = "next" | "prev" | "exit";
 interface Turn { turnId: string; text: string; tools: ToolLine[]; error?: { code: string; message: string } }
 export interface TutorModel { id: string; name: string; price_in: number | null; price_out: number | null; vision: boolean | null; tools: boolean | null }
 export interface TutorStatus { configured: boolean; model?: string; models?: TutorModel[]; message?: string; costs?: { today?: number; month?: number; daily_cap?: number; monthly_cap?: number } }
@@ -82,6 +88,8 @@ export function normalizeMessage(m: any): ChatMsg {
     stopped: !!m?.stopped, error: m?.error && typeof m.error === "object" ? m.error : undefined, at: m?.at, turnId: m?.turn_id,
     steer: m?.steer ? "taken" : undefined,
     ...(m?.voice ? { voice: true } : {}),
+    // older chats stored presses the same way (a user message with `walkthrough`), just without `to`
+    ...(role === "user" && ["next", "prev", "exit"].includes(m?.walkthrough) ? { control: { action: m.walkthrough, ...(m.to && typeof m.to === "object" ? { to: m.to } : {}) } } : {}),
   };
 }
 
@@ -100,6 +108,11 @@ export function setChatProject(project: string) {
     if (i >= 0 && p.status !== "started") tools[i] = { ...tools[i], ...line, offset: tools[i].offset ?? offset }; else tools.push(line);
     return { ...t, tools };
   }));
+  l.on("chat_title", (p) => {
+    if (!p.chat_id || typeof p.title !== "string") return;
+    if (!chat.get().chats?.some((c) => c.id === p.chat_id)) { void loadChats(); return; }
+    set((s) => ({ chats: s.chats!.map((c) => (c.id === p.chat_id ? { ...c, title: p.title } : c)) }));
+  });
   // an error ends the turn at once (a turn that never started gets no chat_done); a later chat_done replaces it
   l.on("chat_error", (p) => {
     const id = p.chat_id as string;
@@ -127,6 +140,7 @@ export function setChatProject(project: string) {
       // still-queued messages (their chat_send is still on its way) stay under the answer
       const list = all.filter((m) => m.steer !== "queued");
       const queued = all.filter((m) => m.steer === "queued");
+      withControlStep(list, msg);
       const i = p.turn_id ? list.findIndex((m) => m.role === "assistant" && m.turnId === p.turn_id) : -1;
       if (i >= 0) { const prev = list[i]; const merged = { ...msg, text: msg.text || prev.text, error: msg.error ?? prev.error }; return { messages: { ...s.messages, [id]: [...list.map((m, k) => (k === i ? merged : m)), ...queued] }, turns: { ...s.turns, [id]: undefined } }; }
       return { messages: { ...s.messages, [id]: [...list, msg, ...queued] }, turns: { ...s.turns, [id]: undefined } };
@@ -159,6 +173,14 @@ export function setChatProject(project: string) {
       };
     });
   });
+}
+
+/** The step the answer is on goes on the control press just before it ("→ Step 2 · Title"). */
+function withControlStep(list: ChatMsg[], msg: ChatMsg) {
+  const k = list.length - 1 - [...list].reverse().findIndex((m) => m.role === "user");
+  const u = k < list.length ? list[k] : undefined;
+  if (!u?.control || (msg.turnId && u.turnId && u.turnId !== msg.turnId)) return;
+  if (msg.walkthrough) list[k] = { ...u, control: { ...u.control, to: msg.walkthrough } };
 }
 
 function onTurn(p: any, f: (t: Turn) => Turn) {
@@ -277,16 +299,16 @@ export function setCurrentSourceGetter(f: () => string | undefined) { currentSou
 const newMsgId = () => "u_" + Array.from(crypto.getRandomValues(new Uint8Array(6)), (b) => b.toString(16).padStart(2, "0")).join("");
 
 /** Send a message. While the chat's turn is running it steers that turn instead of starting one. */
-export async function send(text: string, extra: { walkthrough?: "prev" | "next" | "exit"; chatId?: string; quotes?: ChatQuote[] } = {}) {
+export async function send(text: string, extra: { walkthrough?: WalkAction; to?: Walkthrough; chatId?: string; quotes?: ChatQuote[] } = {}) {
   const s = chat.get();
   const p = s.project;
   if (!p || !text.trim()) return;
-  const { chatId, quotes: given, ...wire } = extra;
+  const { chatId, quotes: given, to, ...wire } = extra;
   const quotes = given ?? s.tray;
   const clearTray = given ? {} : { tray: [] };
   const id = chatId ?? s.activeId;
   if (id && s.turns[id]) return steer(p, id, text, quotes, clearTray);
-  const user: ChatMsg = { id: mid(), role: "user", text, quotes: quotes.length ? quotes : undefined, at: new Date().toISOString() };
+  const user: ChatMsg = { id: mid(), role: "user", text, quotes: quotes.length ? quotes : undefined, at: new Date().toISOString(), ...(wire.walkthrough ? { control: { action: wire.walkthrough, to } } : {}) };
   // a chat the server may not have yet takes the picked model
   const model = !id || !(s.messages[id] ?? []).some((m) => m.role === "user") ? chatModel(s, id) : undefined;
   if (id) set((st) => ({ ...clearTray, messages: { ...st.messages, [id]: [...(st.messages[id] ?? []), user] }, turns: { ...st.turns, [id]: { turnId: "", text: "", tools: [] } } }));
@@ -296,6 +318,7 @@ export async function send(text: string, extra: { walkthrough?: "prev" | "next" 
     const r = await live(p).request("chat_send", { ...(id ? { chat_id: id } : {}), text, quotes, source: currentSource(), device, ...(model ? { model } : {}), ...wire }).finally(() => sending--);
     if (r.turn_id) ownTurns.add(r.turn_id);
     const cid = r.chat_id as string;
+    if (r.turn_id) user.turnId = r.turn_id;
     if (!id) set((st) => ({ activeId: cid, pendingNew: [], newModel: null, messages: { ...st.messages, [cid]: [...st.pendingNew, ...(st.messages[cid] ?? [])] } }));
     if (model) set((st) => ({ models: { [cid]: model, ...st.models } }));
     set((st) => {
@@ -341,8 +364,9 @@ export async function stop() {
   try { await live(s.project).request("chat_stop", { chat_id: s.activeId, turn_id: t.turnId }); } catch { /* */ }
 }
 
-/** Walkthrough controls (chat, the step pill, arrow keys, the iPad shell): chat_send with `walkthrough`. */
-export function walkStep(action: "next" | "prev" | "exit") {
+/** Walkthrough controls (chat, the step pill, arrow keys, the iPad shell): a control event, chat_send with
+ *  `walkthrough`. The server moves the step itself, so the divider can show the step it moves to at once. */
+export function walkStep(action: WalkAction) {
   const w = chat.get().walk;
   if (!w) return;
   if (chat.get().activeId !== w.chatId) set(() => ({ activeId: w.chatId }));
@@ -350,5 +374,7 @@ export function walkStep(action: "next" | "prev" | "exit") {
     set(() => ({ walk: null }));
     if (isIpad) native.send("walkthrough", { active: false });
   }
-  void send(action === "next" ? "Next" : action === "prev" ? "Back" : "Stop", { walkthrough: action });
+  const last = action === "exit" || (action === "next" && w.step >= w.total);
+  const to: Walkthrough = last ? { active: false, step: w.step, total: w.total } : { active: true, step: action === "next" ? w.step + 1 : Math.max(1, w.step - 1), total: w.total };
+  void send(action === "next" ? "Next" : action === "prev" ? "Back" : "End walkthrough", { walkthrough: action, to });
 }

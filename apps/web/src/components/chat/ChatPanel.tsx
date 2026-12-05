@@ -272,6 +272,7 @@ function Flow({ text, tools, onLink, title }: { text: string; tools?: ToolLine[]
 function Item({ m, title, onLink, onQuote, current, last, busy }: { m: ChatMsg; title: (source: string) => string | undefined; onLink: (h: string) => void; onQuote: (q: ChatQuote) => void; current: boolean; last: boolean; busy: boolean }) {
   if (m.role === "system") return <div data-role="system" className={cn("text-[12.5px]", m.error ? "text-red-600" : "text-stone-500")}>{m.text}</div>;
   if (m.role === "tool") return <div data-role="action" className="text-[12.5px] text-stone-500">{m.text}</div>;
+  if (m.role === "user" && m.control) return <ControlDivider c={m.control} />;
   if (m.role === "user") return (
     <div className={cn("rounded-lg bg-stone-100/80 px-3.5 py-2.5 text-[14px] text-stone-800", m.steer === "queued" && "opacity-70")} data-role="user" data-steer={m.steer}>
       {m.quotes?.length ? <div className="mb-2 space-y-1.5">{m.quotes.map((q, i) => <QuoteCard key={i} q={q} onOpen={onQuote} />)}</div> : null}
@@ -281,15 +282,16 @@ function Item({ m, title, onLink, onQuote, current, last, busy }: { m: ChatMsg; 
     </div>
   );
   const w = m.walkthrough;
+  const stepHead = w && w.active !== false; // every step message; not the one that ends the walkthrough
   return (
     <div data-role="assistant" className="chat-prose">
-      {w && (
+      {stepHead && (
         <div className="mb-1 flex items-center gap-2 text-[11.5px] text-stone-400" data-step={w.step}>
           <span className="font-medium uppercase tracking-wide">Step {w.step} of {w.total}</span>
           <span className="flex gap-1" aria-hidden>{Array.from({ length: Math.min(w.total, 20) }, (_, k) => <span key={k} className={cn("size-1.5 rounded-full", k + 1 === w.step ? "bg-violet-500" : k + 1 < w.step ? "bg-violet-200" : "bg-stone-200")} />)}</span>
         </div>
       )}
-      {w?.title && <div className="font-semibold text-stone-900">{w.title}</div>}
+      {stepHead && w.title && <div className="font-semibold text-stone-900">{w.title}</div>}
       {(m.text || m.tools?.length) ? <Flow text={m.text} tools={m.tools} onLink={onLink} title={title} /> : null}
       {m.stopped && <div className="mt-1 text-[12px] text-stone-400">Stopped.</div>}
       {m.error && <div className="mt-1 text-[12.5px] text-red-600" data-chat-error={m.error.code}>{errorText(m.error)}</div>}
@@ -304,14 +306,29 @@ function Item({ m, title, onLink, onQuote, current, last, busy }: { m: ChatMsg; 
           <button disabled={w.step <= 1 || busy} onClick={() => walkStep("prev")} className="flex h-8 items-center gap-1 rounded-md border border-stone-200 px-2.5 text-[13px] text-stone-700 hover:bg-stone-50 disabled:opacity-40"><ChevronLeft className="size-4" />Back</button>
           <button disabled={busy} onClick={() => walkStep("next")} className="flex h-8 items-center gap-1 rounded-md bg-stone-900 px-3 text-[13px] font-medium text-white hover:bg-stone-800 disabled:opacity-40">{w.step >= w.total ? "Finish" : "Next"}<ChevronRight className="size-4" /></button>
           <div className="flex-1" />
-          <button onClick={() => walkStep("exit")} className="text-[12.5px] text-stone-500 hover:text-stone-800">Stop</button>
+          <button onClick={() => walkStep("exit")} className="text-[12.5px] text-stone-500 hover:text-stone-800">End walkthrough</button>
         </div>
       )}
     </div>
   );
 }
 
-const CALL_TEXT = { connecting: "Connecting…", listening: "Listening", thinking: "Thinking…", speaking: "Speaking" } as const;
+/** A walkthrough step control press (contract 11): a thin divider, not a user bubble. */
+function ControlDivider({ c }: { c: NonNullable<ChatMsg["control"]> }) {
+  const to = c.to;
+  const label = c.action === "exit" || to?.active === false ? "Walkthrough ended"
+    : to ? `${c.action === "prev" ? "←" : "→"} Step ${to.step}${to.title ? ` · ${to.title}` : ""}`
+    : c.action === "prev" ? "← Previous step" : "→ Next step";
+  return (
+    <div data-role="control" data-action={c.action} className="flex items-center gap-2 py-0.5 text-[12px] text-stone-500">
+      <span className="h-px flex-1 bg-stone-200" />
+      <span className="min-w-0 truncate">{label}</span>
+      <span className="h-px flex-1 bg-stone-200" />
+    </div>
+  );
+}
+
+const CALL_TEXT ={ connecting: "Connecting…", listening: "Listening", thinking: "Thinking…", speaking: "Speaking" } as const;
 
 /** While in a call: its state, the elapsed time, mute and hang up. `chatTitle` is set when the panel shows another chat. */
 function CallBar({ chatTitle, onShowChat }: { chatTitle: string | null; onShowChat: () => void }) {

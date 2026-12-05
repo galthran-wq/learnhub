@@ -154,19 +154,20 @@ test("model picker: the chat's model is changed from the header, new chats take 
   expect(t.sent[0].payload).toMatchObject({ chat_id: "c2", model: "x-ai/grok-4.7" });
 });
 
-test("model picker against the real server: the chat file keeps the model", async ({ page }) => {
+test("model picker against the real server: the pick is the default, New chat saves nothing", async ({ page }) => {
   const a = await api();
   const status = await (await a.get("/api/tutor")).json();
   expect(status.models.map((m: { id: string }) => m.id)).toEqual(MODELS.map((m) => m.id));
   expect(status.models.some((m: { id: string }) => /^(anthropic|openai|google)\//.test(m.id))).toBe(false);
   await page.goto(`/p/${project}/read/${source}`);
+  const before = (await (await a.get(`/api/p/${project}/chats`)).json()).length;
   await page.click("#new-chat");
   await expect(page.locator("#chat-model")).toBeVisible();
-  const id = await expect.poll(async () => (await (await a.get(`/api/p/${project}/chats`)).json()).length).toBeGreaterThan(0).then(async () => (await (await a.get(`/api/p/${project}/chats`)).json())[0].id as string);
   await page.locator("#chat-model").selectOption("deepseek/deepseek-v4.1-flash");
-  await expect.poll(async () => (await (await a.get(`/api/p/${project}/chats/${id}`)).json()).model).toBe("deepseek/deepseek-v4.1-flash");
-  expect((await (await a.get("/api/tutor")).json()).model).toBe("deepseek/deepseek-v4.1-flash");
-  // reloaded, the chat still shows its model
+  // the pick is the default for new chats; New chat itself saves nothing until the first message (no empty chats)
+  await expect.poll(async () => (await (await a.get("/api/tutor")).json()).model).toBe("deepseek/deepseek-v4.1-flash");
+  expect((await (await a.get(`/api/p/${project}/chats`)).json()).length).toBe(before);
+  // reloaded, the new chat shows the pick
   await page.reload();
   await expect(page.locator("#chat-model")).toHaveValue("deepseek/deepseek-v4.1-flash");
 });
