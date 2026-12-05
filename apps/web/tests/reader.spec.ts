@@ -94,7 +94,8 @@ test("selection is a soft tint on the text only (no dark highlight over the canv
   await expect(page.locator("#sel-menu")).toBeVisible();
   const look = await page.evaluate(() => {
     const span = document.querySelector('.page[data-page="1"] .textLayer span[data-i]')!;
-    const alpha = (c: string) => { const m = /rgba?\(([^)]+)\)/.exec(c); const p = m ? m[1].split(/[ ,/]+/).filter(Boolean) : []; return p.length > 3 ? Number(p[3]) : 1; };
+    // rgba(r, g, b, a) or color(srgb r g b / a) (the tint is mixed from the accent)
+    const alpha = (c: string) => { const m = /\/\s*([\d.]+)\s*\)$/.exec(c) ?? /rgba\([^,]+,[^,]+,[^,]+,\s*([\d.]+)\)/.exec(c); return m ? Number(m[1]) : 1; };
     const sel = getComputedStyle(span, "::selection").backgroundColor;
     const canvas = document.querySelector('.page[data-page="1"] canvas')!;
     return { spanAlpha: alpha(sel), canvasSel: getComputedStyle(canvas).userSelect || (getComputedStyle(canvas) as any).webkitUserSelect, inSel: getSelection()!.containsNode(canvas, true) };
@@ -111,6 +112,10 @@ test("margin: 'Note here' creates a pinned note shown as a margin card", async (
   await openView(page);
   await page.click("[data-view-menu] [data-layout=single]"); // the full width would make Auto go two-up
   await page.keyboard.press("Escape");
+  await expect(page.locator("[data-reader]")).toHaveAttribute("data-spread", "single");
+  await page.locator("[data-page-input]").fill("2"); // a spread starts at p. 1: back to p. 2
+  await page.locator("[data-page-input]").press("Enter");
+  await page.waitForTimeout(800); // the re-layout settles
   const pg = page.locator('.page[data-page="2"]');
   await expect(pg.locator(".textLayer[data-ready='1']")).toBeVisible();
   const b = (await pg.boundingBox())!;
