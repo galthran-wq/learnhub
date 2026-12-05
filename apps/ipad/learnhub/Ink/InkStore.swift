@@ -1,18 +1,21 @@
 import PencilKit
 import UIKit
 
-/// Local ink files for one layer set (decision 0006, spec 02 §Ink), laid out like the workspace:
-///   <dir>/<page:04>.pkdrawing   source of truth (page display space, pt)
-///   <dir>/<page:04>.ink.png     PKDrawing.image(from: [0,0,W,H], scale: 3), light appearance
-///   <dir>/<page:04>.ink.json    {"v":1,"w":W,"h":H,"scale":3,"page":N}
-/// Page numbers in file names are 1-based. With `layer` set (a note's ink, 0017) the files are
-/// `<dir>/<layer>.pkdrawing|.ink.png|.ink.json` and the page index is ignored.
+/// Local ink files of one layer (decision 0006, spec 02 §Ink), laid out like the workspace:
+///   <dir>/<layer>.pkdrawing   source of truth (layer space, pt)
+///   <dir>/<layer>.ink.png     PKDrawing.image(from: [0,0,W,H], scale: 3), light appearance
+///   <dir>/<layer>.ink.json    {"v":1,"w":W,"h":H,"scale":3,"page":N} for a book page (`pageNumber`),
+///                             {"v":1,"w":720,"h":H,"scale":3,"layer":…,"space":…} for a note (0017)
+/// A book page is `ink/<source>/<page:04>`, a note `notes/…/<slug>`. Without `layer` the file name is the 1-based
+/// page number in 4 digits.
 final class InkStore {
     let dir: URL
     let layer: String?
     let pngScale: CGFloat = 3
     /// Coordinate space written to the sidecar for layer stores.
     var layerSpace = "note column (top-left origin)"
+    /// A book page: the sidecar says `page` (1-based) instead of `layer` and `space`.
+    var pageNumber: Int?
     /// Long layers are rendered in bands of at most this many pt and stitched, so no single PencilKit render
     /// exceeds the GPU texture limit. nil = one render.
     var renderBand: CGFloat?
@@ -97,7 +100,9 @@ final class InkStore {
             try? png?.write(to: self.pngURL(pageIndex), options: .atomic)
             var meta: [String: Any] = ["v": 1, "w": Double(pageSize.width), "h": Double(pageSize.height),
                                        "scale": Double(scale)]
-            if let layer = self.layer {
+            if let n = self.pageNumber {
+                meta["page"] = n
+            } else if let layer = self.layer {
                 meta["layer"] = layer
                 meta["space"] = self.layerSpace
             } else {

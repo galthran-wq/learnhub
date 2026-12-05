@@ -9,7 +9,7 @@ Work with several books, notes and maps open at once and switch between them wit
 - **One thin tab bar is the app's only header:** a Home icon at the left (a pinned tab: not closable, not numbered), the open tabs, and one search icon at the right that opens the palette. Nothing else lives in it.
   - Every book, note, map and collection is a tab with an icon, its title and a close × (shown on hover and on the active tab; always with touch).
   - The tab on screen is white and raised. In a split, both shown tabs are white and the focused one has an indigo underline.
-  - Touch sizing (40–44 px targets) follows `pointer: coarse`, so it applies in the iPad's full-screen web app too, not only with `?host=ipad`.
+  - Touch sizing (40–44 px targets) follows `pointer: coarse`, so it applies in the iPad app too.
 - **A tab is one file.** It keeps its own reading position (the reader stays alive while hidden, as before per pane), zoom, layout and back stack. Opening a file that is already open switches to its tab; the palette and links never open a second tab for the same file. "Duplicate in split" (the tab's menu, or the palette) is the only way to get a second tab of one book, for reading two places side by side.
 - **Opening:** ⌘K (Ctrl+K) or the search icon opens the palette over the app. Picking a file opens it as a new tab after the current one, or switches to its tab. Picking from Home opens the file in the side where Home is shown.
 - **Reordering:** drag a tab along the bar (pointer events, so it works with a finger). Home stays first.
@@ -62,7 +62,7 @@ The web matches `KeyboardEvent.code` (Digit1, BracketLeft, KeyW, Backslash, KeyJ
 ## Full screen
 - F (or the palette) hides the app chrome: the tab bar, every toolbar and the docked chat. The back pill and the walkthrough pill stay (they are part of reading); a split stays split. Esc (or the exit control) leaves.
 - **PC:** also the Fullscreen API on the document; leaving the browser's full screen (its own Esc) leaves ours too. If the browser refuses, the chrome is still hidden.
-- **iPad** (`?host=ipad`): no Fullscreen API in WKWebView, so chrome hiding only; the web tells the shell `fullscreen {active}` so it can hide the status bar and its own chrome.
+- **iPad app** (0023): no Fullscreen API in WKWebView, so chrome hiding only; the web tells the shell `fullscreen {active}` so it can hide the status bar and its own chrome.
 - A small control (top right) fades in on mouse movement or a tap and fades out after 2.5 s: open the tutor (always floating in full screen), leave full screen. ⌘J in full screen also opens the floating tutor; entering full screen hides it.
 
 ## Testing

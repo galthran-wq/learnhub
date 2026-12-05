@@ -10,7 +10,8 @@ import { useLayout, type Pane } from "@/lib/workspace";
 import { cn } from "@/lib/utils";
 import { Button, Tip } from "./ui";
 
-export function PaneBar({ pane, tools, right, className }: { pane: Pane; tools?: ReactNode; right?: ReactNode; className?: string }) {
+/** `tools`: the view's own tools, left; `center`: centred groups (the Pencil tools in the iPad app); `right`: before the pane controls. */
+export function PaneBar({ pane, tools, center, right, className }: { pane: Pane; tools?: ReactNode; center?: ReactNode; right?: ReactNode; className?: string }) {
   const layout = useLayout();
   const fullscreen = useStore(ui, (s) => s.fullscreen);
   const chatOpen = useStore(chat, (c) => c.open);
@@ -22,6 +23,7 @@ export function PaneBar({ pane, tools, right, className }: { pane: Pane; tools?:
       className={cn("z-30 flex h-11 shrink-0 items-center gap-1 border-b border-stone-200 bg-white/95 px-2 backdrop-blur", two && index === layout.focus && "shadow-[inset_0_-2px_0_#c7d2fe]", className)}>
       {tools}
       <div className="flex-1" />
+      {center && <>{center}<div className="flex-1" /></>}
       {right}
       {index === layout.sides.length - 1 && !chatOpen && (
         <Tip label={`Tutor  ${keyLabel("Mod+J")}`}><Button size="icon-sm" aria-label="Tutor" id="chat-toggle" onClick={toggleChat}><MessageSquare /></Button></Tip>

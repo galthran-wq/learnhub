@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { ChevronLeft, Pause, Play } from "lucide-react";
 import { api, type SettingsResponse, type TtsVoice, type VoiceSettings } from "@/lib/api";
 import { chat, loadTutor } from "@/lib/chat";
-import { isIpad } from "@/lib/host";
+import { shell } from "@/lib/host";
 import { registerCommands } from "@/lib/commands";
 import { go } from "@/lib/router";
 import { useStore } from "@/lib/store";
@@ -31,7 +31,7 @@ export function Settings() {
         <Button size="icon-sm" onClick={back} aria-label="Back" id="settings-back"><ChevronLeft /></Button>
         <h1 className="pl-1 text-body font-medium text-stone-900">Settings</h1>
       </header>
-      <main className={cn("mx-auto max-w-[640px] space-y-8 px-5 py-8", isIpad && "text-body")}>
+      <main className={cn("mx-auto max-w-[640px] space-y-8 px-5 py-8", shell && "text-body")}>
         <VoiceSection />
         <TutorSection />
         <ReaderSection />

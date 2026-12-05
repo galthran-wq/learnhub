@@ -6,11 +6,13 @@ on:
     paths:
       - "apps/ipad/**"
       - "!apps/ipad/**/*.md"
+      - "apps/web/src/**"
       - ".github/workflows/ipad.yml"
   pull_request:
     paths:
       - "apps/ipad/**"
       - "!apps/ipad/**/*.md"
+      - "apps/web/src/**"
       - ".github/workflows/ipad.yml"
   workflow_dispatch:
 
@@ -45,19 +47,32 @@ jobs:
         with:
           enable-cache: false   # the post-job cache prune hung for 5 min while the test server was still up
 
-      - name: Start the test server (apps/server on localhost:8000, web panel test double) and seed it
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+
+      - name: Build the web app (the app is the web app, decision 0023)
+        working-directory: apps/web
+        run: |
+          npm ci --no-audit --no-fund
+          npx vite build
+
+      - name: Start the test server (apps/server on localhost:8000 serving apps/web/dist) and seed it
         run: |
           mkdir -p /tmp/lh
           python3 -I scripts/make_test_pdf.py /tmp/lh/sample.pdf 6
+          python3 -I scripts/make_marker_pdf.py /tmp/lh/markers.pdf 8
           (cd ../server && uv sync --frozen 2>/dev/null || uv sync)
           cd ../server
           LEARNHUB_DATA_DIR=/tmp/lh/server LEARNHUB_REPOS_DIR=/tmp/lh/repos LEARNHUB_BLOB_BACKEND=fs LEARNHUB_BLOB_DIR=/tmp/lh/blobs \
           LEARNHUB_COOKIE_SECURE=false LEARNHUB_BOOTSTRAP_PASSWORD=ci-password LEARNHUB_COMMIT_QUIET_SECONDS=1 \
           LEARNHUB_LOGIN_MAX_FAILURES_PER_IP=1000 LEARNHUB_LOGIN_MAX_FAILURES_TOTAL=1000 \
-          LEARNHUB_WEB_DIST="$GITHUB_WORKSPACE/apps/ipad/testserver/webstub" \
+          LEARNHUB_WEB_DIST="$GITHUB_WORKSPACE/apps/web/dist" \
             nohup uv run uvicorn learnhub.main:create_app --factory --host 127.0.0.1 --port 8000 > /tmp/lh/server.log 2>&1 &
           cd ../ipad
-          python3 -I testserver/seed.py http://localhost:8000 ci-password Fixtures/book.pdf /tmp/lh/sample.pdf
+          python3 -I testserver/seed.py http://localhost:8000 ci-password Fixtures/book.pdf /tmp/lh/sample.pdf /tmp/lh/markers.pdf
 
       - name: Generate Xcode project (XcodeGen)
         run: |

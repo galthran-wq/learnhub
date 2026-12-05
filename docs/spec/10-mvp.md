@@ -2,6 +2,8 @@
 
 Status: **accepted 2026-12-04, in progress.** UI follows prototype `prototypes/ui-v3`.
 
+> **2026-12-05:** after the first device test the iPad app became the web app with native ink ([0023](../decisions/0023-ipad-app-is-the-web-app.md)); the iPad rows below that mention the native reader are history.
+
 Decisions: [0017](../decisions/0017-notes-are-block-documents-with-ink.md), [0018](../decisions/0018-hosting-on-existing-vps.md), [0019](../decisions/0019-single-user-login.md), [0020](../decisions/0020-server-api-and-sync.md)
 
 ## Goal

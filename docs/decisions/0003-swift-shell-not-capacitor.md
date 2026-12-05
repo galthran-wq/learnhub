@@ -1,5 +1,5 @@
 # 0003: iPad app = hand-written Swift shell hosting web views, not Capacitor
-Status: accepted · Date: 2026-12-03
+Status: superseded by 0023 · Date: 2026-12-03
 
 ## Context
 Following 0002, the central screen (the reader) is native. Chat, artifacts, map and settings should be shared with the PC web UI.

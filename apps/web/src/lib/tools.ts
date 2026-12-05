@@ -1,10 +1,8 @@
 // Client tools (11 §Client tools): server → client requests on the project WebSocket.
-// PC: answered by the pdf.js reader. iPad panel: forwarded unchanged over the bridge to the native reader.
+// Answered by the pdf.js reader, on the PC and in the iPad app alike.
 import { api } from "./api";
 import { annotationsFile, annRefs, type AnnItem } from "./annotations";
-import { isIpad } from "./host";
 import { live, ToolError } from "./live";
-import { native } from "./nativeBridge";
 import { openTarget } from "./open";
 import { bumpMarks } from "./ui";
 import { newId, nowIso } from "./utils";
@@ -43,15 +41,6 @@ async function mapMermaid(p: { mermaid: string; id_prefix?: string }) {
 
 export function registerClientTools(project: string): () => void {
   const l = live(project);
-  if (isIpad) {
-    const offs = TOOLS.map((t) => l.handle(t, async (payload) => {
-      try { return await native.call(t, payload, 20_000); }
-      catch (e: any) { throw new ToolError(e?.code ?? "native_error", e?.message ?? String(e)); }
-    }));
-    offs.push(l.handle("map_mermaid", mapMermaid));
-    return () => offs.forEach((f) => f());
-  }
-
   const offs = [
     l.handle("map_mermaid", mapMermaid),
 

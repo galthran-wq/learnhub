@@ -1,7 +1,7 @@
 // App chrome state (spec 12): full screen, where the chat sits (docked or floating, per device) and the tutor's
 // newest marks in the reader (so a floating chat can move out of their way).
 import { chat, setChatOpen } from "./chat";
-import { isIpad } from "./host";
+import { shell } from "./host";
 import { native } from "./nativeBridge";
 import { createStore } from "./store";
 
@@ -13,7 +13,7 @@ let nativeFs = false; // the document is in the browser's full screen because we
 export function setFullscreen(on: boolean) {
   if (ui.get().fullscreen === on) return;
   ui.set({ fullscreen: on, fsChat: false });
-  if (isIpad) { native.send("fullscreen", { active: on }); return; } // the shell hides the status bar
+  if (shell) { native.send("fullscreen", { active: on }); return; } // the shell hides the status bar
   const d = document as Document & { webkitFullscreenElement?: Element; webkitExitFullscreen?: () => void };
   const el = document.documentElement as HTMLElement & { webkitRequestFullscreen?: () => void };
   if (on && !document.fullscreenElement) {

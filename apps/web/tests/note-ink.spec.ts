@@ -51,6 +51,7 @@ test("note ink PNG from the iPad lines up with the note's text at any column zoo
   const body = ["First paragraph of the note.", "Second paragraph, with the line the ink underlines.", ...Array.from({ length: 6 }, (_, i) => `Filler paragraph ${i + 1}.`)].join("\n\n");
   await putFile(project, `notes/${rel}`, `---\ntitle: Ink on a note\ncreated: 2026-12-04T10:00:00Z\nauthor: you\n---\n\n${body}\n`, "text/markdown");
 
+  let h0 = 0;
   for (const width of [1440, 900]) {
     await page.setViewportSize({ width, height: 900 });
     await page.goto(`/p/${project}/notes/${rel}`);
@@ -59,7 +60,7 @@ test("note ink PNG from the iPad lines up with the note's text at any column zoo
     const t = await noteRect(target);
 
     // the iPad's ink: a 4 px line 3 px under the paragraph's first line, 120 px long; a second one 200 px lower
-    const scale = 3, h = Math.ceil(t.y + t.h + 260);
+    const scale = 3, h = (h0 ||= Math.ceil(t.y + t.h + 260)); // the PNG is written once, at the first width
     const lines: [number, number, number, number][] = [[t.x, t.y + 29, 120, 4], [t.x + 40, t.y + 229, 80, 4]];
     if (width === 1440) {
       await putFile(project, `notes/${rel.replace(/\.md$/, ".ink.png")}`, boxesPng(720 * scale, h * scale, lines.map(([x, y, w, hh]) => [Math.round(x * scale), Math.round(y * scale), w * scale, hh * scale]), magenta), "image/png");

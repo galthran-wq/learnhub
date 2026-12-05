@@ -28,13 +28,13 @@ final class VoiceAudioTests: XCTestCase {
 
     func testMicrophoneOnlyForTheServerOrigin() throws {
         let base = try XCTUnwrap(URL(string: "https://learnhub.example.org"))
-        XCTAssertTrue(WebPanelController.isServerOrigin(scheme: "https", host: "learnhub.example.org", port: 0, base: base))
-        XCTAssertTrue(WebPanelController.isServerOrigin(scheme: "https", host: "LearnHub.example.org", port: 443, base: base))
-        XCTAssertFalse(WebPanelController.isServerOrigin(scheme: "http", host: "learnhub.example.org", port: 0, base: base))
-        XCTAssertFalse(WebPanelController.isServerOrigin(scheme: "https", host: "evil.example.org", port: 0, base: base))
-        XCTAssertFalse(WebPanelController.isServerOrigin(scheme: "https", host: "learnhub.example.org", port: 8443, base: base))
+        XCTAssertTrue(ShellViewController.isServerOrigin(scheme: "https", host: "learnhub.example.org", port: 0, base: base))
+        XCTAssertTrue(ShellViewController.isServerOrigin(scheme: "https", host: "LearnHub.example.org", port: 443, base: base))
+        XCTAssertFalse(ShellViewController.isServerOrigin(scheme: "http", host: "learnhub.example.org", port: 0, base: base))
+        XCTAssertFalse(ShellViewController.isServerOrigin(scheme: "https", host: "evil.example.org", port: 0, base: base))
+        XCTAssertFalse(ShellViewController.isServerOrigin(scheme: "https", host: "learnhub.example.org", port: 8443, base: base))
         let local = try XCTUnwrap(URL(string: "http://localhost:8765/"))
-        XCTAssertTrue(WebPanelController.isServerOrigin(scheme: "http", host: "localhost", port: 8765, base: local))
-        XCTAssertFalse(WebPanelController.isServerOrigin(scheme: "http", host: "localhost", port: 0, base: local))
+        XCTAssertTrue(ShellViewController.isServerOrigin(scheme: "http", host: "localhost", port: 8765, base: local))
+        XCTAssertFalse(ShellViewController.isServerOrigin(scheme: "http", host: "localhost", port: 0, base: local))
     }
 }

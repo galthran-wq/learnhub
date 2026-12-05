@@ -1,5 +1,5 @@
 # 0002: Native iPad reader (PDFKit + live PencilKit); pdf.js reader on PC
-Status: accepted · Date: 2026-12-03
+Status: superseded by 0023 · Date: 2026-12-03
 
 ## Context
 The user requires writing **directly on the scrolling PDF** with the Pencil, as in Goodnotes, and rejected a modal "ink mode". Pencil ink in Safari/WKWebView has noticeably worse latency than native. Keeping a native overlay aligned with a web PDF viewer's scroll and zoom is known to be fragile. Goodnotes is fully native on iPad. Ink may be iPad-only; the PC only needs to view it.

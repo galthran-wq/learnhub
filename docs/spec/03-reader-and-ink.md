@@ -3,6 +3,8 @@
 Decisions: [0002](../decisions/0002-native-ipad-reader.md), [0005](../decisions/0005-quote-anchors.md), [0006](../decisions/0006-ink-storage.md), [0010](../decisions/0010-no-approval-git-undo.md)
 Research: [ipad-platform-and-ink](../research/2026-12-03-ipad-platform-and-ink.md), [reader agent tools](../research/2026-12-03-prior-art-reader-agent-tools.md)
 
+> **Superseded on the iPad by [0023](../decisions/0023-ipad-app-is-the-web-app.md) (2026-12-05):** the iPad runs the same pdf.js reader as the PC, in the web app; only the ink is native (a PencilKit layer per scroll container over the web view, same files as below). The native-reader parts of this section are history.
+
 There are two readers with one behaviour: a **native reader on the iPad** (PDFKit + PencilKit) and a **web reader on the PC** (pdf.js). Both read and write the same files.
 
 ## Requirements (both readers)

@@ -1,6 +1,8 @@
 // Project home (ui-v4, Goodnotes style): the project's name as a menu, one "+ New", a "Continue reading" card, then
 // books with rendered covers, notes (folders and note cards), maps and collections. Every item has a ⋯ menu:
 // Open beside, Rename, Move, Delete (with Undo).
+import { shell } from "@/lib/host";
+import { native } from "@/lib/nativeBridge";
 import { pageLabel } from "@/lib/labels";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AlertCircle, ArrowRight, BookOpen, ChevronDown, ChevronRight, Columns2, Ellipsis, FolderInput, FolderPlus, LayoutGrid, Library, LogOut, Pencil, Plus, Settings, Sparkles, SquarePen, Trash2, Waypoints } from "lucide-react";
@@ -332,7 +334,11 @@ export function ProjectMenu() {
   );
 }
 
-export async function logout() { await api.logout().catch(() => {}); location.href = "/login"; }
+export async function logout() {
+  await api.logout().catch(() => {});
+  if (shell && native.available) native.send("auth_required", { logout: true }); // the iPad app shows its own login
+  else location.href = "/login";
+}
 /** Settings (⌘,). */
 export function openSettings() { go("/settings"); }
 

@@ -2,16 +2,16 @@
 import { useEffect } from "react";
 import { X } from "lucide-react";
 import { keyLabel } from "@/lib/commands";
-import { isIpad } from "@/lib/host";
+import { shell } from "@/lib/host";
 import { createStore, useStore } from "@/lib/store";
 
 export const shortcutsOpen = createStore(false);
 
-const tab = (k: string) => (isIpad ? `Mod+${k}` : `Alt+${k}`);
+const tab = (k: string) => (shell ? `Mod+${k}` : `Alt+${k}`);
 const GROUPS: [string, [string, string][]][] = [
   ["Reader", [["G", "Go to page"], ["C", "Contents and highlights"], ["V", "View menu"], ["B", "Bookmark this page"], ["Alt+ArrowLeft", "Back"], ["Mod+=", "Zoom in"], ["Mod+-", "Zoom out"], ["Mod+0", "Fit"]]],
   ["Tutor", [["T", "Show or hide the tutor"], ["/", "Ask about this page"], ["Mod+J", "Show or hide the tutor"], ["Alt+J", "Float or dock the tutor"]]],
-  ["Tabs", [[tab("1–9"), "Go to tab 1–9"], [isIpad ? "Ctrl+Tab" : "Alt+]", "Next tab"], [isIpad ? "Mod+Shift+[" : "Alt+[", "Previous tab"], [tab("W"), "Close tab"], ["Alt+\\", "Split view"]]],
+  ["Tabs", [[tab("1–9"), "Go to tab 1–9"], [shell ? "Ctrl+Tab" : "Alt+]", "Next tab"], [shell ? "Mod+Shift+[" : "Alt+[", "Previous tab"], [tab("W"), "Close tab"], ["Alt+\\", "Split view"]]],
   ["App", [["Mod+K", "Search files and commands"], ["Mod+,", "Settings"], ["F", "Full screen"], ["Esc", "Leave full screen, close"], ["?", "This list"]]],
 ];
 

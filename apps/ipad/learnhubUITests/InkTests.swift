@@ -1,0 +1,421 @@
+import PencilKit
+import UIKit
+import XCTest
+
+/// Pencil ink over the web app (decision 0023): spike S8's alignment tests, ported to the pdf.js reader and to notes in
+/// the full workspace.
+///
+/// The book is the marker PDF (scripts/make_marker_pdf.py): six teal boxes per page at known places. `ink seed` puts a
+/// magenta stroke 6 pt under every box of every laid-out page, through the canvas (so the split into page layers runs).
+/// In any screenshot, the ink-to-box offset must equal the model's (15, 17) pt: that measures drift in the pixels
+/// alone. At rest, ink and boxes must also be where the DOM's page rect says (≤ 1 pt), and per frame the ink canvas
+/// must sit exactly where WebKit's scroll view is (presentation layers) while flinging and autoscrolling.
+final class InkTests: AppUITestCase {
+    static let absTol: CGFloat = 1.0     // at rest: ink / boxes vs the DOM's page geometry (page pt)
+    static let driftTol: CGFloat = 0.5   // ink-to-box offset vs the model, any frame (page pt)
+    static let boxes: [CGRect] = (0..<6).map { k in CGRect(x: 72 + CGFloat(k % 2) * 260, y: 110 + CGFloat(k) * 105, width: 90, height: 22) }
+    static let model = CGPoint(x: 15, y: 17)
+
+    // MARK: 1. the reader: alignment while scrolling, flinging, zooming, in spreads and Pages mode; sharpness
+
+    func test1_PdfInkStaysOnThePageThroughScrollFlingZoomSpreadsAndPages() throws {
+        continueAfterFailure = true
+        launch(reset: true)
+        open("/p/ci/read/markers")
+        waitPane("reader:", minSurfaces: 8)
+        ink("tool pen")
+        ink("clear 0")
+        var d = ink("dump 0")
+        XCTAssertEqual(d["drawingPolicy"] as? String, "pencilOnly")
+        XCTAssertEqual(d["recognizerOn"] as? String, "host", "the drawing recognizer sits on an ancestor of the web view")
+        XCTAssertGreaterThan(num(d["pencilFiltered"]), 0, "WebKit's recognizers no longer take the Pencil")
+        XCTAssertEqual(d["scribbleOff"] as? Bool, true)
+        // the trackpad/mouse pointer (indirectPointer = 3) and fingers (0) never reach the ink's recognizers
+        for k in ["recognizerTypes", "tapTypes", "selectTypes"] {
+            XCTAssertEqual((d[k] as? [Int]) ?? [], [UITouch.TouchType.pencil.rawValue], "\(k): Pencil only")
+        }
+        XCTAssertFalse(((d["pinchTypes"] as? [Int]) ?? []).contains(UITouch.TouchType.indirectPointer.rawValue))
+        measurements["input"] = ["pencilFiltered": d["pencilFiltered"] ?? 0, "nativeScroll": d["nativeScroll"] ?? false] as [String: Any]
+
+        ink("seed 0")
+        d = ink("dump 0")
+        let strokes = d["strokes"] as? [String: [[Double]]] ?? [:]
+        XCTAssertEqual(strokes.count, 8, "one layer per page: \(strokes.keys.sorted())")
+        XCTAssertEqual(strokes["ink/markers/0001"]?.count, 6)
+        XCTAssertEqual(d["nativeScroll"] as? Bool, true, "the reader's scroller is a native scroll view")
+        sleep(1)
+        restCheck("1a-top")
+
+        for y in [500.5, 1333.25, 2900] {
+            ink("scroll 0 \(y)")
+            restCheck("1b-scroll-\(Int(y))")
+        }
+
+        // per frame: autoscroll at 6000 pt/s and finger flicks with momentum, the ink never off the page's layer
+        let auto = ink("autoscroll 0 6000 1.5")
+        measurements["1c-autoscroll"] = auto
+        XCTAssertGreaterThan(num(auto["moving"]), 20, "frames with movement: \(auto)")
+        XCTAssertEqual(num(auto["maxDiff"]), 0, accuracy: 0.001, "per-frame disagreement during autoscroll: \(auto)")
+        ink("scroll 0 0")
+        ink("trackstart")
+        for up in [true, true, false] {
+            if up { web.swipeUp(velocity: .fast) } else { web.swipeDown(velocity: .fast) }
+        }
+        let flick = ink("trackstop")
+        measurements["1d-flicks"] = flick
+        XCTAssertGreaterThan(num(flick["moving"]), 20, "frames with movement: \(flick)")
+        XCTAssertEqual(num(flick["maxDiff"]), 0, accuracy: 0.001, "per-frame disagreement during flicks: \(flick)")
+        web.swipeUp(velocity: .fast)
+        check(screen("ink-1e-after-flick"), ink("dump 0"), label: "1e-after-flick", atRest: false, minPairs: 0)
+        sleep(1)
+        restCheck("1f-after-flicks")
+
+        // zoom: the shell's pinch path (web zoom about a point), then a real two-finger pinch on the web view
+        ink("scroll 0 0")
+        let z0 = num(ink("dump 0")["scale"])
+        let zd = ink("pinch 0 2")
+        XCTAssertEqual(num(zd["scale"]), z0 * 2, accuracy: 0.05)
+        restCheck("1g-zoom-2x")
+        web.pinch(withScale: 1.25, velocity: 1.5)
+        sleep(2)
+        let z2 = num(ink("dump 0")["scale"])
+        measurements["1h-pinch"] = ["before": Double(z0 * 2), "after": Double(z2)]
+        XCTAssertGreaterThan(z2, z0 * 2 * 1.05, "a two-finger pinch zooms the reader")
+        restCheck("1h-pinch", minPages: 0)
+
+        // sharp at 3x: the edge of a stroke is as crisp as a native stroke (S8: 1.5 px per edge at 3x)
+        debug("key 0 ctrl")   // fit
+        sleep(1)
+        let fit = num(ink("dump 0")["scale"])
+        ink("pinch 0 \(min(3, 4 / fit))")
+        sleep(1)
+        d = ink("dump 0")
+        let s3 = num(d["scale"])
+        measurements["1i-sharp"] = sharpness(screen("ink-1i-3x"), d, label: "1i-3x")
+        measurements["1i-sharp-zoom"] = ["fit": Double(fit), "scale": Double(s3), "times": Double(s3 / fit)]
+        restCheck("1i-3x", minPages: 0)   // a box may not be fully on screen this far in; alignment at zoom: 1g
+
+        // two-up spreads and Pages mode (the reader's own toolbar)
+        debug("key 0 ctrl")   // fit
+        debug("key v")   // the View menu
+        el("Two-up").tap()
+        tapAway()
+        sleep(2)
+        d = ink("dump 0")
+        let pages = (d["pages"] as? [[String: Any]] ?? []).map { rect($0["domWin"]) }
+        XCTAssertTrue(pages.count >= 2 && abs(pages[0].minY - pages[1].minY) < 1 && pages[1].minX > pages[0].maxX, "two pages side by side: \(pages)")
+        restCheck("1j-two-up", minPages: 2)
+        debug("key v")
+        el("Pages").tap()
+        tapAway()
+        sleep(2)
+        restCheck("1k-pages", minPages: 2)
+        debug("key ArrowRight")   // a flip
+        sleep(2)
+        d = ink("dump 0")
+        XCTAssertGreaterThan(((d["pages"] as? [[String: Any]])?.first?["n"] as? Int) ?? 0, 1, "flipped")
+        restCheck("1l-pages-next", minPages: 2)
+        debug("key v")
+        el("Scroll").tap()
+        el("Auto").tap()
+        tapAway()
+        ink("clear 0")
+        ink("flush")
+    }
+
+    // MARK: 2. a stroke: drawn where the finger went, split to its page, saved, uploaded; lasso, undo; old ink
+
+    func test2_StrokeIsSavedUploadedUndoneAndOldInkShows() throws {
+        continueAfterFailure = true
+        // ink written by the old app for page 3 (0006 format) is already on the server
+        let old = PKDrawing(strokes: [InkTests.line(CGPoint(x: 100, y: 300), CGPoint(x: 400, y: 320), 5)])
+        server.putOrReplace("ink/markers/0003.pkdrawing", old.dataRepresentation())
+        launch(anyInput: true)
+        open("/p/ci/read/markers")
+        waitPane("reader:", minSurfaces: 8)
+        ink("tool pen")
+        var d = ink("dump 0")
+        let got3 = server.wait(20, { () -> Int? in (self.ink("dump 0")["strokes"] as? [String: [[Double]]])?["ink/markers/0003"]?.count }) { $0 == 1 }
+        XCTAssertEqual(got3, 1, "the old page-3 ink is shown")
+        if let r = (ink("dump 0")["strokes"] as? [String: [[Double]]])?["ink/markers/0003"]?.first {
+            XCTAssertLessThanOrEqual(edgeDelta(rect(r), old.strokes[0].renderBounds.insetBy(dx: 0, dy: 0)), 6, "same place as drawn")
+        }
+        ink("clear 0")
+        ink("flush")
+        _ = server.wait(20, { self.server.tree("ink/markers/") }) { !$0.contains("ink/markers/0001.pkdrawing") }
+
+        // a finger stroke on page 1 (the simulator has no Pencil; -uiTestAnyInput), aimed in page pt
+        ink("scroll 0 0")   // the reader reopens where it was left
+        d = ink("dump 0")
+        let p1 = try XCTUnwrap((d["pages"] as? [[String: Any]])?.first { ($0["n"] as? Int) == 1 })
+        let f = rect(p1["domWin"]), s = f.width / 612
+        let a = CGPoint(x: 200, y: 260), b = CGPoint(x: 330, y: 300)
+        drag(CGPoint(x: f.minX + a.x * s, y: f.minY + a.y * s), CGPoint(x: f.minX + b.x * s, y: f.minY + b.y * s))
+        sleep(1)
+        d = ink("dump 0")
+        let st = (d["strokes"] as? [String: [[Double]]])?["ink/markers/0001"] ?? []
+        XCTAssertEqual(st.count, 1, "one stroke on page 1: \(d["strokes"] ?? [:])")
+        let want = CGRect(x: a.x, y: a.y, width: b.x - a.x, height: b.y - a.y)
+        let r = rect(st.first)
+        // model bounds include half the pen width (2 pt default) on each side
+        let gotPath = r.insetBy(dx: 1, dy: 1)
+        measurements["2a-fingerStroke"] = ["got": arr(gotPath), "want": arr(want), "scale": Double(s)] as [String: Any]
+        XCTAssertLessThanOrEqual(edgeDelta(gotPath, want), 2.0, "stored in page coordinates where it was drawn")
+        _ = screen("ink-2a-stroke")
+
+        // uploaded: .pkdrawing, then the PNG and the sidecar, page display space at scale 3 (decision 0006)
+        let files = server.wait(30, { self.server.tree("ink/markers/") }) { t in ["pkdrawing", "ink.png", "ink.json"].allSatisfy { t.contains("ink/markers/0001.\($0)") } } ?? []
+        XCTAssertTrue(files.contains("ink/markers/0001.ink.png"), "\(files)")
+        let meta = try XCTUnwrap(server.file("ink/markers/0001.ink.json").flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] })
+        XCTAssertEqual(meta["w"] as? Double ?? 0, 612, accuracy: 0.01)
+        XCTAssertEqual(meta["h"] as? Double ?? 0, 792, accuracy: 0.01)
+        XCTAssertEqual(meta["scale"] as? Double, 3)
+        XCTAssertEqual(meta["page"] as? Int, 1)
+        let png = try XCTUnwrap(server.file("ink/markers/0001.ink.png"))
+        let img = try XCTUnwrap(UIImage(data: png)?.cgImage)
+        XCTAssertEqual(Double(img.width), 1836, accuracy: 1)
+        XCTAssertEqual(Double(img.height), 2376, accuracy: 1)
+        let pa = XCTAttachment(data: png, uniformTypeIdentifier: "public.png")
+        pa.name = "2b-uploaded-page-ink.png"
+        pa.lifetime = .keepAlways
+        add(pa)
+        waitStatus(20) { ($0["pending"] as? Int) == 0 }
+
+        // undo and redo (the strip's buttons): layer-level, so they survive a zoom in between
+        ink("pinch 0 1.5")
+        var u = ink("undo")
+        XCTAssertEqual((ink("dump 0")["strokes"] as? [String: [[Double]]])?["ink/markers/0001"]?.count ?? 0, 0, "undone: \(u)")
+        u = ink("redo")
+        XCTAssertEqual((ink("dump 0")["strokes"] as? [String: [[Double]]])?["ink/markers/0001"]?.count, 1, "redone: \(u)")
+        debug("key 0 ctrl")   // fit
+
+        // lasso: the canvas owns touches while it is the tool; a lasso drag's model change moves the stroke and is saved
+        let t = ink("tool lasso")
+        XCTAssertEqual((t["lasso"] as? [Bool])?.first, true)
+        XCTAssertEqual(ink("dump 0")["recognizerOn"] as? String, "canvas")
+        let sha1 = server.sha("ink/markers/0001.pkdrawing")
+        ink("move 0 \(Int(ink("dump 0")["canvasStrokes"] as? Int ?? 1) - 1) 60 40")
+        ink("flush")
+        let sha2 = server.wait(20, { self.server.sha("ink/markers/0001.pkdrawing") }) { $0 != sha1 }
+        XCTAssertNotEqual(sha2, sha1, "the moved stroke was uploaded")
+        ink("tool pen")
+        XCTAssertEqual(ink("dump 0")["recognizerOn"] as? String, "host")
+
+        // "Select text": the Pencil's drawing recognizer is off; ⌘⇧D's state is the strip's
+        let sel = ink("tool select")
+        XCTAssertEqual((sel["recognizerEnabled"] as? [Bool])?.first, false)
+        ink("tool pen")
+
+        // relaunch with the device's input policy: ink back from local files; a finger scrolls and never draws
+        app.terminate()
+        launch()
+        open("/p/ci/read/markers")
+        waitPane("reader:", minSurfaces: 8)
+        d = ink("dump 0")
+        XCTAssertEqual(d["drawingPolicy"] as? String, "pencilOnly")
+        XCTAssertEqual((d["strokes"] as? [String: [[Double]]])?["ink/markers/0001"]?.count, 1, "ink restored")
+        let y0 = (d["offset"] as? [Double])?.last ?? 0
+        let pf = rect(((d["pages"] as? [[String: Any]])?.first)?["domWin"])
+        drag(CGPoint(x: pf.midX, y: pf.minY + 600), CGPoint(x: pf.midX, y: pf.minY + 250))
+        sleep(1)
+        d = ink("dump 0")
+        XCTAssertEqual((d["strokes"] as? [String: [[Double]]])?["ink/markers/0001"]?.count, 1, "a finger never draws")
+        XCTAssertGreaterThan(((d["offset"] as? [Double])?.last ?? 0) - y0, 50, "a finger scrolls the book")
+        XCTAssertEqual(status["pending"] as? Int, 0, "nothing re-sent")
+
+        // another device removes the ink (e.g. an undo on the server): the page follows
+        server.delete("ink/markers/0001.pkdrawing")
+        let gone = server.wait(25, { () -> Int? in (self.ink("dump 0")["strokes"] as? [String: [[Double]]])?["ink/markers/0001"]?.count ?? 0 }) { $0 == 0 }
+        XCTAssertEqual(gone, 0, "deleted on the server → cleared here")
+        server.delete("ink/markers/0003.pkdrawing")
+    }
+
+    // MARK: 3. notes: the column in a pane, next to the book; alignment, flicks, writing room, files
+
+    func test3_NoteInkInAPaneNextToTheBook() throws {
+        continueAfterFailure = true
+        launch()
+        open("/p/ci/read/markers")
+        waitPane("reader:")
+        debug("nav /p/ci/notes/ink-align.md")
+        waitPane("note:")
+        ink("tool pen")
+        ink("clear note:")
+        _ = server.wait(20, { () -> Int? in ((self.ink("dump note:")["note"] as? [String: Any])?["markers"] as? [Any])?.count }) { $0 == 12 }
+        let seeded = ink("seed note:")
+        XCTAssertEqual(seeded["markers"] as? Int, 12, "the note's images are measured: \(seeded)")
+        noteRestCheck("3a-top")
+        ink("scroll note: 900")
+        noteRestCheck("3b-scroll-900")
+        ink("trackstart")
+        web.swipeUp(velocity: .fast)
+        web.swipeDown(velocity: .fast)
+        let flick = ink("trackstop")
+        measurements["3c-flicks"] = flick
+        XCTAssertEqual(num(flick["maxDiff"]), 0, accuracy: 0.001, "per-frame disagreement: \(flick)")
+        sleep(1)
+        noteRestCheck("3d-after-flicks")
+
+        // uploaded in note coordinates (720 pt wide, h follows the ink)
+        ink("flush")
+        let files = server.wait(30, { self.server.tree("notes/") }) { t in ["pkdrawing", "ink.png", "ink.json"].allSatisfy { t.contains("notes/ink-align.\($0)") } } ?? []
+        XCTAssertTrue(files.contains("notes/ink-align.ink.json"), "\(files)")
+        let meta = server.file("notes/ink-align.ink.json").flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
+        XCTAssertEqual(meta["w"] as? Double, 720)
+        XCTAssertEqual(meta["layer"] as? String, "ink-align")
+
+        // the book in a second pane: two scrollers, two ink layers, both aligned
+        debug("split")   // the other side shows the tab used before: the book
+        waitPane("reader:", minSurfaces: 2)
+        let s = waitStatus(20) { (($0["panes"] as? [[String: Any]]) ?? []).count == 2 }
+        XCTAssertEqual(((s["panes"] as? [[String: Any]]) ?? []).count, 2, "a pane each: \(s)")
+        ink("seed reader:")
+        restCheck("3e-split-reader", pane: "reader:")
+        noteRestCheck("3f-split-note")
+        ink("clear reader:")
+        ink("clear note:")
+        ink("flush")
+        debug("split")
+    }
+
+    // MARK: checks
+
+    /// The DOM page rects (window pt) and the strokes of a dump.
+    struct PageGeo { let n: Int; let layer: String; let frame: CGRect; var s: CGFloat { frame.width / 612 } }
+
+    func pages(_ d: [String: Any]) -> [PageGeo] {
+        (d["pages"] as? [[String: Any]] ?? []).compactMap { p in
+            guard let n = p["n"] as? Int, let l = p["layer"] as? String else { return nil }
+            let f = rect(p["domWin"])
+            return f.isNull ? nil : PageGeo(n: n, layer: l, frame: f)
+        }
+    }
+
+    /// The part of the pane the checks look at (the debug labels sit at the very bottom).
+    func checkedView(_ d: [String: Any]) -> CGRect {
+        let v = rect(d["frameWin"])
+        return CGRect(x: v.minX, y: v.minY, width: v.width, height: max(0, v.height - 40))
+    }
+
+    func restCheck(_ label: String, pane: String = "0", minPages: Int = 1, file: StaticString = #filePath, line: UInt = #line) {
+        let d = ink("dump \(pane)")
+        for p in d["pages"] as? [[String: Any]] ?? [] where p["drift"] != nil {
+            // the DOM's scroll position is rounded to whole px; the native one isn't
+            XCTAssertLessThanOrEqual(num(p["drift"]), 0.51, "\(label): canvas and DOM disagree on page \(p["n"] ?? 0) by \(p["drift"] ?? -1) pt", file: file, line: line)
+        }
+        check(screen("ink-\(label)"), d, label: label, atRest: true, minPairs: minPages, file: file, line: line)
+    }
+
+    /// (a) every fully visible box and the ink under it: offset vs the model; (b) at rest, ink and boxes vs the DOM.
+    @discardableResult
+    func check(_ shot: XCUIScreenshot, _ d: [String: Any], label: String, atRest: Bool, minPairs: Int = 1,
+               file: StaticString = #filePath, line: UInt = #line) -> [String: Any] {
+        guard let px = Pixels(shot) else { XCTFail("no pixels", file: file, line: line); return [:] }
+        let view = checkedView(d).insetBy(dx: 2, dy: 2)
+        let strokes = d["strokes"] as? [String: [[Double]]] ?? [:]
+        var worst: CGFloat = 0, inkWorst: CGFloat = 0, boxWorst: CGFloat = 0, n = 0
+        for p in pages(d) {
+            let s = p.s
+            for b in Self.boxes {
+                let want = CGRect(x: p.frame.minX + b.minX * s, y: p.frame.minY + b.minY * s, width: b.width * s, height: b.height * s)
+                let below = CGRect(x: want.minX - 12 * s, y: want.maxY + 1 * s, width: 150 * s, height: 12 * s)
+                guard view.contains(want.insetBy(dx: -4, dy: -4)), view.contains(below) else { continue }
+                guard let t = px.blob(want.insetBy(dx: -4, dy: -4), Pixels.teal), let k = px.blob(below, Pixels.magenta) else { continue }
+                let off = CGPoint(x: (k.centroid.x - t.centroid.x) / s, y: (k.centroid.y - t.centroid.y) / s)
+                worst = max(worst, hypot(off.x - Self.model.x, off.y - Self.model.y))
+                n += 1
+                if atRest {
+                    boxWorst = max(boxWorst, edgeDelta(t.bbox, want) / s)
+                    // the stroke's model rect (layer pt) through the DOM's page rect
+                    let st = (strokes[p.layer] ?? []).map { self.rect($0) }.first { abs($0.minX - (b.minX - 2)) < 3 && abs($0.midY - (b.maxY + 6)) < 3 }
+                    if let st {
+                        let w = CGRect(x: p.frame.minX + st.minX * s, y: p.frame.minY + st.minY * s, width: st.width * s, height: st.height * s)
+                        inkWorst = max(inkWorst, edgeDelta(k.bbox, w) / s)
+                    }
+                }
+            }
+        }
+        var res: [String: Any] = ["pairs": n, "driftMax": Double(worst), "scale": Double(pages(d).first?.s ?? 0)]
+        if atRest { res["inkVsModel"] = Double(inkWorst); res["boxesVsDom"] = Double(boxWorst) }
+        measurements[label] = res
+        let sc = pages(d).first?.s ?? 1
+        let driftTol = max(Self.driftTol, 0.75 / sc), absTol = max(Self.absTol, 1.25 / sc)   // ≤ 1.5 / 2.5 screen px
+        XCTAssertGreaterThanOrEqual(n, minPairs, "\(label): box/ink pairs found", file: file, line: line)
+        XCTAssertLessThanOrEqual(worst, driftTol, "\(label): ink drifted from the page by \(worst) pt", file: file, line: line)
+        if atRest {
+            XCTAssertLessThanOrEqual(inkWorst, absTol, "\(label): ink vs model \(inkWorst) pt", file: file, line: line)
+            XCTAssertLessThanOrEqual(boxWorst, absTol, "\(label): boxes vs DOM \(boxWorst) pt", file: file, line: line)
+        }
+        return res
+    }
+
+    /// Notes: teal images (note px from the DOM) and the magenta stroke 6 px under each.
+    func noteRestCheck(_ label: String, file: StaticString = #filePath, line: UInt = #line) {
+        let d = ink("dump note:")
+        let note = d["note"] as? [String: Any] ?? [:]
+        XCTAssertLessThanOrEqual(num(note["drift"]), 0.51, "\(label): canvas and DOM disagree on the note column", file: file, line: line)
+        guard let px = Pixels(screen("ink-\(label)")) else { return }
+        let col = rect(note["domWin"]), z = num(note["zoom"])
+        let view = checkedView(d).insetBy(dx: 2, dy: 2)
+        var worst: CGFloat = 0, n = 0
+        for m in note["markers"] as? [[String: Any]] ?? [] {
+            let r = rect(m["rect"])
+            let want = CGRect(x: col.minX + r.minX * z, y: col.minY + r.minY * z, width: r.width * z, height: r.height * z)
+            let below = CGRect(x: want.minX - 8 * z, y: want.maxY + 1 * z, width: 140 * z, height: 12 * z)
+            guard view.contains(want.insetBy(dx: -3, dy: -3)), view.contains(below),
+                  let t = px.blob(want.insetBy(dx: -3, dy: -3), Pixels.teal), let k = px.blob(below, Pixels.magenta) else { continue }
+            let model = CGPoint(x: (r.minX + 60) - r.midX, y: (r.maxY + 6) - r.midY)
+            let off = CGPoint(x: (k.centroid.x - t.centroid.x) / z, y: (k.centroid.y - t.centroid.y) / z)
+            worst = max(worst, hypot(off.x - model.x, off.y - model.y))
+            n += 1
+        }
+        measurements[label] = ["pairs": n, "driftMax": Double(worst), "zoom": Double(z)] as [String: Any]
+        XCTAssertGreaterThan(n, 0, "\(label): image/ink pairs found", file: file, line: line)
+        XCTAssertLessThanOrEqual(worst, max(Self.driftTol, 0.75 / z), "\(label): note ink drifted by \(worst) note pt", file: file, line: line)
+    }
+
+    /// Edge ramp (px, 10–90 %) across the seeded strokes on screen, and the teal boxes' for comparison (pdf.js).
+    func sharpness(_ shot: XCUIScreenshot, _ d: [String: Any], label: String) -> [String: Any] {
+        guard let px = Pixels(shot) else { return [:] }
+        let view = checkedView(d)
+        var inkRamps: [Int] = [], boxRamps: [Int] = []
+        for p in pages(d) {
+            let s = p.s
+            for b in Self.boxes {
+                let y = p.frame.minY + (b.maxY + 6) * s, x = p.frame.minX + (b.minX + 60) * s
+                guard view.contains(CGPoint(x: x, y: y - 8 * s)), view.contains(CGPoint(x: x, y: y + 8 * s)) else { continue }
+                if let r = px.edgeRamp(x: x, y0: y - 6 * s, y1: y + 1) { inkRamps.append(r.ramp) }
+                let bx = p.frame.minX + (b.minX + 45) * s, by = p.frame.minY + b.minY * s
+                // teal box top edge: its green channel is 150, so use the red channel drop (255 -> 0)
+                let a = Int((by - 4 * s) * px.scale), c = Int((by + 4 * s) * px.scale), xx = Int(bx * px.scale)
+                if a > 0, c < px.h, xx < px.w {
+                    let v = (a...c).map { 255 - px.rgb(xx, $0).0 }
+                    if let top = v.firstIndex(where: { $0 >= 230 }) {
+                        var st = top
+                        while st > 0 && v[st - 1] > 25 { st -= 1 }
+                        boxRamps.append(top - st)
+                    }
+                }
+            }
+        }
+        let res: [String: Any] = ["inkRampMax": inkRamps.max() ?? -1, "inkRamps": inkRamps, "pdfBoxRamps": boxRamps]
+        XCTAssertFalse(inkRamps.isEmpty, "\(label): strokes measured")
+        XCTAssertLessThanOrEqual(inkRamps.max() ?? 99, 3, "\(label): ink edges sharp at this zoom: \(inkRamps)")
+        return res
+    }
+
+    func tapAway() {
+        debug("key Escape")   // closes a popover
+        sleep(1)
+    }
+
+    static func line(_ a: CGPoint, _ b: CGPoint, _ w: CGFloat) -> PKStroke {
+        let n = max(2, Int(hypot(b.x - a.x, b.y - a.y) / 4))
+        let pts = (0...n).map { i -> PKStrokePoint in
+            let t = CGFloat(i) / CGFloat(n)
+            return PKStrokePoint(location: CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t), timeOffset: Double(i) * 0.008,
+                                 size: CGSize(width: w, height: w), opacity: 1, force: 1, azimuth: 0, altitude: .pi / 2)
+        }
+        return PKStroke(ink: PKInk(.pen, color: .blue), path: PKStrokePath(controlPoints: pts, creationDate: Date()))
+    }
+}

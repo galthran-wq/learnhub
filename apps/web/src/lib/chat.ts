@@ -10,7 +10,7 @@
 // turn never read (steers_unused) is sent as a turn of its own, or put back in the composer after a stop or an error.
 // REST: GET/POST /api/p/{p}/chats, GET/PATCH /api/p/{p}/chats/{id} ({model}), GET /api/tutor.
 import { api, type ChatSummary } from "./api";
-import { device, isIpad } from "./host";
+import { device } from "./host";
 import { live } from "./live";
 import { native } from "./nativeBridge";
 import { createStore } from "./store";
@@ -54,7 +54,7 @@ interface ChatState {
 }
 
 export const chat = createStore<ChatState>({
-  project: null, open: !isIpad && innerWidth >= 1280, chats: null, activeId: null, messages: {}, turns: {}, pendingNew: [], tray: [], walk: null, tutor: null,
+  project: null, open: innerWidth >= 1280, chats: null, activeId: null, messages: {}, turns: {}, pendingNew: [], tray: [], walk: null, tutor: null,
   models: {}, newModel: null, restore: null,
 });
 const set = (f: (s: ChatState) => Partial<ChatState>) => chat.set((s) => ({ ...s, ...f(s) }));
@@ -236,7 +236,6 @@ function updateWalk(chatId: string, msg: ChatMsg) {
   if (w && w.active !== false && w.step >= 1) set(() => ({ walk: { ...w, chatId } }));
   else if (!prev || prev.chatId === chatId) set(() => ({ walk: null }));
   const cur = chat.get().walk;
-  if (isIpad && JSON.stringify(cur) !== JSON.stringify(prev)) native.send("walkthrough", cur ? { active: true, step: cur.step, total: cur.total, title: cur.title } : { active: false });
 }
 
 export async function loadTutor() {
@@ -388,7 +387,6 @@ export function walkStep(action: WalkAction) {
   if (chat.get().activeId !== w.chatId) set(() => ({ activeId: w.chatId }));
   if (action === "exit") {
     set(() => ({ walk: null }));
-    if (isIpad) native.send("walkthrough", { active: false });
   }
   const last = action === "exit" || (action === "next" && w.step >= w.total);
   const to: Walkthrough = last ? { active: false, step: w.step, total: w.total } : { active: true, step: action === "next" ? w.step + 1 : Math.max(1, w.step - 1), total: w.total };

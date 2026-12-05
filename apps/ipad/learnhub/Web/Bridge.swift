@@ -91,6 +91,9 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
 
     /// Fire-and-forget event (`id: ""`).
     @MainActor
+    func emit(_ type: String, _ payload: [String: Any]) { emit(type, payload as Any) }
+
+    @MainActor
     func emit(_ type: String, _ payload: Any) {
         let env: [String: Any] = ["id": "", "type": type, "payload": payload]
         webView?.callAsyncJavaScript("if (window.lhBridge && window.lhBridge.receive) { window.lhBridge.receive(env); } return true;",
@@ -99,3 +102,10 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
 }
 
 final class Once: @unchecked Sendable { var done = false }
+
+/// An error with a code, used for bridge replies.
+struct BridgeFailure: Error, LocalizedError {
+    let code: String
+    let message: String
+    var errorDescription: String? { "\(code): \(message)" }
+}

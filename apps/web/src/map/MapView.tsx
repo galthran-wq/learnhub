@@ -419,7 +419,6 @@ export default function MapView({ pane, project, path }: { pane?: Pane; project:
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-
       {error === "gone" && pane ? <Gone pane={pane} /> : error ? <Empty>{error}</Empty> : !initialData ? <Empty><Spinner /></Empty> : (
         <div className="excalidraw-host relative min-h-0 flex-1" ref={wrap} data-map-canvas={path} onDragOver={onDragOver} onDragLeave={() => setDropOn(false)} onDrop={onDrop} onDragEnter={onDragOver}>
           <Excalidraw key={key} initialData={initialData as any} excalidrawAPI={setApi} onChange={onChange as any} onLinkOpen={onLinkOpen as any}

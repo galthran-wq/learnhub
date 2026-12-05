@@ -1,41 +1,73 @@
-// The iPad bridge (contract §iPad bridge, 0003): web panel ↔ native shell, `{id, type, payload}` envelopes.
+// The iPad bridge (contract 11 §iPad bridge, decisions 0003 and 0023): web app ↔ native shell, `{id, type,
+// payload}` envelopes.
 //   web → native:  await window.webkit.messageHandlers.lh.postMessage(env) → reply envelope
 //   native → web:  window.lhBridge.receive(env) → value (requests) or nothing (events, id "")
-import { isIpad } from "./host";
+import { shell } from "./host";
 
 export interface Reply<T = unknown> { id: string; ok: boolean; result?: T; error?: { code: string; message: string } }
 
+/** An ink layer that isn't a book page (a note). */
+export interface InkSurface {
+  /** Base path of the layer's files: `notes/…/<slug>` (+ .pkdrawing|.ink.png|.ink.json). */
+  layer: string;
+  kind: "note";
+  /** In the scroller's content coordinates (px). Layer pt × `scale` = px. */
+  rect: [number, number, number, number];
+}
+/** Where the ink layers of one scroll container are (one per pane showing a book or a note). CSS px. */
+export interface InkScroller {
+  id: string;
+  project: string;
+  /** The scroller's scrollport in viewport px. */
+  rect: [number, number, number, number];
+  /** scrollWidth, scrollHeight */
+  content: [number, number];
+  /** scrollLeft, scrollTop when the report was made */
+  scroll: [number, number];
+  /** CSS px per layer pt (the reader's zoom, the note column's zoom). */
+  scale: number;
+  /** A reader: the shell's pinch zooms it. */
+  zoomable: boolean;
+  /** Book pages laid out in this scroller: page `first + i` (1-based) is at `rects[4i…4i+3]` (content px, x y w h);
+   *  its layer is `prefix` + the page number in 4 digits (`ink/<source>/0012`). */
+  pages: { prefix: string; first: number; rects: number[] } | null;
+  surfaces: InkSurface[];
+  /** sha of each layer's .pkdrawing on the server (layers without one have no entry). null: the list isn't loaded
+   *  yet, so don't sync. */
+  shas: Record<string, string> | null;
+}
+export type InkToolName = "pen" | "highlighter" | "eraser" | "lasso" | "select";
+export interface InkToolState { tool: InkToolName; color: string; width: number; eraser: "stroke" | "pixel" }
+
 /** Web → native message types. */
 export interface ToNative {
-  get_view_state: Record<string, never>;
-  navigate: { source: string; page: number; quote?: string };
-  highlight: { source: string; quote: string; page?: number; color?: string; note?: string };
-  annotate: { source: string; items: unknown[] };
-  clear_annotations: { source: string };
-  open: { url: string };
-  walkthrough: { active: boolean; step?: number; total?: number; title?: string };
-  focus_changed: { focused: boolean };
-  focus_reader: Record<string, never>;
-  /** A note is on screen in ink mode (`lhHost.noteInk`), or none (`path: null`). */
-  note_view: { path: string | null; column?: number };
   /** Voice call (S9): before the mic opens, the shell sets AVAudioSession to .playAndRecord / .voiceChat (hardware
    *  echo cancellation); after hang-up it deactivates it. */
   voice_audio_session: { active: boolean };
+  /** Every ink scroller on screen, sent whenever any of them moves, resizes, zooms or relays out (not on scroll). */
+  ink_layout: { seq: number; scrollers: InkScroller[]; occluders: [number, number, number, number][] };
+  ink_tool: InkToolState;
+  ink_undo: { action: "undo" | "redo" };
+  /** The web app's session ended (401) or the user logged out: the shell shows its login screen. */
+  auth_required: { logout?: boolean };
   /** Full screen on or off (spec 12): the shell hides the status bar and its own chrome while on. */
   fullscreen: { active: boolean };
 }
-export type QuoteIn = { source: string; page: number; quote: string; prefix?: string; suffix?: string };
 /** Native → web message types. */
 export interface FromNative {
-  ask_tutor: { quotes: QuoteIn[] };
-  insert_quote: QuoteIn;
-  walkthrough_step: { action: "next" | "prev" | "exit" };
-  focus_input: Record<string, never>;
-  blur_input: Record<string, never>;
-  view_changed: { source: string; page: number; visible_pages?: number[] };
-  selection_changed: (QuoteIn & { prefix?: string; suffix?: string }) | null;
-  /** Bottom of the note's ink in note px (0 = no ink): the note keeps writing room below it. */
-  ink_extent: { h: number };
+  /** Pencil double-tap or squeeze changed the tool. */
+  ink_tool_changed: Partial<InkToolState>;
+  /** Pencil double-tap or squeeze asks for the tool's options (colours). */
+  ink_palette: Record<string, never>;
+  ink_state: { canUndo: boolean; canRedo: boolean };
+  /** Bottom of a note's ink in note px (0 = no ink): the note keeps writing room below it. */
+  ink_extent: { layer: string; h: number };
+  /** A finger pinch over a reader (the shell owns the gesture; WebKit's page zoom is off). */
+  ink_pinch: { scroller: string; phase: "begin" | "change" | "end"; scale: number; x: number; y: number };
+  /** Pencil with the "Select text" tool: select from the drag's start to (x, y), viewport px. */
+  ink_select: { phase: "begin" | "change" | "end"; x: number; y: number };
+  /** A Pencil tap where nothing is drawn: click at (x, y), viewport px (WebKit's own recognizers ignore the Pencil). */
+  ink_tap: { x: number; y: number };
   /** Hardware-keyboard tab shortcuts the shell catches (spec 12): ⌘1–9 (9 = last), Ctrl+Tab / ⌘⇧] (1) and
    *  Ctrl+Shift+Tab / ⌘⇧[ (-1), ⌘W. */
   tab_select: { index: number };
@@ -50,7 +82,7 @@ let seq = 0;
 export class BridgeError extends Error { constructor(public code: string, message: string) { super(message); } }
 
 export const native = {
-  get available() { return isIpad && !!handler(); },
+  get available() { return shell && !!handler(); },
 
   /** Request to the shell; resolves with `result`, rejects with BridgeError. */
   async call<K extends keyof ToNative>(type: K, payload: ToNative[K], timeoutMs = 15_000): Promise<any> {
@@ -71,7 +103,7 @@ export const native = {
 
   /** Fire and forget (still a request on the native side; errors are ignored). */
   send<K extends keyof ToNative>(type: K, payload: ToNative[K]) {
-    if (!handler()) return;
+    if (!shell || !handler()) return;
     void native.call(type, payload, 5000).catch(() => {});
   },
 
@@ -82,13 +114,10 @@ export const native = {
 };
 
 const handlers = new Map<string, Set<(p: unknown) => unknown>>();
-const lastEvents = new Map<string, unknown>();
-export const lastNative = <K extends keyof FromNative>(type: K) => lastEvents.get(type) as FromNative[K] | undefined;
 
 declare global { interface Window { lhBridge?: { receive: (env: { id?: string; type: string; payload?: unknown }) => Promise<unknown> } } }
 window.lhBridge = {
   async receive(env) {
-    if (!env.id) lastEvents.set(env.type, env.payload ?? null);
     const hs = [...(handlers.get(env.type) ?? [])];
     if (!hs.length) return env.id ? { error: "unknown_type", type: env.type } : null;
     let out: unknown = null;
@@ -96,11 +125,3 @@ window.lhBridge = {
     return out ?? { ok: true };
   },
 };
-
-// keyboard plumbing: tell the shell when a text input has focus (so its shortcuts stand back)
-if (isIpad) {
-  const isText = (el: Element | null) => !!el && (el.matches("input, textarea") || (el as HTMLElement).isContentEditable);
-  addEventListener("focusin", (e) => { if (isText(e.target as Element)) native.send("focus_changed", { focused: true }); });
-  addEventListener("focusout", (e) => { if (isText(e.target as Element)) native.send("focus_changed", { focused: false }); });
-  addEventListener("keydown", (e) => { if (e.key === "Escape") native.send("focus_reader", {}); });
-}

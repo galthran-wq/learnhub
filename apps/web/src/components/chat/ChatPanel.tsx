@@ -5,7 +5,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ArrowUp, AudioLines, ChevronDown, ChevronLeft, ChevronRight, Ellipsis, History, MessageSquare, MessageSquarePlus, Mic, Minus, PanelRight, Pencil, PictureInPicture2, Square, SquarePen, Trash2, X } from "lucide-react";
 import { chat, chatModel, errorText, loadChats, newChat, openChat, removeQuote, send, setChatOpen, setModel, showChat, stop, takeRestore, walkStep, type ChatMsg, type ChatQuote, type ToolLine, type TutorModel } from "@/lib/chat";
-import { coarse, device, isIpad } from "@/lib/host";
+import { coarse, device, shell } from "@/lib/host";
 import { openTarget, openUrl } from "@/lib/open";
 import { useProject } from "@/lib/project";
 import { useStore } from "@/lib/store";
@@ -382,7 +382,7 @@ function ModelPicker({ models, value, onChange, costs }: { models: TutorModel[];
   // a compact label over an invisible native select: the system picker (also on the iPad) lists names and prices
   return (
     <label title={cur ? `Tutor model for this chat: ${cur.id}${price(cur)}` : "Tutor model for this chat"}
-      className={cn("relative flex h-7 min-w-0 max-w-[12rem] shrink cursor-pointer items-center gap-0.5 rounded-md px-1.5 text-meta text-stone-600 hover:bg-stone-100 focus-within:ring-2 focus-within:ring-accent-line", (isIpad || coarse) && "h-10 text-ui")}>
+      className={cn("relative flex h-7 min-w-0 max-w-[12rem] shrink cursor-pointer items-center gap-0.5 rounded-md px-1.5 text-meta text-stone-600 hover:bg-stone-100 focus-within:ring-2 focus-within:ring-accent-line", coarse && "h-10 text-ui")}>
       <span className="truncate" id="chat-model-name">{cur?.name ?? value ?? "Model"}</span>
       {costs?.today != null && costs.today > 0 && <span className="shrink-0 tabular-nums text-stone-500">· ${costs.today.toFixed(2)}</span>}
       <ChevronDown className="size-3.5 shrink-0 text-stone-500" />

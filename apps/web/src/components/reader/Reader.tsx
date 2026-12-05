@@ -23,9 +23,12 @@ import { createNote } from "@/lib/noteOps";
 import { openTarget } from "@/lib/open";
 import { useProject } from "@/lib/project";
 import { useStore } from "@/lib/store";
+import { inkHost } from "@/lib/host";
+import { reportInkLayout, round, scrollport, useInkScroller, usePinch } from "@/lib/ink";
 import { toast } from "@/lib/toast";
 import { clean, cn, newId, nowIso } from "@/lib/utils";
 import { popBack, pushBack, readers, readerState, shownTabs, updateView, useLayout, type Pane, type QuoteHints, type ReaderHandle } from "@/lib/workspace";
+import { InkFloating, InkPencilButton } from "../InkTools";
 import { Button, Spinner, Tip, popoverCls } from "../ui";
 import { PageView } from "./PageView";
 import { AnnLayer, CrossArrows, qkey, type Geo } from "./AnnLayer";
@@ -235,7 +238,7 @@ export function Reader({ pane, project, source, active = true }: Props) {
     for (const k of row) if (X >= g.lefts[k - 1]) n = k;
     return { x, y, X, Y, n, fx: (X - g.lefts[n - 1]) / (dd.sizes[n - 1].w * z), fy: (Y - g.tops[n - 1]) / (dd.sizes[n - 1].h * z) };
   }, []);
-  const clearTransform = () => { const L = layer.current?.style; if (L) { L.transition = "none"; L.transform = ""; L.transformOrigin = ""; } };
+  const clearTransform = () => { const L = layer.current?.style; if (L) { L.transition = "none"; L.transform = ""; L.transformOrigin = ""; } reportInkLayout(); };
   const previewZoom = useCallback((f: number, a: Anchor, animate: boolean) => {
     const cur = zg.current ?? (zg.current = { f: 1, a });
     cur.f = Math.min(4, Math.max(0.3, zoomRef.current * f)) / zoomRef.current;
@@ -245,6 +248,7 @@ export function Reader({ pane, project, source, active = true }: Props) {
       L.transformOrigin = `${cur.a.X}px ${cur.a.Y}px`;
       L.transform = `scale(${cur.f})`;
     }
+    reportInkLayout(); // the iPad app's ink follows the scaled page layer
     setSel(null); setHover(null);
   }, []);
   const commitZoom = useCallback(() => {
@@ -895,10 +899,46 @@ export function Reader({ pane, project, source, active = true }: Props) {
   }, [notes, noteRects]);
   const inkByPage = useMemo(() => {
     const m = new Map<number, string>();
+    if (inkHost) return m; // the iPad app draws the live ink itself (0023)
     for (const e of inkEntries ?? []) { const mm = /\/(\d+)\.ink\.png$/.exec(e.path); if (mm) m.set(parseInt(mm[1], 10), fileUrl(project, e.path, e.sha)); }
     return m;
   }, [inkEntries, project]);
 
+  // ---------------------------------------------------------------- iPad app: native ink over the pages (0023)
+  const inkShas = useMemo(() => {
+    if (!inkEntries) return null;
+    const m: Record<string, string> = {};
+    for (const e of inkEntries) if (e.path.endsWith(".pkdrawing")) m[e.path.slice(0, -".pkdrawing".length)] = e.sha;
+    return m;
+  }, [inkEntries]);
+  const inkId = `reader:${pane.id}:${id}`;
+  useInkScroller(inkId, scroller, () => {
+    const el = scroller.current, g = gRef.current, dd = docRef.current;
+    if (!active || !el || !g || !dd || el.clientWidth < 100 || !el.isConnected) return null;
+    const z = zoomRef.current;
+    const shown = navRef.current === "pages" ? g.rows[Math.min(prowRef.current, g.rows.length - 1)] ?? [] : null;
+    const first = shown ? shown[0] : 1, last = shown ? shown[shown.length - 1] : dd.numPages;
+    // a CSS transform on the page layer (a zoom gesture before its re-render) moves the pages: report where they
+    // are on screen, in content px (call reportInkLayout() on every frame of such a gesture)
+    const port = scrollport(el), layer = el.querySelector<HTMLElement>("[data-page-layer]");
+    let k = 1, ox = 0, oy = 0;
+    if (layer && layer.offsetWidth > 0 && getComputedStyle(layer).transform !== "none") {
+      const lr = layer.getBoundingClientRect();
+      k = lr.width / layer.offsetWidth;
+      ox = lr.left - port.rect[0] + el.scrollLeft; // the layer sits at the content origin
+      oy = lr.top - port.rect[1] + el.scrollTop;
+    }
+    const rects: number[] = [];
+    for (let n = first; n <= last; n++) rects.push(round(ox + g.lefts[n - 1] * k), round(oy + g.tops[n - 1] * k), round(dd.sizes[n - 1].w * z * k), round(dd.sizes[n - 1].h * z * k));
+    return { id: inkId, project, ...port, scale: round(z * k * 1e4) / 1e4, zoomable: true, pages: { prefix: `ink/${id}/`, first, rects }, surfaces: [], shas: inkShas };
+  }, [G, zoom, active, prow, prefs.nav, inkShas, doc]);
+  // the shell's ink_pinch goes through the same smooth zoom as a touch pinch
+  const pinchLast = useRef(1);
+  usePinch(inkId, (phase, scale, x, y) => {
+    if (phase === "begin") pinchLast.current = 1;
+    gestureZoom(scale / pinchLast.current, x, y);
+    pinchLast.current = scale;
+  });
   // ---------------------------------------------------------------- keys (the focused reader): G C V B T / Alt+← ⌘± ⌘0
   const keyRef = useRef<(e: KeyboardEvent) => void>(() => {});
   keyRef.current = (e: KeyboardEvent) => {
@@ -1036,7 +1076,7 @@ export function Reader({ pane, project, source, active = true }: Props) {
       {sep}
       {viewMenu}
       {/* the iPad's Pencil strip goes here (the shell fills this slot) */}
-      <div data-pencil-slot={pane.id} className="contents" />
+      <div data-pencil-slot={pane.id} className="contents"><InkPencilButton className={ib} /></div>
       {sep}
       <Tip label="Tutor" keys="T">
         <button id="chat-toggle" data-tutor-btn aria-label="Tutor" aria-pressed={tutorOn} onClick={toggleTutor}
@@ -1053,6 +1093,7 @@ export function Reader({ pane, project, source, active = true }: Props) {
       data-chrome-on={chromeOn ? "" : undefined} data-zoom={pct}
       onPointerMove={(e) => { if (e.pointerType === "mouse" && !e.buttons && e.clientY - e.currentTarget.getBoundingClientRect().top < 56) showChrome(1800); }}>
       <div className="relative flex min-h-0 flex-1">
+        {active && <InkFloating top={chromeOn ? 72 : 8} />}
         {side && (
           <aside className="card-in absolute inset-y-0 left-0 z-[35] flex w-80 max-w-[90%] flex-col bg-white shadow-[var(--sh-lg)]" data-side={side}>
             <div className="flex items-center gap-1 px-3.5 pb-2 pt-2.5">

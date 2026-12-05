@@ -11,7 +11,7 @@
 // server's `chat_user` event (lib/chat.ts) brings the stored message.
 import type { Participant, RemoteTrack, Room } from "livekit-client";
 import { api, type VoiceConfig } from "./api";
-import { isIpad } from "./host";
+import { shell } from "./host";
 import { native } from "./nativeBridge";
 import { createStore } from "./store";
 
@@ -105,7 +105,7 @@ function closeAudio() {
 const isAgent = (p: Participant) => p.isAgent || p.attributes?.["lk.agent.state"] !== undefined;
 
 async function audioSession(active: boolean) {
-  if (!isIpad || !native.available) return;
+  if (!shell || !native.available) return;
   // the shell's reply is awaited, but never for long: a shell without the handler must not block the call
   await native.call("voice_audio_session", { active }, 2000).catch(() => {});
 }

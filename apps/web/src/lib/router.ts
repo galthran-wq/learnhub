@@ -1,6 +1,5 @@
 // A minimal history router for the contract's routes (11 §Web app routes).
 import { useSyncExternalStore } from "react";
-import { withHost } from "./host";
 
 export type Route =
   | { name: "login" }
@@ -64,7 +63,7 @@ let current = location.pathname + location.search;
 addEventListener("popstate", () => { current = location.pathname + location.search; ls.forEach((l) => l()); });
 
 export function go(to: Route | string, opts: { replace?: boolean } = {}) {
-  const url = withHost(typeof to === "string" ? to : href(to));
+  const url = typeof to === "string" ? to : href(to);
   if (url === location.pathname + location.search) return;
   history[opts.replace ? "replaceState" : "pushState"](null, "", url);
   current = location.pathname + location.search;

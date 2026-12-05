@@ -1,15 +1,11 @@
 // Opening links (spec 12): the target file's tab if one is open, else a new tab after the one the link was in.
 // A link clicked in one side of a split shows its tab in the other side (unless it is on screen already); from the
 // chat, books go to the side showing a book. Replacing what a side showed leaves a back pill to it.
-// iPad panels never navigate themselves for lh:// links: the shell opens them (contract §iPad bridge).
-import { isIpad } from "./host";
-import { lhFor, parseLh, type LhTarget } from "./lhlink";
-import { native } from "./nativeBridge";
+import { parseLh, type LhTarget } from "./lhlink";
 import { findTab, HOME, openInTab, shownTabs, tabById, viewFor, ws, type BackEntry } from "./workspace";
 
 /** Open a target. `from` = the tab id the link was clicked in (undefined: the chat panel or elsewhere). */
 export function openTarget(t: LhTarget, from?: string) {
-  if (isIpad) { native.send("open", { url: lhFor(t) }); return; }
   const l = ws.get().layout;
   const view = viewFor(t);
   const existing = findTab(view, l);
