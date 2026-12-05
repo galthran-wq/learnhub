@@ -1,5 +1,6 @@
 // The tutor's Markdown, rendered safely: raw HTML is escaped, only lh:// and http(s) links are kept, math
 // ($…$, $$…$$) goes through KaTeX, and lh://source links become page chips that open and highlight the passage.
+import { pageLabel } from "@/lib/labels";
 import { memo, useMemo } from "react";
 import { Marked, type Tokens } from "marked";
 import katex from "katex";
@@ -38,7 +39,7 @@ const md = new Marked({
         const plain = t.text.trim();
         // long link texts are clamped (the full text is in the tooltip); chips wrap like words
         const long = plain.length > CHIP_MAX ? esc(plain.slice(0, CHIP_MAX - 1).trimEnd() + "…") : null;
-        const label = target.kind === "source" ? (/^p\.?\s*\d+$/i.test(plain) || !plain ? `p. ${target.page}` : long ?? inner) : long ?? (inner || (target.kind === "map" ? mapTitleFromPath(target.path) : "note"));
+        const label = target.kind === "source" ? (/^p\.?\s*\d+$/i.test(plain) || !plain ? `p. ${pageLabel(target.source, target.page)}` : long ?? inner) : long ?? (inner || (target.kind === "map" ? mapTitleFromPath(target.path) : "note"));
         const title = [long ? plain : "", target.kind === "source" ? target.quote ?? "" : ""].filter(Boolean).join(" — ");
         return `<a class="lh-chip" data-lh="${esc(t.href)}" href="${esc(t.href)}" title="${esc(title)}">${label}</a>`;
       }

@@ -19,8 +19,8 @@ const TOOLS: { tool: InkToolName; label: string; Icon: typeof PenLine }[] = [
 const capsule = "rounded-xl border border-stone-200 bg-white/95 shadow-[0_4px_18px_rgba(0,0,0,0.10)] backdrop-blur";
 const iconBtn = "flex size-8 items-center justify-center rounded-lg text-stone-600 hover:bg-stone-100 [&_svg]:size-[18px]";
 
-/** Put it inside the pane content's positioned box (under the pane bar, or at the top in full screen). */
-export function InkFloating() {
+/** Put it inside the pane content's positioned box. `top`: where the strip sits (below the reader's capsule while it shows). */
+export function InkFloating({ top = 8 }: { top?: number }) {
   const s = useStore(inkUi);
   if (!inkHost) return null;
   const inking = s.tool === "pen" || s.tool === "highlighter";
@@ -35,20 +35,20 @@ export function InkFloating() {
         <button aria-label="Redo ink" data-ink-redo-btn disabled={!s.canRedo} onClick={() => inkUndo("redo")} className={cn(iconBtn, "disabled:text-stone-300 disabled:hover:bg-transparent")}><Redo2 /></button>
       </div>
       {s.strip && (
-        <div className="pointer-events-none absolute inset-x-0 top-2 z-30 flex flex-col items-center gap-1.5 pl-[92px] pr-2">
+        <div className="pointer-events-none absolute inset-x-0 z-30 flex flex-col items-center gap-1.5 pl-[92px] pr-2 transition-[top] duration-150" style={{ top }}>
           <div data-ink-occluder data-ink-strip role="toolbar" aria-label="Pencil tools" className={cn(capsule, "pointer-events-auto flex items-center gap-0.5 p-1")}>
             {TOOLS.map(({ tool, label, Icon }) => {
               const on = s.tool === tool;
               return (
                 <button key={tool} data-ink-tool={tool} aria-label={label} aria-pressed={on} onClick={() => setTool(tool)}
-                  className={cn(iconBtn, on && "bg-stone-900 text-white hover:bg-stone-800")}><Icon strokeWidth={on ? 2.2 : 1.8} /></button>
+                  className={cn(iconBtn, on && "bg-accent-soft text-accent hover:bg-accent-soft")}><Icon strokeWidth={on ? 2.2 : 1.8} /></button>
               );
             })}
             <div className="mx-1 h-5 w-px bg-stone-200" />
             {colors.map((c) => (
               <button key={c} data-ink-color={c} aria-label={`Colour ${c}`} aria-pressed={inking && cur.color === c}
                 onClick={() => { if (!inking) setTool("pen"); const t = inking ? (s.tool as "pen" | "highlighter") : "pen"; setInk({ [t]: { ...s[t], color: c } }); }}
-                className={cn("flex size-8 items-center justify-center rounded-full", inking && cur.color === c && "ring-2 ring-stone-400 ring-offset-1")}>
+                className={cn("flex size-8 items-center justify-center rounded-full", inking && cur.color === c && "ring-2 ring-accent ring-offset-1")}>
                 <span className="size-5 rounded-full border border-black/10" style={{ background: c }} />
               </button>
             ))}
@@ -78,5 +78,15 @@ export function InkFloating() {
         </div>
       )}
     </>
+  );
+}
+
+/** The Pencil button for the reader's capsule (ui-v4's slot): shows or hides the strip. */
+export function InkPencilButton({ className }: { className?: string }) {
+  const on = useStore(inkUi, (s) => s.strip);
+  if (!inkHost) return null;
+  return (
+    <button aria-label="Pencil tools" aria-pressed={on} data-ink-pencil-btn onClick={() => setInk({ strip: !on, options: false })}
+      className={cn(className, on && "bg-accent-soft text-accent")}><PenLine className="size-4" /></button>
   );
 }

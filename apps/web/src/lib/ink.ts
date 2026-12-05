@@ -97,7 +97,7 @@ let layoutSeq = 0;
 let lastLayout = "";
 let raf = 0;
 
-const OCCLUDERS = "[data-radix-popper-content-wrapper], [role=dialog], [role=menu], [data-ink-occluder], #sel-menu, #hover-note, [role=status]";
+const OCCLUDERS = "[data-reader-chrome][data-on], [data-radix-popper-content-wrapper], [role=dialog], [role=menu], [data-ink-occluder], #sel-menu, #hover-note, [role=status]";
 const r4 = (r: DOMRect): [number, number, number, number] => [round(r.left), round(r.top), round(r.width), round(r.height)];
 export const round = (v: number) => Math.round(v * 100) / 100;
 

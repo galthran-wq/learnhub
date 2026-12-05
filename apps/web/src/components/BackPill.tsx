@@ -6,6 +6,7 @@ import { chat } from "@/lib/chat";
 import { useProject, viewTitle } from "@/lib/project";
 import { useStore } from "@/lib/store";
 import { cn } from "@/lib/utils";
+import { pageLabel, useLabels } from "@/lib/labels";
 import { dropBack, popBack, shownTabs, useLayout, type Pane } from "@/lib/workspace";
 
 export function BackPill({ pane }: { pane: Pane }) {
@@ -21,14 +22,16 @@ export function BackPill({ pane }: { pane: Pane }) {
     const t = setTimeout(() => setHidden(true), 9000);
     return () => clearTimeout(t);
   }, [e]);
+  useLabels(e?.view.kind === "source" ? e.view.source : undefined);
   if (!e || hidden) return null;
+  const pl = (n: number) => pageLabel(e?.view.kind === "source" ? e.view.source : undefined, n);
   const sameSource = e.view.kind === "source" && pane.view.kind === "source" && pane.view.source === e.view.source;
-  const label = e.label || (sameSource && e.scroll ? `Back to p. ${e.scroll.page}` : `Back to ${viewTitle(d, e.view)}${e.view.kind === "source" && e.scroll ? `, p. ${e.scroll.page}` : ""}`);
+  const label = e.label || (sameSource && e.scroll ? `Back to p. ${pl(e.scroll.page)}` : `Back to ${viewTitle(d, e.view)}${e.view.kind === "source" && e.scroll ? `, p. ${pl(e.scroll.page)}` : ""}`);
   return (
     <div className={cn("pointer-events-none absolute inset-x-0 z-30 flex justify-center", raised ? "bottom-[68px]" : "bottom-5")}>
-      <div id="return-chip" data-back-pill className="card-in pointer-events-auto flex items-center gap-1 rounded-full border border-stone-200 bg-white py-1 pl-1 pr-1.5 text-[13px] shadow-lg">
-        <button id="return-go" onClick={() => popBack(pane.id)} className="flex items-center gap-1.5 rounded-full px-3 py-1 font-medium text-stone-800 hover:bg-stone-100"><ChevronLeft className="size-4" />{label}</button>
-        <button aria-label="Dismiss" onClick={() => dropBack(pane.id)} className="rounded-full p-1 text-stone-400 hover:bg-stone-100"><X className="size-3.5" /></button>
+      <div id="return-chip" data-back-pill className="card-in pointer-events-auto flex items-center gap-1 rounded-full bg-white p-1 text-ui shadow-[var(--sh)]">
+        <button id="return-go" onClick={() => popBack(pane.id)} className="flex h-[30px] items-center gap-1.5 rounded-full px-2.5 text-stone-700 hover:bg-stone-900/5"><ChevronLeft className="size-4" />{label}</button>
+        <button aria-label="Dismiss" onClick={() => dropBack(pane.id)} className="grid size-[30px] place-items-center rounded-full text-stone-500 hover:bg-stone-900/5"><X className="size-3.5" /></button>
       </div>
     </div>
   );

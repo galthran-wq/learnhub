@@ -17,7 +17,7 @@ final class ShellTests: AppUITestCase {
         // the project home and the reader, in the web app's own interface
         debug("nav /p/ci/read/book")
         waitPane("reader:")
-        XCTAssertTrue(web.buttons["Zoom in"].waitForExistence(timeout: 10), "the reader's toolbar")
+        XCTAssertTrue(el("Undo ink").waitForExistence(timeout: 10), "the Pencil capsules over the reader")
         for t in ["Pen", "Highlighter", "Eraser", "Lasso (move ink)", "Done"] {
             XCTAssertTrue(el(t).exists, "Pencil strip: \(t)")
         }

@@ -84,7 +84,7 @@ final class InkTests: AppUITestCase {
         restCheck("1h-pinch")
 
         // sharp at 3x: the edge of a stroke is as crisp as a native stroke (S8: 1.5 px per edge at 3x)
-        app.webViews.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Fit' OR label MATCHES '[0-9]+%'")).firstMatch.tap()
+        debug("key 0 ctrl")   // fit
         sleep(1)
         let fit = num(ink("dump 0")["scale"])
         ink("pinch 0 \(min(3, 4 / fit))")
@@ -96,8 +96,8 @@ final class InkTests: AppUITestCase {
         restCheck("1i-3x")
 
         // two-up spreads and Pages mode (the reader's own toolbar)
-        app.webViews.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Fit' OR label MATCHES '[0-9]+%'")).firstMatch.tap()
-        el("Page layout").tap()
+        debug("key 0 ctrl")   // fit
+        debug("key v")   // the View menu
         el("Two-up").tap()
         tapAway()
         sleep(2)
@@ -105,17 +105,17 @@ final class InkTests: AppUITestCase {
         let pages = (d["pages"] as? [[String: Any]] ?? []).map { rect($0["domWin"]) }
         XCTAssertTrue(pages.count >= 2 && abs(pages[0].minY - pages[1].minY) < 1 && pages[1].minX > pages[0].maxX, "two pages side by side: \(pages)")
         restCheck("1j-two-up", minPages: 2)
-        el("Page layout").tap()
+        debug("key v")
         el("Pages").tap()
         tapAway()
         sleep(2)
         restCheck("1k-pages", minPages: 2)
-        el("Next spread").tap()
+        debug("key ArrowRight")   // a flip
         sleep(2)
         d = ink("dump 0")
         XCTAssertGreaterThan(((d["pages"] as? [[String: Any]])?.first?["n"] as? Int) ?? 0, 1, "flipped")
         restCheck("1l-pages-next", minPages: 2)
-        el("Page layout").tap()
+        debug("key v")
         el("Scroll").tap()
         el("Auto").tap()
         tapAway()
@@ -187,7 +187,7 @@ final class InkTests: AppUITestCase {
         XCTAssertEqual((ink("dump 0")["strokes"] as? [String: [[Double]]])?["ink/markers/0001"]?.count ?? 0, 0, "undone: \(u)")
         u = ink("redo")
         XCTAssertEqual((ink("dump 0")["strokes"] as? [String: [[Double]]])?["ink/markers/0001"]?.count, 1, "redone: \(u)")
-        app.webViews.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Fit' OR label MATCHES '[0-9]+%'")).firstMatch.tap()
+        debug("key 0 ctrl")   // fit
 
         // lasso: the canvas owns touches while it is the tool; a lasso drag's model change moves the stroke and is saved
         let t = ink("tool lasso")
@@ -405,9 +405,7 @@ final class InkTests: AppUITestCase {
     }
 
     func tapAway() {
-        // closes a popover: Escape isn't delivered in the simulator; tap the pane bar's empty middle
-        let bar = app.webViews.firstMatch
-        bar.coordinate(withNormalizedOffset: CGVector(dx: 0.62, dy: 0.012)).tap()
+        debug("key Escape")   // closes a popover
         sleep(1)
     }
 

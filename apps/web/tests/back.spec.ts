@@ -2,7 +2,7 @@
 // A long generated book with varied page sizes; after each Back the scroll position and current page are sampled
 // for 2 s (every frame) and must settle on the target without moving again.
 import { expect, test, type Page, type WebSocketRoute } from "@playwright/test";
-import { newProject, paletteOpen, paletteRun, putFile, uploadBook } from "./env";
+import { newProject, paletteOpen, paletteRun, putFile, uploadBook, openView, showChrome } from "./env";
 
 let project = "";
 let source = "";
@@ -118,7 +118,8 @@ test("back after a page jump returns to the exact spot and stays", async ({ page
 test("back after a contents jump", async ({ page }) => {
   await openAt(page, 28);
   await nudge(page);
-  await page.click("[data-toc-btn]"); // the side panel narrows the pane, and closes after the jump: two fit-width zooms
+  await showChrome(page);
+  await page.click("[data-toc-btn]"); // the contents panel opens over the page and closes after the jump
   await page.waitForTimeout(400);
   const line = await readingLine(page);
   await page.getByText("Part C").click();
@@ -153,7 +154,9 @@ test("back after a zoom change keeps the position within the page", async ({ pag
   const line = await readingLine(page);
   await goToPage(page, 75);
   await page.waitForTimeout(500);
-  await page.click("[aria-label='Zoom in']");
+  await openView(page);
+  await page.click("[data-zoom-in]");
+  await page.keyboard.press("Escape");
   await page.waitForTimeout(500);
   await back(page);
   await expectSettled(page, 28);

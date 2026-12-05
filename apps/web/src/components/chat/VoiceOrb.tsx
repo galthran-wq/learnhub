@@ -149,7 +149,7 @@ export function CallDock({ otherChat, onShowChat }: { otherChat: string | null; 
       </div>
       <span className="sr-only" id="call-status" aria-live="polite">{LABEL[v.status] ?? ""}</span>
       {(v.audioBlocked || otherChat) && (
-        <div className="flex items-center gap-2 text-[12px] text-stone-500">
+        <div className="flex items-center gap-2 text-meta text-stone-500">
           {v.audioBlocked && <button type="button" id="call-enable-audio" onClick={resumeAudio} className="flex items-center gap-1 text-[var(--accent)] hover:underline"><Volume2 className="size-3.5" />Enable audio</button>}
           {otherChat && <button type="button" onClick={onShowChat} className="text-[var(--accent)] hover:underline" title="This call belongs to that chat: show it">Call in {trunc(otherChat, 40)}</button>}
         </div>

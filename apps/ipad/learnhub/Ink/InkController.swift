@@ -12,7 +12,7 @@ import WebKit
 ///   - our text-selection drag (the "Select text" tool), which the page carries out (`ink_select`);
 ///   - our tap, which the page turns into a click (`ink_tap`): anywhere outside the ink areas (toolbars, menus).
 ///   With the lasso the pane's canvas takes touches itself.
-/// - Pinch with two fingers over a reader is ours too (WebKit's page zoom is off); the reader zooms (`ink_pinch`).
+/// - Pinch is the web reader's own (touch events, a CSS transform while it runs); its reports move the ink with it.
 /// - Undo works on layers (before/after drawings), so it survives re-layout; the strip's buttons drive it.
 /// - The Pencil's double-tap and squeeze follow the user's system preference.
 @MainActor
@@ -60,7 +60,8 @@ final class InkController: NSObject, UIGestureRecognizerDelegate, UIPencilIntera
         pinch.addTarget(self, action: #selector(onPinch(_:)))
         pinch.delegate = self
         pinch.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
-        host.addGestureRecognizer(pinch)
+        // not added: the web reader zooms itself with a touch pinch (a CSS transform, then a re-render), and the ink
+        // follows its reports; kept for `ink_pinch` if a native gesture is ever needed again
         pencilTap.addTarget(self, action: #selector(onPencilTap(_:)))
         pencilTap.delegate = self
         pencilTap.allowedTouchTypes = pencilTypes

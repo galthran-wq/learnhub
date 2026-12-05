@@ -11,6 +11,7 @@ export const SPREAD_GAP = 20; // px between the two pages of a spread
 export const PAD_TOP = 20;
 export const PAD_X = 28;
 export const GUTTER = 320; // the margin column for note cards (single page, wide panes)
+export const MEASURE = 780; // fit width never makes a single page wider than this (a comfortable reading measure)
 export const SIDE = 300; // each outer margin of a spread when cards fit beside it
 const NARROW_SIDE = 60; // the room kept for compact cards when a spread's outer margins are narrow
 const AUTO_MIN = 0.9; // Auto goes two-up only if each page still gets ≥ 0.9× its natural size
@@ -18,8 +19,15 @@ const HYST = 24; // px of hysteresis around the Auto threshold (scrollbars come 
 
 const key = (project: string, source: string) => `lh.view.${project}.${source}`;
 
+const DEFAULTS = "lh.readerDefaults";
+/** The reader defaults from Settings (for books opened the first time). */
+export function loadDefaults(): { layout: LayoutMode; nav: NavMode } {
+  try { const d = JSON.parse(localStorage.getItem(DEFAULTS) ?? "null"); return { layout: d?.layout === "single" || d?.layout === "two" ? d.layout : "auto", nav: d?.nav === "pages" ? "pages" : "scroll" }; } catch { return { layout: "auto", nav: "scroll" }; }
+}
+export function saveDefaults(d: { layout: LayoutMode; nav: NavMode }) { try { localStorage.setItem(DEFAULTS, JSON.stringify(d)); } catch { /* private mode */ } }
+
 export function loadPrefs(project: string, source: string, numPages: number): ViewPrefs {
-  const dflt: ViewPrefs = { layout: "auto", cover: numPages >= 40, nav: "scroll" };
+  const dflt: ViewPrefs = { ...loadDefaults(), cover: numPages >= 40 };
   try {
     const p = JSON.parse(localStorage.getItem(key(project, source)) ?? "null") as Partial<ViewPrefs> | null;
     if (!p) return dflt;
@@ -65,7 +73,7 @@ export function makeRows(n: number, two: boolean, cover: boolean): number[][] {
 
 /** The outer margin per side for cards (0 = compact cards inside the page edge). */
 export function sideFor(two: boolean, width: number, zoom: number, t: PageSize) {
-  if (!two) return width >= 980 ? GUTTER : 0;
+  if (!two) return (width - t.w * zoom) / 2 - PAD_X >= 284 ? GUTTER : 0; // the page stays centred; cards only if they fit beside it
   return width - 2 * PAD_X - SPREAD_GAP - 2 * t.w * zoom >= 2 * SIDE - 4 ? SIDE : 0;
 }
 
@@ -74,7 +82,7 @@ export function fitZoom(o: { sizes: PageSize[]; two: boolean; nav: NavMode; widt
   const t = { w: Math.max(...o.sizes.map((s) => s.w), 1), h: Math.max(...o.sizes.map((s) => s.h), 1) };
   const clamp = (z: number) => Math.min(2.5, Math.max(0.3, z));
   if (!o.two) {
-    const byW = (o.width - 2 * PAD_X - (o.width >= 980 ? GUTTER : 0)) / t.w;
+    const byW = Math.min(o.width - 2 * PAD_X, MEASURE) / t.w;
     if (o.nav === "scroll") return clamp(Math.max(0.5, byW));
     return clamp(Math.min(byW, (o.height - 2 * PAD_TOP) / t.h, 2));
   }
@@ -111,7 +119,7 @@ export function layout(o: { sizes: PageSize[]; rows: number[][]; two: boolean; n
   rows.forEach((r, i) => r.forEach((p) => { rowOf[p] = i; }));
   const rowH = rows.map((r) => Math.max(...r.map((p) => sizes[p - 1].h * z)));
   const rowWidth = (r: number[]) => (two ? 2 * maxW * z + SPREAD_GAP : sizes[r[0] - 1].w * z);
-  const needW = (two ? 2 * maxW * z + SPREAD_GAP + 2 * side : maxW * z + side) + 2 * PAD_X;
+  const needW = (two ? 2 * maxW * z + SPREAD_GAP + 2 * side : maxW * z) + 2 * PAD_X;
   let width = Math.max(o.width, needW);
   let height: number;
   const rowTop: number[] = [];
@@ -119,7 +127,7 @@ export function layout(o: { sizes: PageSize[]; rows: number[][]; two: boolean; n
     const cur = rows[Math.min(Math.max(0, o.current), rows.length - 1)] ?? [1];
     const h = rowH[rows.indexOf(cur)] ?? 0;
     height = Math.max(o.height, h + 2 * PAD_TOP);
-    width = Math.max(o.width, needW, rowWidth(cur) + 2 * PAD_X + (two ? 2 * side : side));
+    width = Math.max(o.width, needW, rowWidth(cur) + 2 * PAD_X + (two ? 2 * side : 0));
     rows.forEach((_, i) => rowTop.push(Math.round(Math.max(PAD_TOP, (height - rowH[i]) / 2))));
   } else {
     let y = PAD_TOP;
@@ -133,7 +141,7 @@ export function layout(o: { sizes: PageSize[]; rows: number[][]; two: boolean; n
     for (const p of r) {
       const s = sizes[p - 1];
       tops[p - 1] = Math.round(rowTop[i] + (rowH[i] - s.h * z) / 2);
-      if (!two) { lefts[p - 1] = Math.round(Math.max(PAD_X, (width - side - s.w * z) / 2)); continue; }
+      if (!two) { lefts[p - 1] = Math.round(Math.max(PAD_X, (width - s.w * z) / 2)); continue; }
       // in a spread, odd/even slots follow the pairing: the row's first page is on the left unless it is a lone cover
       const left = r.length === 2 ? p === r[0] : !(p === 1 && rows[0].length === 1 && rows.length > 1);
       lefts[p - 1] = Math.round(left ? mid - SPREAD_GAP / 2 - s.w * z : mid + SPREAD_GAP / 2);

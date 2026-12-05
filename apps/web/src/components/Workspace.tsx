@@ -9,6 +9,7 @@ import { go, href } from "@/lib/router";
 import { ProjectProvider, useProject, viewTitle } from "@/lib/project";
 import { chat, chatModel, loadChats, newChat, openChat, setChatOpen, setChatProject, setCurrentSourceGetter, setModel } from "@/lib/chat";
 import { keyLabel, registerCommands, type Command } from "@/lib/commands";
+import { fromLabel } from "@/lib/labels";
 import { coarse } from "@/lib/host";
 import { native } from "@/lib/nativeBridge";
 import { useStore } from "@/lib/store";
@@ -21,13 +22,15 @@ import {
 import { cn, shortDate } from "@/lib/utils";
 import { addRecent, openSwitcher, Palette, togglePalette } from "./Switcher";
 import { ChatPanel } from "./chat/ChatPanel";
-import { ProjectHome } from "./ProjectHome";
+import { logout, openSettings, ProjectHome } from "./ProjectHome";
 import { BackPill } from "./BackPill";
 import { CollectionView } from "./CollectionView";
-import { Empty, Spinner, Tip } from "./ui";
+import { Gone } from "./Gone";
+import { Button, Empty, NotFound, Spinner, Tip } from "./ui";
 import { Reader } from "./reader/Reader";
 import { NoteView } from "./notes/NoteView";
 import { PaneBar } from "./PaneBar";
+import { Shortcuts, shortcutsOpen } from "./Shortcuts";
 import { TabBar, tabDrag } from "./TabBar";
 
 const MapView = lazy(() => import("@/map/MapView"));
@@ -117,6 +120,7 @@ function WorkspaceInner({ route, project }: { route: Route; project: string }) {
       const mod = e.metaKey || e.ctrlKey;
       if (mod && !e.altKey && !e.shiftKey && e.code === "KeyJ") { e.preventDefault(); toggleTutor(); return; }
       if (mod && !e.altKey && !e.shiftKey && e.code === "KeyK") { e.preventDefault(); togglePalette(); return; }
+      if (mod && !e.altKey && !e.shiftKey && e.key === ",") { e.preventDefault(); openSettings(); return; }
       if (e.altKey && !mod) {
         const m = /^Digit([1-9])$/.exec(e.code);
         if (m && !e.shiftKey) selectTabIndex(Number(m[1]));
@@ -130,7 +134,8 @@ function WorkspaceInner({ route, project }: { route: Route; project: string }) {
         return;
       }
       if (mod || e.altKey || e.defaultPrevented || typing(e.target)) return;
-      if (e.code === "KeyF" && !e.shiftKey && !(e.target as HTMLElement)?.closest?.(".excalidraw")) { e.preventDefault(); toggleFullscreen(); }
+      if (e.key === "?" && !(e.target as HTMLElement)?.closest?.(".excalidraw")) { e.preventDefault(); shortcutsOpen.set((o) => !o); }
+      else if (e.code === "KeyF" && !e.shiftKey && !(e.target as HTMLElement)?.closest?.(".excalidraw")) { e.preventDefault(); toggleFullscreen(); }
       else if (e.key === "Escape" && ui.get().fullscreen && !document.querySelector("[data-palette],[data-tab-menu],[role=dialog]")) { e.preventDefault(); setFullscreen(false); }
     };
     addEventListener("keydown", k);
@@ -151,11 +156,17 @@ function WorkspaceInner({ route, project }: { route: Route; project: string }) {
 
   const main = useRef<HTMLDivElement>(null);
   const two = layout.sides.length === 2;
+  const [handle, setHandle] = useState(false); // the divider's swap/close handle, shown after a tap (touch)
+  const handleT = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const showHandle = () => { setHandle(true); clearTimeout(handleT.current); handleT.current = setTimeout(() => setHandle(false), 3500); };
   const startDrag = (e: React.PointerEvent) => {
     e.preventDefault();
     const box = main.current!.getBoundingClientRect();
-    const move = (ev: PointerEvent) => setSplit((ev.clientX - box.left) / box.width);
-    const up = () => { removeEventListener("pointermove", move); removeEventListener("pointerup", up); document.body.style.cursor = ""; };
+    const x0 = e.clientX;
+    let moved = false;
+    const min = Math.min(0.45, 320 / box.width); // each side keeps at least 320 px
+    const move = (ev: PointerEvent) => { if (Math.abs(ev.clientX - x0) > 4) moved = true; if (moved) setSplit(Math.min(1 - min, Math.max(min, (ev.clientX - box.left) / box.width))); };
+    const up = () => { removeEventListener("pointermove", move); removeEventListener("pointerup", up); document.body.style.cursor = ""; if (!moved && e.pointerType !== "mouse") showHandle(); };
     document.body.style.cursor = "col-resize";
     addEventListener("pointermove", move);
     addEventListener("pointerup", up);
@@ -172,6 +183,10 @@ function WorkspaceInner({ route, project }: { route: Route; project: string }) {
   const mounted = layout.tabs.filter((t) => alive.current.includes(t.id)).sort((a, b) => order.current.get(a.id)! - order.current.get(b.id)!);
 
   const showChat = fullscreen ? fsChat : chatOpen;
+  if (d.info === null) return (
+    <NotFound title={`No project called “${project}”`} body="It may have been renamed, or the link is wrong."
+      actions={<Button variant="default" data-all-projects onClick={() => go({ name: "projects" })}>All projects</Button>} />
+  );
   return (
     <div className="flex h-full flex-col" id="workspace" data-fullscreen={fullscreen ? "" : undefined}>
       {!fullscreen && <TabBar />}
@@ -192,11 +207,11 @@ function WorkspaceInner({ route, project }: { route: Route; project: string }) {
           })}
           {two && (
             <div role="separator" aria-orientation="vertical" id="pane-divider" onPointerDown={startDrag} onDoubleClick={() => setSplit(0.5)} style={{ order: 1, touchAction: "none" }}
-              className="group relative z-40 w-px shrink-0 cursor-col-resize bg-stone-200 before:absolute before:inset-y-0 before:-left-1.5 before:w-3 before:content-[''] hover:bg-indigo-300">
+              className="group relative z-40 w-px shrink-0 cursor-col-resize bg-stone-200 before:absolute before:inset-y-0 before:-left-3 before:w-6 before:content-[''] hover:bg-accent-line" data-handle={handle ? "" : undefined}>
               {/* the split's own controls, on the divider: shown on hover (always with touch) */}
               <div onPointerDown={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}
                 className={cn("absolute left-1/2 top-1/2 flex -translate-x-1/2 -translate-y-1/2 cursor-default flex-col gap-0.5 rounded-full border border-stone-200 bg-white p-0.5 shadow-md transition-opacity",
-                  coarse ? "opacity-90" : "opacity-0 focus-within:opacity-100 group-hover:opacity-100")}>
+                  handle ? "opacity-100" : coarse ? "pointer-events-none opacity-0" : "opacity-0 focus-within:opacity-100 group-hover:opacity-100")}>
                 <Tip label="Swap sides" side="right"><button data-swap aria-label="Swap sides" onClick={swapPanes} className={cn("flex items-center justify-center rounded-full text-stone-500 hover:bg-stone-100 hover:text-stone-900", coarse ? "size-10" : "size-7")}><ArrowLeftRight className="size-3.5" /></button></Tip>
                 <Tip label={`Close split  ${keyLabel("Alt+\\")}`} side="right"><button data-close-pane aria-label="Close split" onClick={() => closePane(1 - layout.focus)} className={cn("flex items-center justify-center rounded-full text-stone-500 hover:bg-stone-100 hover:text-stone-900", coarse ? "size-10" : "size-7")}><X className="size-3.5" /></button></Tip>
               </div>
@@ -207,6 +222,7 @@ function WorkspaceInner({ route, project }: { route: Route; project: string }) {
         {showChat && <ChatPanel project={project} floating={fullscreen || dockMode === "floating"} />}
       </div>
       <Palette onOpen={(v) => openInTab(v)} />
+      <Shortcuts />
       {fullscreen && <FullscreenControls chatShown={showChat} />}
     </div>
   );
@@ -222,7 +238,7 @@ function DropZone({ two, split }: { two: boolean; split: number }) {
   const left = over === 0 ? 0 : two ? split : 0.5, width = over === 0 ? (two ? split : 0.5) : two ? 1 - split : 0.5;
   return (
     <div data-drop-side={over} className="pointer-events-none absolute inset-y-0 z-50 p-2" style={{ left: `${left * 100}%`, width: `${width * 100}%` }}>
-      <div className="flex h-full items-center justify-center rounded-xl border-2 border-dashed border-indigo-300 bg-indigo-50/70 text-[13px] font-medium text-indigo-700 backdrop-blur-[1px]">
+      <div className="flex h-full items-center justify-center rounded-xl border-2 border-dashed border-accent-line bg-accent-soft/70 text-ui font-medium text-accent backdrop-blur-[1px]">
         {over === 0 ? "Show on the left" : "Show on the right"}
       </div>
     </div>
@@ -268,7 +284,7 @@ function PaneContent({ pane, project }: { pane: Pane; project: string }) {
     case "source": {
       const s = d.sources?.find((x) => x.id === v.source);
       if (!d.sources) return <><PaneBar pane={pane} /><Empty><Spinner /></Empty></>;
-      if (!s) return <><PaneBar pane={pane} /><Empty>This book is not in the project.</Empty></>;
+      if (!s) return <Gone pane={pane} name={v.source} />;
       return <><PaneBar pane={pane} /><Empty>{s.status === "processing" ? <span className="flex items-center gap-2"><Spinner />Preparing the book: reading its pages and contents…</span> : `Could not read this PDF: ${s.error ?? "unknown error"}`}</Empty></>;
     }
     case "note": return <NoteView key={pane.id + v.path} pane={pane} project={project} path={v.path} />;
@@ -321,12 +337,16 @@ function useAppCommands() {
       {
         id: "reader.page", group: "Reader", title: "Go to page", when: () => !!activeReader(),
         query: (q) => {
-          const m = /^(?:p\.?|page|go to page)?\s*(\d{1,5})$/i.exec(q);
+          const m = /^(?:p\.?|page|go to page)?\s*([0-9]{1,5}|[ivxlcdm]{1,8})$/i.exec(q);
           const r = activeReader();
-          return m && r ? { id: "reader.page.n", group: "Reader", title: `Go to page ${m[1]}`, run: () => void r.navigate(Number(m[1])) } : null;
+          const n = m && r ? fromLabel(r.source, m[1], 1e6) : null;
+          return n && r ? { id: "reader.page.n", group: "Reader", title: `Go to p. ${m![1]}`, run: () => void r.navigate(n) } : null;
         },
       },
       { id: "app.palette", group: "View", title: "Search and commands", keys: "Mod+K", when: () => false, run: () => openSwitcher.set(true) },
+      { id: "project.all", group: "Project", title: "All projects", keywords: "switch project list", run: () => go({ name: "projects" }) },
+      { id: "app.shortcuts", group: "Help", title: "Keyboard shortcuts", keys: "?", run: () => shortcutsOpen.set(true) },
+      { id: "app.logout", group: "Project", title: "Log out", keywords: "sign out", run: () => void logout() },
     ];
     return registerCommands(list);
   }, []);

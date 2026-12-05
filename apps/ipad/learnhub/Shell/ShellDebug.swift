@@ -6,6 +6,7 @@ import WebKit
 /// the last ink command (`inkStatus`, `<seq>|<json>`). Commands:
 ///
 ///   nav PATH                 the web app goes to PATH (its router)
+///   key K [ctrl]             a key press in the web app (keydown + keyup)
 ///   split                    the web app splits into two sides, or back to one (Alt+\\)
 ///   ink SEQ dump [P]         geometry of pane P (index in id order, default 0): canvas vs scroll view, the DOM's pages
 ///                            and note in window pt, strokes per layer, input state
@@ -99,6 +100,11 @@ extension ShellViewController: UITextFieldDelegate {
         let p = cmd.split(separator: " ").map(String.init)
         guard let first = p.first else { return }
         switch first {
+        case "key":
+            // a key press for the web app (the reader's G V ← → keys, Ctrl+0, Escape), dispatched like a keyboard's
+            let k = p.count > 1 ? p[1] : "Escape"
+            js("const t = document.activeElement || document.body; for (const type of ['keydown', 'keyup']) t.dispatchEvent(new KeyboardEvent(type, { key: k, code: k.length === 1 ? (/[0-9]/.test(k) ? 'Digit' + k : 'Key' + k.toUpperCase()) : k, ctrlKey: ctrl, bubbles: true, cancelable: true })); return true",
+               ["k": k, "ctrl": p.contains("ctrl")]) { _ in }
         case "split":
             js("window.lhInk && window.lhInk.split(); return true") { _ in }
         case "nav":

@@ -39,7 +39,7 @@ const card = (page: Page) => page.locator("#tutor");
 const rect = async (page: Page) => { const b = (await card(page).boundingBox())!; return { x: Math.round(b.x), y: Math.round(b.y), w: Math.round(b.width), h: Math.round(b.height) }; };
 async function drag(page: Page, sel: string, dx: number, dy: number) {
   const b = (await page.locator(sel).boundingBox())!;
-  const x = b.x + Math.min(b.width / 2, 40), y = b.y + b.height / 2;
+  const x = b.x + Math.min(b.width / 2, 120), y = b.y + b.height / 2;
   await page.mouse.move(x, y);
   await page.mouse.down();
   await page.mouse.move(x + dx / 2, y + dy / 2, { steps: 4 });
@@ -142,7 +142,7 @@ test("floating chat moves out of the way of the tutor's highlight; a drag is rem
   const s = (await spot.boundingBox())!;
   // put the card over it (by its header)
   const c = await rect(page);
-  await drag(page, "[data-chat-header]", s.x + 40 - (c.x + Math.min(c.w / 2, 40)), s.y - 20 - (c.y + 24));
+  await drag(page, "[data-chat-header]", s.x + 40 - (c.x + Math.min(c.w / 2, 120)), s.y - 20 - (c.y + 24));
   const covering = await rect(page);
   expect(overlap(covering, s)).toBe(true);
 

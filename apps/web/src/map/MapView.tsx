@@ -1,13 +1,15 @@
 // A map (M7): an Excalidraw board in maps/…/<slug>.excalidraw (npm package, no fork; spike S7).
-// Links are lh:// URLs on elements (passages, notes, submaps), opened via Excalidraw's link icon or our larger
-// badges; math is an image rendered from customData.tex with our TeX editor; saves are normalized and versioned.
+// Links are lh:// URLs on elements (passages, notes, submaps), opened via our badges; math is an image rendered from
+// customData.tex with our TeX editor; saves are normalized and versioned. ui-v4: only Excalidraw's chrome (our
+// Mermaid and Σ tools sit inside it, top right), no raw-link popover, no library button. Linking: drop a passage
+// from the book onto the map (a new linked box), or ⌘K → "Link to current page" with a box selected.
+import { pageLabel } from "@/lib/labels";
 import "./assets"; // sets EXCALIDRAW_ASSET_PATH before Excalidraw loads
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import * as Popover from "@radix-ui/react-popover";
-import { CaptureUpdateAction, Excalidraw, getCommonBounds, hashElementsVersion, newElementWith, restoreElements, sceneCoordsToViewportCoords, viewportCoordsToSceneCoords } from "@excalidraw/excalidraw";
+import { CaptureUpdateAction, convertToExcalidrawElements, Excalidraw, getCommonBounds, hashElementsVersion, newElementWith, restoreElements, sceneCoordsToViewportCoords, viewportCoordsToSceneCoords } from "@excalidraw/excalidraw";
 import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 import "@excalidraw/excalidraw/index.css";
-import { BookOpen, ChevronRight, FileText, Link2, Map as MapIcon, Sigma, Unlink, Workflow } from "lucide-react";
+import { BookOpen, ChevronRight, Sigma, Workflow } from "lucide-react";
 import { api, Conflict } from "@/lib/api";
 import { useLive } from "@/lib/data";
 import { lhMap, parseLh } from "@/lib/lhlink";
@@ -17,11 +19,13 @@ import { useProject } from "@/lib/project";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { readers, type Pane } from "@/lib/workspace";
-import { PaneBar } from "@/components/PaneBar";
-import { Button, Empty, Spinner, Tip, popoverCls } from "@/components/ui";
+import { registerCommands } from "@/lib/commands";
+import { PASSAGE_MIME } from "@/components/reader/Side";
+import { Button, Empty, Spinner, Tip } from "@/components/ui";
 import { linkFor, mathImage, parseMap, serializeScene, type LhLink, type MapScene } from "./mapFile";
 import { MathEditor } from "./MathEditor";
 import { MermaidDialog } from "./MermaidDialog";
+import { Gone } from "@/components/Gone";
 import { applyLinks, boundsOf, isPendingMermaid, loadFonts, mermaidToElements, placeDiagram, type Converted } from "./mermaid";
 
 const isMath = (e: any) => e?.type === "image" && e.customData?.kind === "math";
@@ -49,6 +53,7 @@ export default function MapView({ pane, project, path }: { pane?: Pane; project:
   const [mermaidOpen, setMermaidOpen] = useState(false);
   const [badges, setBadges] = useState<{ id: string; x: number; y: number; label: string; link: string }[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
+  const [hasEls, setHasEls] = useState(true);
   const apiRef = useRef<ExcalidrawImperativeAPI | null>(null); apiRef.current = api_;
   const sceneRef = useRef(scene); sceneRef.current = scene;
   const st = useRef<{ hash: number; sha: string | null; timer?: ReturnType<typeof setTimeout>; base: string; saving?: Promise<void> }>({ hash: 0, sha: null, base: "" });
@@ -60,7 +65,7 @@ export default function MapView({ pane, project, path }: { pane?: Pane; project:
   const load = useCallback(async () => {
     try {
       const r = await api.read(project, path);
-      if (!r) { setError("This map does not exist."); return; }
+      if (!r) { setError("gone"); return; }
       const s = await parseMap(r.text, mapTitleFromPath(path));
       st.current = { hash: hashElementsVersion(s.elements as any), sha: r.sha, base: r.text };
       setScene(s);
@@ -111,6 +116,8 @@ export default function MapView({ pane, project, path }: { pane?: Pane; project:
     snap.current = { els: elements, appState };
     const ids = Object.keys(appState?.selectedElementIds ?? {}).filter((k) => appState.selectedElementIds[k]);
     setSelected(ids.length === 1 ? ids[0] : null);
+    const live = elements.some((e) => !e.isDeleted);
+    setHasEls((x) => (x === live ? x : live));
     const h = hashElementsVersion(elements as any);
     if (h === st.current.hash) return;
     clearTimeout(st.current.timer);
@@ -235,7 +242,7 @@ export default function MapView({ pane, project, path }: { pane?: Pane; project:
       const p = sceneCoordsToViewportCoords({ sceneX: x2, sceneY: y1 }, s as any);
       const x = p.x - s.offsetLeft, y = p.y - s.offsetTop;
       if (x < -20 || y < -20 || x > s.width + 20 || y > s.height + 20) continue;
-      const label = t.kind === "source" ? `p. ${t.page}` : t.kind === "map" ? `→ ${mapTitleFromPath(t.path)}` : `→ ${d.notes?.find((n) => n.path === t.path)?.meta.title ?? "note"}`;
+      const label = t.kind === "source" ? `p. ${pageLabel(t.source, t.page)}` : t.kind === "map" ? `→ ${mapTitleFromPath(t.path)}` : `→ ${d.notes?.find((n) => n.path === t.path)?.meta.title ?? "note"}`;
       out.push({ id: e.id, x, y, label, link: e.link! });
     }
     setBadges(out);
@@ -353,64 +360,80 @@ export default function MapView({ pane, project, path }: { pane?: Pane; project:
   const crumbs = mapCrumbs(path, d.maps ?? []);
   const reader = [...readers.values()].find((r) => r.paneId !== pane?.id);
   const selEl = selected ? apiRef.current?.getSceneElements().find((e) => e.id === selected) : null;
-  const tools = (
-    <>
-      <Popover.Root>
-        <Tip label="Link the selected element"><Popover.Trigger asChild><Button size="sm" disabled={!selected} data-link-btn><Link2 />Link</Button></Popover.Trigger></Tip>
-        <Popover.Portal>
-          <Popover.Content align="start" sideOffset={6} className={cn(popoverCls, "max-h-[60vh] w-72 overflow-auto")} data-link-menu>
-            {reader && (() => {
-              const sel = reader.selection();
-              const page = sel?.page ?? reader.currentPage();
-              return (
-                <Popover.Close asChild>
-                  <button data-link-reader onClick={() => setLink({ anchor: { source: reader.source, page, quote: sel?.quote ? { exact: sel.quote } : null } })} className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] hover:bg-stone-100">
-                    <BookOpen className="size-4 text-stone-400" /><span className="flex-1 truncate">{sel ? `The selected passage, p. ${page}` : `The page open in the reader, p. ${page}`}</span>
-                  </button>
-                </Popover.Close>
-              );
-            })()}
-            <div className="px-2.5 pb-1 pt-2 text-[11px] font-medium uppercase tracking-wide text-stone-400">Notes</div>
-            {(d.notes ?? []).map((n) => (
-              <Popover.Close asChild key={n.path}>
-                <button data-link-note={n.path} onClick={() => setLink({ note: n.path.replace(/^notes\//, "") })} className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] hover:bg-stone-100"><FileText className="size-4 text-stone-400" /><span className="truncate">{n.meta.title}</span></button>
-              </Popover.Close>
-            ))}
-            <div className="px-2.5 pb-1 pt-2 text-[11px] font-medium uppercase tracking-wide text-stone-400">Maps</div>
-            {(d.maps ?? []).filter((m) => m !== path).map((m) => (
-              <Popover.Close asChild key={m}>
-                <button data-link-map={m} onClick={() => setLink({ map: m.replace(/^maps\//, "") })} className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] hover:bg-stone-100"><MapIcon className="size-4 text-stone-400" /><span className="truncate">{mapTitleFromPath(m)}</span></button>
-              </Popover.Close>
-            ))}
-            {selEl?.link && (
-              <Popover.Close asChild>
-                <button onClick={() => setLink(null)} className="mt-1 flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] text-stone-600 hover:bg-stone-100"><Unlink className="size-4 text-stone-400" />Remove the link</button>
-              </Popover.Close>
-            )}
-          </Popover.Content>
-        </Popover.Portal>
-      </Popover.Root>
-      <Tip label="Insert a diagram (Mermaid)"><Button size="icon-sm" aria-label="Insert a diagram (Mermaid)" data-mermaid-btn onClick={() => setMermaidOpen(true)}><Workflow /></Button></Tip>
-      <Tip label="Insert math (TeX)"><Button size="icon-sm" aria-label="Insert math" data-math-btn onClick={() => setEditing({ id: "", tex: "$x^2$" })}><Sigma /></Button></Tip>
-    </>
-  );
+  // ------------------------------------------------------------ linking without a link tool
+  /** A new box linked to a passage, at a viewport point (a drop) or the middle of the board. */
+  const addPassageBox = useCallback((p: { source: string; page: number; quote: string }, at?: { clientX: number; clientY: number }) => {
+    const a = apiRef.current;
+    if (!a) return;
+    const s = a.getAppState();
+    const c = viewportCoordsToSceneCoords(at ?? { clientX: s.offsetLeft + s.width / 2, clientY: s.offsetTop + s.height / 2 }, s as any);
+    const text = p.quote.replace(/\s+/g, " ").trim();
+    const short = text.length > 70 ? text.slice(0, 68).replace(/\s\S*$/, "") + "…" : text;
+    const lh: LhLink = { anchor: { source: p.source, page: p.page, quote: text ? { exact: text } : null } };
+    const [box, ...rest] = convertToExcalidrawElements([{
+      type: "rectangle", x: c.x - 110, y: c.y - 36, width: 220, height: 72, roundness: { type: 3 }, strokeColor: "#1c1917", backgroundColor: "#ffffff",
+      label: { text: short || `p. ${pageLabel(p.source, p.page)}`, fontSize: 16 },
+    } as any]);
+    const linked = newElementWith(box as any, { link: linkFor(lh), customData: { lh } } as any);
+    a.updateScene({ elements: [...a.getSceneElementsIncludingDeleted(), linked, ...rest], appState: { selectedElementIds: { [linked.id]: true } } as any, captureUpdate: CaptureUpdateAction.IMMEDIATELY });
+    setTimeout(updateBadges, 50);
+    toast(`Linked to p. ${pageLabel(p.source, p.page)}`);
+  }, [updateBadges]);
+  const [dropOn, setDropOn] = useState(false);
+  const onDragOver = (e: React.DragEvent) => { if (e.dataTransfer.types.includes(PASSAGE_MIME)) { e.preventDefault(); e.dataTransfer.dropEffect = "copy"; setDropOn(true); } };
+  const onDrop = (e: React.DragEvent) => {
+    setDropOn(false);
+    const raw = e.dataTransfer.getData(PASSAGE_MIME);
+    if (!raw) return;
+    e.preventDefault();
+    e.stopPropagation();
+    try { addPassageBox(JSON.parse(raw), { clientX: e.clientX, clientY: e.clientY }); } catch { /* bad data */ }
+  };
+  // ⌘K: link the selected element to the page (or selection) in the other pane, to a note, to a map; unlink
+  const selRef = useRef(selected); selRef.current = selected;
+  const setLinkRef = useRef(setLink); setLinkRef.current = setLink;
+  useEffect(() => {
+    if (!api_) return;
+    const otherReader = () => [...readers.values()].find((r) => r.paneId !== pane?.id);
+    const selEl = () => (selRef.current ? apiRef.current?.getSceneElements().find((e) => e.id === selRef.current) : undefined);
+    return registerCommands([
+      { id: "map.link.page", group: "Map", title: "Link to current page", keywords: "link passage book reader selection", when: () => !!selRef.current && !!otherReader(),
+        run: () => { const r = otherReader()!; const sel = r.selection(); const page = sel?.page ?? r.currentPage(); setLinkRef.current({ anchor: { source: r.source, page, quote: sel?.quote ? { exact: sel.quote } : null } }); toast(`Linked to p. ${pageLabel(r.source, page)}`); } },
+      { id: "map.link.note", group: "Map", title: "Link to a note…", keywords: "link", when: () => !!selRef.current && (d.notes?.length ?? 0) > 0,
+        children: () => (d.notes ?? []).map((n) => ({ id: `map.link.note.${n.path}`, group: "Notes", title: n.meta.title, run: () => setLinkRef.current({ note: n.path.replace(/^notes\//, "") }) })) },
+      { id: "map.link.map", group: "Map", title: "Link to a map…", keywords: "link submap", when: () => !!selRef.current && (d.maps ?? []).some((m) => m !== path),
+        children: () => (d.maps ?? []).filter((m) => m !== path).map((m) => ({ id: `map.link.map.${m}`, group: "Maps", title: d.mapTitles.get(m) ?? mapTitleFromPath(m), run: () => setLinkRef.current({ map: m.replace(/^maps\//, "") }) })) },
+      { id: "map.unlink", group: "Map", title: "Remove the link", when: () => !!selEl()?.link, run: () => setLinkRef.current(null) },
+      { id: "map.mermaid", group: "Map", title: "Insert a diagram (Mermaid)", run: () => setMermaidOpen(true) },
+      { id: "map.math", group: "Map", title: "Insert math (TeX)", run: () => setEditing({ id: "", tex: "$x^2$" }) },
+    ]);
+  }, [api_, pane?.id, path, d.notes, d.maps, d.mapTitles]);
+
+  const renderTools = useCallback(() => (
+    <div className="flex items-center gap-1" data-map-tools>
+      <Tip label="Insert a diagram (Mermaid)"><Button size="icon" variant="outline" aria-label="Insert a diagram (Mermaid)" data-mermaid-btn onClick={() => setMermaidOpen(true)} className="rounded-lg shadow-none"><Workflow /></Button></Tip>
+      <Tip label="Insert math (TeX)"><Button size="icon" variant="outline" aria-label="Insert math" data-math-btn onClick={() => setEditing({ id: "", tex: "$x^2$" })} className="rounded-lg shadow-none"><Sigma /></Button></Tip>
+    </div>
+  ), []);
+  const empty = !!scene && !hasEls;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      {pane && <PaneBar pane={pane} tools={tools} />}
-      {error ? <Empty>{error}</Empty> : !initialData ? <Empty><Spinner /></Empty> : (
-        <div className="excalidraw-host relative min-h-0 flex-1" ref={wrap} data-map-canvas={path}>
+      {error === "gone" && pane ? <Gone pane={pane} /> : error ? <Empty>{error}</Empty> : !initialData ? <Empty><Spinner /></Empty> : (
+        <div className="excalidraw-host relative min-h-0 flex-1" ref={wrap} data-map-canvas={path} onDragOver={onDragOver} onDragLeave={() => setDropOn(false)} onDrop={onDrop} onDragEnter={onDragOver}>
           <Excalidraw key={key} initialData={initialData as any} excalidrawAPI={setApi} onChange={onChange as any} onLinkOpen={onLinkOpen as any}
-            UIOptions={{ canvasActions: { loadScene: false, export: false, saveAsImage: true, toggleTheme: false } }} />
+            UIOptions={{ canvasActions: { loadScene: false, export: false, saveAsImage: true, toggleTheme: false } }} renderTopRightUI={renderTools} />
+          {dropOn && <div data-map-drop className="pointer-events-none absolute inset-2.5 z-[6] grid place-items-center rounded-[14px] border-2 border-dashed border-accent bg-accent/5"><span className="flex items-center gap-2 rounded-full bg-white px-3.5 py-2 font-medium text-accent-strong shadow-[var(--sh)]"><BookOpen className="size-4" />Drop to add a box linked to this passage</span></div>}
+          {empty && !dropOn && <div data-map-hint className="pointer-events-none absolute left-1/2 top-1/2 z-[5] w-[min(380px,80%)] -translate-x-1/2 -translate-y-1/2 text-center text-ui leading-relaxed text-stone-500">Open a book beside this map and drag a passage onto it: you get a box linked to that passage. Or select a box and use ⌘K → Link to current page.</div>}
           {badges.map((b) => (
             <button key={b.id} className="link-badge" data-badge={b.id} data-link={b.link} style={{ left: b.x + 4, top: b.y - 26 }} onClick={() => open(b.link)}>{b.label}</button>
           ))}
           {crumbs.length > 1 && (
-            <nav id="map-crumbs" className="pointer-events-auto absolute bottom-16 left-1/2 z-10 flex -translate-x-1/2 items-center gap-1 rounded-full border border-stone-200 bg-white/95 px-3 py-1 text-[13px] text-stone-600 shadow-sm">
+            <nav id="map-crumbs" className="pointer-events-auto absolute bottom-16 left-1/2 z-10 flex -translate-x-1/2 items-center gap-1 rounded-full border border-stone-200 bg-white/95 px-3 py-1 text-ui text-stone-600 shadow-sm">
               {crumbs.map((c, i) => (
                 <span key={c} className="flex items-center gap-1">
-                  {i > 0 && <ChevronRight className="size-3.5 text-stone-300" />}
-                  {i < crumbs.length - 1 ? <button className="text-indigo-600 hover:underline" onClick={() => open(lhMap(c))}>{mapTitleFromPath(c)}</button> : <span className="font-medium text-stone-800">{mapTitleFromPath(c)}</span>}
+                  {i > 0 && <ChevronRight className="size-3.5 text-stone-500" />}
+                  {i < crumbs.length - 1 ? <button className="text-accent hover:underline" onClick={() => open(lhMap(c))}>{mapTitleFromPath(c)}</button> : <span className="font-medium text-stone-800">{mapTitleFromPath(c)}</span>}
                 </span>
               ))}
             </nav>

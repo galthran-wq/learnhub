@@ -11,6 +11,7 @@ import { go } from "@/lib/router";
 import { useStore } from "@/lib/store";
 import { cn } from "@/lib/utils";
 import { Button, Spinner } from "./ui";
+import { loadDefaults, saveDefaults } from "@/lib/spread";
 
 // the ⌘K palette is the way here (no extra button anywhere)
 registerCommands([
@@ -28,10 +29,13 @@ export function Settings() {
     <div className="h-full overflow-auto bg-stone-50" id="settings">
       <header className="sticky top-0 z-10 flex h-12 items-center gap-1 border-b border-stone-200 bg-white/90 px-2 backdrop-blur">
         <Button size="icon-sm" onClick={back} aria-label="Back" id="settings-back"><ChevronLeft /></Button>
-        <h1 className="pl-1 text-[15px] font-medium text-stone-900">Settings</h1>
+        <h1 className="pl-1 text-body font-medium text-stone-900">Settings</h1>
       </header>
-      <main className={cn("mx-auto max-w-[640px] space-y-8 px-5 py-8", shell && "text-[16px]")}>
+      <main className={cn("mx-auto max-w-[640px] space-y-8 px-5 py-8", shell && "text-body")}>
         <VoiceSection />
+        <TutorSection />
+        <ReaderSection />
+        <AccountSection />
       </main>
     </div>
   );
@@ -40,8 +44,8 @@ export function Settings() {
 function Section({ id, title, note, children }: { id: string; title: string; note?: React.ReactNode; children: React.ReactNode }) {
   return (
     <section id={`settings-${id}`} className="scroll-mt-16">
-      <h2 className="mb-1 text-[13px] font-medium uppercase tracking-wide text-stone-500">{title}</h2>
-      {note && <p className="mb-3 text-[13px] text-stone-500">{note}</p>}
+      <h2 className="mb-1 text-ui font-medium uppercase tracking-wide text-stone-500">{title}</h2>
+      {note && <p className="mb-3 text-ui text-stone-500">{note}</p>}
       <div className="divide-y divide-stone-100 rounded-xl border border-stone-200 bg-white">{children}</div>
     </section>
   );
@@ -51,15 +55,15 @@ function Row({ label, hint, children, htmlFor }: { label: string; hint?: React.R
   return (
     <div className="flex items-center gap-4 px-4 py-3">
       <label htmlFor={htmlFor} className="min-w-0 flex-1">
-        <span className="block text-[14px] text-stone-800">{label}</span>
-        {hint && <span className="block text-[12.5px] text-stone-500">{hint}</span>}
+        <span className="block text-ui text-stone-800">{label}</span>
+        {hint && <span className="block text-meta text-stone-500">{hint}</span>}
       </label>
       <div className="flex shrink-0 items-center gap-2">{children}</div>
     </div>
   );
 }
 
-const selectCls = "h-8 max-w-[15rem] rounded-md border border-stone-200 bg-white px-2 text-[13.5px] text-stone-800 focus:border-[var(--accent)] focus:outline-none disabled:opacity-50";
+const selectCls = "h-8 max-w-[15rem] rounded-md border border-stone-200 bg-white px-2 text-ui text-stone-800 focus:border-[var(--accent)] focus:outline-none disabled:opacity-50";
 // the two voice setups, as in the ui-v4 Settings > Voice (cards rather than a select)
 const SETUPS: Record<string, { title: string; text: string; tag: string }> = {
   cascade: { title: "Tutor voice", text: "Your tutor hears and speaks: speech-to-text, the tutor, text-to-speech. It uses the book and its tools.", tag: "Recommended" },
@@ -95,7 +99,7 @@ function VoiceSection() {
     } catch (e: any) { setSaved(null); setErr(e?.message ?? "Could not save."); }
   };
 
-  if (!data) return <Section id="voice" title="Voice">{err ? <p className="px-4 py-3 text-[13px] text-red-600">{err}</p> : <div className="flex justify-center py-6"><Spinner /></div>}</Section>;
+  if (!data) return <Section id="voice" title="Voice">{err ? <p className="px-4 py-3 text-ui text-red-600">{err}</p> : <div className="flex justify-center py-6"><Spinner /></div>}</Section>;
   const v = data.voice, d = data.voice_defaults, o = data.voice_options;
   const eff = <K extends keyof VoiceSettings>(k: K) => (v[k] ?? d[k]) as VoiceSettings[K];
   const mode = eff("mode") ?? "cascade";
@@ -113,9 +117,9 @@ function VoiceSection() {
           return (
             <button key={m.id} type="button" role="radio" aria-checked={on} data-mode={m.id} onClick={() => { if (!on) void save({ mode: m.id as VoiceSettings["mode"] }); }}
               className={cn("rounded-lg border px-3 py-2.5 text-left transition-colors", on ? "border-[var(--accent)] bg-stone-50" : "border-stone-200 hover:border-stone-300")}>
-              <b className="block text-[13.5px] font-medium text-stone-900">{info.title}</b>
-              <small className="mt-0.5 block text-[12.5px] leading-snug text-stone-500">{info.text}</small>
-              {info.tag && <span className="mt-1.5 inline-block rounded bg-stone-100 px-1.5 py-0.5 text-[11.5px] text-stone-600">{info.tag}</span>}
+              <b className="block text-ui font-medium text-stone-900">{info.title}</b>
+              <small className="mt-0.5 block text-meta leading-snug text-stone-500">{info.text}</small>
+              {info.tag && <span className="mt-1.5 inline-block rounded bg-stone-100 px-1.5 py-0.5 text-meta text-stone-600">{info.tag}</span>}
             </button>
           );
         })}
@@ -137,7 +141,7 @@ function VoiceSection() {
             speedTimer.current = window.setTimeout(() => { void save({ speed: n }).then(() => setSpeed(null)); }, 400);
           }}
           className="w-36 accent-[var(--accent)] disabled:opacity-50" />
-        <span className="w-10 text-right text-[13px] tabular-nums text-stone-600" id="voice-speed-value">{curSpeed.toFixed(2)}×</span>
+        <span className="w-10 text-right text-ui tabular-nums text-stone-600" id="voice-speed-value">{curSpeed.toFixed(2)}×</span>
       </Row>
       <Row label="Language" htmlFor="voice-language" hint="What you speak; the tutor answers in it too.">
         <select id="voice-language" className={selectCls} value={eff("language") ?? "en"} onChange={(e) => void save({ language: e.target.value })}>
@@ -152,11 +156,48 @@ function VoiceSection() {
         </select>
       </Row>
       <div className="flex items-center px-4 py-2.5">
-        {err && <span className="text-[12.5px] text-red-600" id="settings-error">{err}</span>}
+        {err && <span className="text-meta text-red-600" id="settings-error">{err}</span>}
         <div className="flex-1" />
-        <button type="button" id="voice-reset" className="text-[12.5px] text-stone-500 hover:text-stone-800"
+        <button type="button" id="voice-reset" className="text-meta text-stone-500 hover:text-stone-800"
           onClick={() => void save({ mode: null, voice_id: null, speed: null, language: null, tutor_model: null })}>Reset to defaults</button>
       </div>
+    </Section>
+  );
+}
+
+const money = (n?: number) => (n == null ? "–" : `$${n.toFixed(2)}`);
+/** Tutor (ui-v4: small): the models with their prices, and what you've spent against the caps. */
+function TutorSection() {
+  const t = useStore(chat, (s) => s.tutor);
+  useEffect(() => { if (!chat.get().tutor) void loadTutor(); }, []);
+  const c = t?.costs;
+  return (
+    <Section id="tutor" title="Tutor" note="Each chat keeps its own model: pick it with the chip by the composer. New chats use the one you picked last.">
+      <Row label="Spent today" hint={c?.daily_cap ? `Daily cap ${money(c.daily_cap)}` : undefined}><span className="text-ui tabular-nums text-stone-900" id="spend-today">{money(c?.today)}</span></Row>
+      <Row label="Spent this month" hint={c?.monthly_cap ? `Monthly cap ${money(c.monthly_cap)}` : undefined}><span className="text-ui tabular-nums text-stone-900">{money(c?.month)}</span></Row>
+      {(t?.models ?? []).map((m) => (
+        <Row key={m.id} label={m.name} hint={m.id}><span className="text-meta tabular-nums text-stone-500">{m.price_in != null && m.price_out != null ? `$${m.price_in} / $${m.price_out} per M tokens` : ""}</span></Row>
+      ))}
+    </Section>
+  );
+}
+/** Reader defaults for books you open for the first time (each book then remembers its own). */
+function ReaderSection() {
+  const [d, setD] = useState(loadDefaults);
+  const set = (patch: Partial<typeof d>) => { const n = { ...d, ...patch }; setD(n); saveDefaults(n); };
+  const seg = (on: boolean) => cn("h-7 rounded-[7px] px-2.5 text-ui", on ? "bg-white font-medium text-stone-900 shadow-[var(--sh-sm)]" : "text-stone-700");
+  return (
+    <Section id="reader" title="Reader" note="For books you open for the first time; each book remembers its own view.">
+      <Row label="Layout"><div className="flex gap-0.5 rounded-[9px] bg-stone-100 p-[3px]">{(["auto", "single", "two"] as const).map((l) => <button key={l} data-default-layout={l} aria-pressed={d.layout === l} onClick={() => set({ layout: l })} className={seg(d.layout === l)}>{l === "auto" ? "Auto" : l === "single" ? "Single" : "Two-up"}</button>)}</div></Row>
+      <Row label="Turn pages by"><div className="flex gap-0.5 rounded-[9px] bg-stone-100 p-[3px]">{(["scroll", "pages"] as const).map((n) => <button key={n} data-default-nav={n} aria-pressed={d.nav === n} onClick={() => set({ nav: n })} className={seg(d.nav === n)}>{n === "scroll" ? "Scrolling" : "Pages"}</button>)}</div></Row>
+    </Section>
+  );
+}
+function AccountSection() {
+  return (
+    <Section id="account" title="Account">
+      <Row label="All projects"><Button variant="outline" onClick={() => go("/")}>Open</Button></Row>
+      <Row label="Log out of this device"><Button variant="outline" id="settings-logout" onClick={async () => { await api.logout().catch(() => {}); location.href = "/login"; }}>Log out</Button></Row>
     </Section>
   );
 }

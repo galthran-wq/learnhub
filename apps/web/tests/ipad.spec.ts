@@ -70,7 +70,7 @@ async function expectLayoutMatchesDom(page: Page) {
 test("iPad app: the PC workspace with the pdf.js reader; ink layers reported to the shell through zoom, pinch, spreads and Pages", async ({ page }) => {
   await page.goto(`/p/${project}/read/${source}`);
   await expect(page.locator('.page[data-page="1"] canvas[data-rendered]')).toHaveCount(1);
-  await expect(page.locator("[data-pane-bar]")).toBeVisible();
+  await expect(page.locator("[data-reader]")).toBeVisible();
   // no ink PNG in the app: the shell draws the live ink
   await expect(page.locator(".page img.ink")).toHaveCount(0);
 
@@ -94,9 +94,11 @@ test("iPad app: the PC workspace with the pdf.js reader; ink layers reported to 
   await page.waitForTimeout(900);
   expect((await last(page, "ink_layout")).seq).toBe(seq0);
 
-  // zoom: a new layout in the same frame as the DOM change
-  await page.getByRole("button", { name: "Zoom in" }).click();
-  await expect.poll(async () => (await layoutOf(page, "reader"))?.scale).toBeCloseTo(z0 * 1.2, 2);
+  // zoom (the View menu): a new layout in the same frame as the DOM change
+  await page.keyboard.press("v");
+  await page.locator("[data-view-menu] [data-zoom-in]").click();
+  await page.keyboard.press("Escape");
+  await expect.poll(async () => (await layoutOf(page, "reader"))?.scale).toBeCloseTo(z0 * 1.15, 2);
   await expectLayoutMatchesDom(page);
 
   // the shell's pinch: zoom about the fingers; the page point under them stays put
@@ -122,32 +124,34 @@ test("iPad app: the PC workspace with the pdf.js reader; ink layers reported to 
   await expectLayoutMatchesDom(page);
 
   // a CSS-scaled page layer (a zoom gesture before its re-render): the report follows the transform
-  await page.evaluate(() => { const l = document.querySelector<HTMLElement>("[data-viewer]")!.firstElementChild as HTMLElement; l.style.transformOrigin = "30% 20%"; l.style.transform = "scale(1.3)"; (window as any).lhInk.reportNow(); });
+  await page.evaluate(() => { const l = document.querySelector<HTMLElement>("[data-page-layer]")!; l.style.transformOrigin = "30% 20%"; l.style.transform = "scale(1.3)"; (window as any).lhInk.reportNow(); });
   await expectLayoutMatchesDom(page);
-  await page.evaluate(() => { const l = document.querySelector<HTMLElement>("[data-viewer]")!.firstElementChild as HTMLElement; l.style.transform = ""; (window as any).lhInk.reportNow(); });
+  await page.evaluate(() => { const l = document.querySelector<HTMLElement>("[data-page-layer]")!; l.style.transform = ""; (window as any).lhInk.reportNow(); });
 
   // two-up spreads: pages side by side
-  await page.locator("[data-zoom-label]").click(); // back to fit
-  await page.locator("[data-layout-btn]").click();
-  await page.locator('[data-layout="two"]').click();
+  const occl = async () => ((await last(page, "ink_layout"))?.occluders ?? []).length;
+  const base = await occl(); // the undo capsule and the strip (and the reader's capsule while it shows)
+  await page.keyboard.press("Control+0"); // back to fit
+  await page.keyboard.press("v");
+  await page.locator('[data-view-menu] [data-layout="two"]').click();
   // the open menu floats over the pages: the shell hides ink under it
-  await expect.poll(async () => ((await last(page, "ink_layout"))?.occluders ?? []).length).toBeGreaterThan(2); // + the undo capsule and the strip
+  await expect.poll(occl).toBeGreaterThan(base);
   await expect.poll(async () => { const r = (await layoutOf(page, "reader"))?.pages.rects ?? []; return r.length >= 8 && r[1] === r[5] && r[4] > r[0]; }).toBe(true);
   await expectLayoutMatchesDom(page);
 
   // Pages mode: only the row on screen is laid out
-  await page.locator('[data-nav-mode="pages"]').click();
+  await page.locator('[data-view-menu] [data-nav-mode="pages"]').click();
   await page.keyboard.press("Escape");
   await expect.poll(async () => (await layoutOf(page, "reader"))?.pages.rects.length).toBeLessThanOrEqual(8);
   await expectLayoutMatchesDom(page);
-  await page.locator("[data-next-page]").click();
+  await page.keyboard.press("ArrowRight");
   await expect.poll(async () => (await layoutOf(page, "reader"))?.pages.first).toBeGreaterThan(1);
   await expectLayoutMatchesDom(page);
-  await expect.poll(async () => ((await last(page, "ink_layout"))?.occluders ?? []).length).toBe(2); // only the undo capsule and the strip
+  await expect.poll(occl).toBeLessThanOrEqual(3); // the menu is gone: the capsules only
   await page.screenshot({ path: `${SCREENS}/ipad-app-pages.png` });
-  await page.locator('[data-layout-btn]').click();
-  await page.locator('[data-nav-mode="scroll"]').click();
-  await page.locator('[data-layout="auto"]').click();
+  await page.keyboard.press("v");
+  await page.locator('[data-view-menu] [data-nav-mode="scroll"]').click();
+  await page.locator('[data-view-menu] [data-layout="auto"]').click();
   await page.keyboard.press("Escape");
 });
 
@@ -201,11 +205,10 @@ test("iPad app: the Pencil tool strip, Pencil taps and selection, pointer select
   await expect.poll(() => last(page, "ink_undo")).toEqual({ action: "undo" });
 
   // a Pencil tap where nothing is drawn (WebKit ignores the Pencil): the shell asks for a click there
-  const zoomIn = (await page.getByRole("button", { name: "Zoom in" }).boundingBox())!;
-  const label = await page.locator("[data-zoom-label]").textContent();
-  await emit(page, "ink_tap", { x: zoomIn.x + zoomIn.width / 2, y: zoomIn.y + zoomIn.height / 2 });
-  await expect(page.locator("[data-zoom-label]")).not.toHaveText(label!);
-  await page.locator("[data-zoom-label]").click();
+  const done = (await page.locator("[data-ink-done]").boundingBox())!;
+  await emit(page, "ink_tap", { x: done.x + done.width / 2, y: done.y + done.height / 2 });
+  await expect(page.locator("[data-ink-strip]")).toHaveCount(0);
+  await page.locator("[data-ink-strip-open]").click();
 
   // Pencil "Select text": a drag selects as a mouse would, and the selection menu comes up
   const span = (text: string) => page.locator('.textLayer[data-page="1"] span', { hasText: text }).first();

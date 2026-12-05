@@ -1,6 +1,6 @@
 // Two-page spreads and Pages navigation in the PC reader, plus readers kept alive when the pane shows another view.
 import { expect, test, type Page, type WebSocketRoute } from "@playwright/test";
-import { api, makePdf, newProject, paletteOpen, paletteRun, putFile, redDotPng, SCREENS } from "./env";
+import { api, makePdf, newProject, paletteOpen, paletteRun, putFile, redDotPng, SCREENS, openView, showChrome, zoomOf } from "./env";
 
 let project = "";
 let source = "";
@@ -42,7 +42,7 @@ async function ready(page: Page) {
   await expect(page.locator("#tutor")).toHaveCount(0);
 }
 async function setLayout(page: Page, opts: { layout?: "auto" | "single" | "two"; cover?: boolean; nav?: "scroll" | "pages" }) {
-  await page.click("[data-layout-btn]");
+  await openView(page);
   const menu = page.locator("[data-layout-menu]");
   if (opts.layout) await menu.locator(`[data-layout="${opts.layout}"]`).click();
   if (opts.cover !== undefined && (await menu.locator("[data-cover]").getAttribute("aria-pressed")) !== String(opts.cover)) await menu.locator("[data-cover]").click();
@@ -85,7 +85,7 @@ test("Auto: two-up in a wide pane, single in a narrow one and in split panes; bo
   expect(p2.x).toBeGreaterThan(p1.x + p1.width);
   expect(p1.width).toBeGreaterThan(612 * 0.9); // each page still at ≥ 0.9×
   await page.screenshot({ path: `${SCREENS}/spreads-auto-two-${info.project.name}.png` });
-  await page.click("[data-layout-btn]");
+  await openView(page);
   await expect(page.locator("[data-layout-menu]")).toBeVisible();
   await page.screenshot({ path: `${SCREENS}/spreads-menu-${info.project.name}.png`, clip: { x: 1100, y: 0, width: 500, height: 420 } });
   await page.keyboard.press("Escape");
@@ -174,6 +174,7 @@ test("Pages mode: fit page, flips with keys and edge clicks, selection still wor
   await page.mouse.click(r.x - 20, r.y + r.height / 2); // just outside the left page works too
   await expect.poll(() => shown(page)).toEqual([1, 2]);
   // the toolbar arrows flip as well
+  await showChrome(page);
   await page.click("[data-next-page]");
   await expect.poll(() => shown(page)).toEqual([3, 4]);
   // a horizontal trackpad swipe flips
@@ -215,13 +216,17 @@ test("Pages mode: fit page, flips with keys and edge clicks, selection still wor
   // the visible region: both pages of the spread, whole (fit page)
   expect(vs.result.visible).toEqual([{ page: 7, top: 0, bottom: 1 }, { page: 8, top: 0, bottom: 1 }]);
   // zoomed in, the region is the part of the spread on screen
-  await page.click('button[aria-label="Zoom in"]');
-  await page.click('button[aria-label="Zoom in"]');
+  await openView(page);
+  await page.click("[data-zoom-in]");
+  await page.click("[data-zoom-in]");
+  await expect.poll(() => zoomOf(page)).toBeGreaterThan(130);
+  await page.waitForTimeout(300);
   const vz = (await call("get_view_state", {})).result;
   expect(vz.visible_pages).toEqual([7, 8]);
   expect(vz.visible).toHaveLength(2);
   for (const r of vz.visible) { expect(r.top).toBeGreaterThanOrEqual(0); expect(r.bottom).toBeLessThan(1); expect(r.bottom).toBeGreaterThan(r.top); }
-  await page.click("[data-zoom-label]"); // back to fit page
+  await page.click("[data-fit=page]"); // back to fit page
+  await page.keyboard.press("Escape");
   // two-up scrolling: both pages of each row on screen are reported
   await setLayout(page, { nav: "scroll" });
   await expect(reader(page)).toHaveAttribute("data-nav", "scroll");
@@ -307,8 +312,8 @@ test("annotation labels stay on screen and off the other page: braces and margin
     }
   };
 
-  // single page, the page against the viewer's left edge: a long brace label has ~100 px on the left
-  await open(page, 1200, 1000, `/p/${project}/read/${source}?page=1`);
+  // single page, the page against the viewer's left edge: a long brace label has ~30 px on the left
+  await open(page, 840, 1000, `/p/${project}/read/${source}?page=1`);
   await setLayout(page, { layout: "single", nav: "scroll" });
   await expect(reader(page)).toHaveAttribute("data-spread", "single");
   expect((await call("annotate", { source, items: [
@@ -327,6 +332,7 @@ test("annotation labels stay on screen and off the other page: braces and margin
   expect((await call("clear_annotations", { source })).result.ok).toBe(true);
 
   // two-up with narrow outer margins: the left page's labels stay on screen, the right page's off the left page
+  await page.setViewportSize({ width: 1200, height: 1000 });
   await setLayout(page, { layout: "two", cover: false, nav: "pages" });
   await page.locator("[data-page-input]").fill("3");
   await page.keyboard.press("Enter");
@@ -351,8 +357,11 @@ test("a pane switched to a map and back keeps the reader: same offset, zoom and 
   await page.addInitScript(() => { if (!sessionStorage.getItem("lh.t")) { localStorage.clear(); sessionStorage.setItem("lh.t", "1"); } });
   await open(page, 1200, 900);
   await expect(reader(page)).toHaveAttribute("data-spread", "single");
-  await page.click('button[aria-label="Zoom in"]');
-  const zoom = await page.locator("[data-zoom-label]").textContent();
+  await openView(page);
+  await page.click("[data-zoom-in]");
+  await page.keyboard.press("Escape");
+  await page.waitForTimeout(400);
+  const zoom = await zoomOf(page);
   await page.locator("[data-page-input]").fill("5");
   await page.keyboard.press("Enter");
   await page.locator("[data-viewer]").evaluate((e) => e.scrollBy(0, 137));
@@ -374,7 +383,7 @@ test("a pane switched to a map and back keeps the reader: same offset, zoom and 
   await expect(reader(page)).toBeVisible();
   const after = await page.locator("[data-viewer]").evaluate((e) => ({ top: e.scrollTop, left: e.scrollLeft }));
   expect(after).toEqual(before);
-  await expect(page.locator("[data-zoom-label]")).toHaveText(zoom!);
+  expect(await zoomOf(page)).toBe(zoom);
   await page.waitForTimeout(500);
   expect(await seqs()).toEqual(s0);
   await expect(page.locator("[data-page-input]")).toHaveValue("5");

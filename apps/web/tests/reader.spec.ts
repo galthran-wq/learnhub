@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { api, newProject, putFile, redDotPng, selectText, SCREENS, uploadBook } from "./env";
+import { api, newProject, putFile, redDotPng, selectText, SCREENS, uploadBook, openView, showChrome } from "./env";
 
 let project = "";
 let source = "";
@@ -14,7 +14,7 @@ test("highlight + comment survive a reload; list, bookmark, live updates and ink
 
   // select a passage → Highlight → comment box → Enter saves
   await selectText(page, 1, "it is also legal for a function to call itself");
-  await page.click("#sel-highlight");
+  await page.click("#sel-comment");
   await expect(page.locator("#note-box")).toBeVisible();
   await page.fill("#comment-input", "Recursion in one sentence");
   await page.keyboard.press("Enter");
@@ -30,7 +30,7 @@ test("highlight + comment survive a reload; list, bookmark, live updates and ink
   expect(rec.anchor.rects.length).toBeGreaterThan(0);
 
   // bookmark this page (bookmarks/<source>.json)
-  await page.click("[data-bookmarks-btn]");
+  await openView(page);
   await page.click("[data-bookmark-toggle]");
   await expect.poll(async () => (await a.get(`/api/p/${project}/file/bookmarks/${source}.json`)).ok()).toBe(true);
   await page.keyboard.press("Escape");
@@ -44,7 +44,9 @@ test("highlight + comment survive a reload; list, bookmark, live updates and ink
   await expect(page.locator("#hover-note")).toHaveText("Recursion in one sentence");
 
   // highlights list with search and grouping
-  await page.click("[data-highlights-btn]");
+  await showChrome(page);
+  await page.click("[data-toc-btn]");
+  await page.click("[data-side-tab=highlights]");
   await expect(page.locator("[data-highlight-list]")).toContainText("Recursion in one sentence");
   await expect(page.locator("[data-group-title]").first()).toHaveText("Today");
   await page.fill("#hl-search", "nothing like this");
@@ -72,7 +74,7 @@ test("highlight + comment survive a reload; list, bookmark, live updates and ink
   await page.screenshot({ path: `${SCREENS}/reader-highlights-${info.project.name}.png` });
 
   // delete the highlight from its comment box
-  await page.click("[data-side] button:has-text('Highlights')");
+  await page.click("[aria-label='Close contents']");
   await page.locator("[data-hl]").first().click({ force: true });
   await page.click("#delete-highlight");
   await expect.poll(async () => (await (await a.get(`/api/p/${project}/file/annotations/${source}.jsonl`)).text())).not.toContain("Recursion in one sentence");
@@ -84,15 +86,16 @@ test("selection is a soft tint on the text only (no dark highlight over the canv
   await expect(pg.locator(".textLayer[data-ready='1']")).toBeVisible();
   // drag across several lines
   const b = (await pg.boundingBox())!;
-  await page.mouse.move(b.x + 90, b.y + 115);
+  await page.mouse.move(b.x + b.width * 0.14, b.y + b.height * 0.15);
   await page.mouse.down();
-  await page.mouse.move(b.x + 300, b.y + 200, { steps: 5 });
-  await page.mouse.move(b.x + 500, b.y + 260, { steps: 5 });
+  await page.mouse.move(b.x + b.width * 0.4, b.y + b.height * 0.25, { steps: 5 });
+  await page.mouse.move(b.x + b.width * 0.65, b.y + b.height * 0.32, { steps: 5 });
   await page.mouse.up();
   await expect(page.locator("#sel-menu")).toBeVisible();
   const look = await page.evaluate(() => {
     const span = document.querySelector('.page[data-page="1"] .textLayer span[data-i]')!;
-    const alpha = (c: string) => { const m = /rgba?\(([^)]+)\)/.exec(c); const p = m ? m[1].split(/[ ,/]+/).filter(Boolean) : []; return p.length > 3 ? Number(p[3]) : 1; };
+    // rgba(r, g, b, a) or color(srgb r g b / a) (the tint is mixed from the accent)
+    const alpha = (c: string) => { const m = /\/\s*([\d.]+)\s*\)$/.exec(c) ?? /rgba\([^,]+,[^,]+,[^,]+,\s*([\d.]+)\)/.exec(c); return m ? Number(m[1]) : 1; };
     const sel = getComputedStyle(span, "::selection").backgroundColor;
     const canvas = document.querySelector('.page[data-page="1"] canvas')!;
     return { spanAlpha: alpha(sel), canvasSel: getComputedStyle(canvas).userSelect || (getComputedStyle(canvas) as any).webkitUserSelect, inSel: getSelection()!.containsNode(canvas, true) };
@@ -105,6 +108,14 @@ test("selection is a soft tint on the text only (no dark highlight over the canv
 
 test("margin: 'Note here' creates a pinned note shown as a margin card", async ({ page }, info) => {
   await page.goto(`/p/${project}/read/${source}?page=2`);
+  await page.click("[aria-label='Close tutor']"); // the margin column has room for cards when the tutor is closed
+  await openView(page);
+  await page.click("[data-view-menu] [data-layout=single]"); // the full width would make Auto go two-up
+  await page.keyboard.press("Escape");
+  await expect(page.locator("[data-reader]")).toHaveAttribute("data-spread", "single");
+  await page.locator("[data-page-input]").fill("2"); // a spread starts at p. 1: back to p. 2
+  await page.locator("[data-page-input]").press("Enter");
+  await page.waitForTimeout(800); // the re-layout settles
   const pg = page.locator('.page[data-page="2"]');
   await expect(pg.locator(".textLayer[data-ready='1']")).toBeVisible();
   const b = (await pg.boundingBox())!;

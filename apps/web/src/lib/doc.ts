@@ -3,6 +3,7 @@ import * as pdfjs from "pdfjs-dist";
 import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import { buildGlyphIndex, pageText, type GlyphIndex, type Rect, type TextItemLite } from "./glyphs";
 import { pageModel, resolveQuote, type PageModel, type Quote, type Resolution } from "./normalize";
+import { setLabels } from "./labels";
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
 
@@ -32,6 +33,7 @@ export class SourceDoc {
       cMapPacked: true,
       verbosity: 0,
     }).promise;
+    pdf.getPageLabels().then((l) => setLabels(id, l)).catch(() => {});
     if (known?.length === pdf.numPages) return new SourceDoc(id, pdf, known.map(([w, h]) => ({ w, h })));
     // otherwise page sizes up front (a getPage per page: fast in Chromium, slow in WebKit on 1,000 pages)
     const sizes: PageSize[] = new Array(pdf.numPages);

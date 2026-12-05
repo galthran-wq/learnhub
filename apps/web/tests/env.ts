@@ -200,3 +200,21 @@ export function boxesPng(w: number, h: number, boxes: [number, number, number, n
   ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(h, 4); ihdr[8] = 8; ihdr[9] = 6;
   return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk("IHDR", ihdr), chunk("IDAT", zlib.deflateSync(raw)), chunk("IEND", Buffer.alloc(0))]);
 }
+
+/** Reveal a reader's controls (ui-v4 focus mode hides them): move the mouse to the top edge of the reader. */
+export async function showChrome(page: Page, root = "") {
+  const r = page.locator(`${root} [data-reader]:visible`).first();
+  const b = await r.boundingBox();
+  if (!b) throw new Error("no reader on screen");
+  await page.mouse.move(b.x + b.width / 2 + 3, b.y + 30);
+  await page.mouse.move(b.x + b.width / 2, b.y + 24);
+  await r.locator("[data-reader-chrome][data-on]").waitFor();
+}
+/** Open a reader's View menu (zoom, fit, layout, turn, bookmarks). */
+export async function openView(page: Page, root = "") {
+  await showChrome(page, root);
+  await page.locator(`${root} [data-reader]:visible [data-view-btn]`).first().click();
+  await page.locator("[data-view-menu]").waitFor();
+}
+/** The reader's zoom in percent (data-zoom). */
+export const zoomOf = async (page: Page, root = "") => Number(await page.locator(`${root} [data-reader]:visible`).first().getAttribute("data-zoom"));

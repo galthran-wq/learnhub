@@ -1,7 +1,7 @@
 // The chat contract (11 §Chat, §Client tools) against a tiny fake responder: the page's WebSocket is routed
 // through Playwright; chat_send is answered here, everything else goes to the real server.
 import { expect, test, type WebSocketRoute } from "@playwright/test";
-import { api, getFile, newProject, SCREENS, selectText, uploadBook } from "./env";
+import { api, getFile, newProject, SCREENS, selectText, uploadBook, openView } from "./env";
 
 let project = "";
 let source = "";
@@ -174,7 +174,7 @@ test("chat: send with quotes, streamed reply with page chips, walkthrough pill, 
   await expect(page.locator('[data-ann-kind="underline"]')).toHaveCount(1);
   await expect(page.locator('[data-ann-kind="arrow"] path')).toBeVisible();
   await expect(page.locator('[data-ann-kind="brace"]')).toHaveCount(1);
-  await expect(page.locator("[data-margin-note]")).toContainText("This is the whole idea.");
+  await expect(page.locator("[data-margin-note]")).toHaveAttribute("aria-label", /This is the whole idea\./); // a marker in the page margin (the tutor panel leaves no room for cards)
   await page.waitForTimeout(1500); // let the drawings draw themselves in
   await page.screenshot({ path: `${SCREENS}/chat-annotate-${info.project.name}.png` });
 
@@ -221,7 +221,7 @@ test("walkthrough: a step's passage at the foot of the page stays clear of the s
     }, { message: `${sel} clear of the pill` }).toBe(true);
   };
   const layout = async (nav: "scroll" | "pages") => {
-    await page.click("[data-layout-btn]");
+    await openView(page);
     await page.locator(`[data-layout-menu] [data-nav-mode="${nav}"]`).click();
     await page.keyboard.press("Escape");
   };

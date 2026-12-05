@@ -1,13 +1,18 @@
-// The PC reader (M3): a virtualized pdf.js reader (spike S7) with the ui-v3 interface: classic toolbar (contents,
-// highlights, page, zoom, layout, bookmarks), highlights with an inline comment box, margin note cards, "Note here"
-// in the margin, the tutor's page annotations, the iPad ink overlay and a back stack.
+// The reader (ui-v4): a virtualized pdf.js reader (spike S7) in focus mode. No toolbar by default: a small capsule
+// (Contents, Back, the page field with the printed label, View, the Pencil slot, Tutor) appears on demand (the top
+// edge, a tap, or a key). Highlights with a compact box, margin cards or markers (never over the text), the tutor's
+// page annotations, the iPad ink overlay, a back stack, and smooth zoom (a CSS transform while the gesture runs,
+// one re-render when it settles, anchored at the pointer).
 // Layout: single pages or two-up spreads (Auto decides from the pane width), scrolled or flipped a row at a time.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import * as Popover from "@radix-ui/react-popover";
-import { BookOpen, Bookmark, Check, ChevronLeft, ChevronRight, File, Highlighter, ListTree, Minus, Plus, Sparkles, SquarePen } from "lucide-react";
+import { ArrowLeft, Bookmark, BookOpenText, Check, ChevronDown, ChevronLeft, ChevronRight, Copy, ListTree, Maximize, MessageSquareText, Minus, Plus, Sparkles, SquarePen, X } from "lucide-react";
 import { api, fileUrl, type SourceInfo } from "@/lib/api";
 import { annotationsFile, annRefs, COLOR_BG, type Ann, type Annotation, type Color } from "@/lib/annotations";
-import { addQuote, chat, walkStep } from "@/lib/chat";
+import { addQuote, chat, setChatOpen, walkStep } from "@/lib/chat";
+import { fromLabel, hasLabel, pageLabel, useLabels } from "@/lib/labels";
+import { toggleFullscreen, toggleTutor, ui } from "@/lib/ui";
+import { COLOR_SWATCH, COLORS } from "@/lib/annotations";
 import { useFile, useRecords, useTree } from "@/lib/data";
 import { SourceDoc } from "@/lib/doc";
 import type { Rect } from "@/lib/glyphs";
@@ -19,16 +24,15 @@ import { openTarget } from "@/lib/open";
 import { useProject } from "@/lib/project";
 import { useStore } from "@/lib/store";
 import { inkHost } from "@/lib/host";
-import { round, scrollport, useInkScroller, usePinch } from "@/lib/ink";
+import { reportInkLayout, round, scrollport, useInkScroller, usePinch } from "@/lib/ink";
 import { toast } from "@/lib/toast";
 import { clean, cn, newId, nowIso } from "@/lib/utils";
-import { pushBack, readers, readerState, shownTabs, updateView, useLayout, type Pane, type QuoteHints, type ReaderHandle } from "@/lib/workspace";
-import { PaneBar } from "../PaneBar";
-import { InkFloating } from "../InkTools";
+import { popBack, pushBack, readers, readerState, shownTabs, updateView, useLayout, type Pane, type QuoteHints, type ReaderHandle } from "@/lib/workspace";
+import { InkFloating, InkPencilButton } from "../InkTools";
 import { Button, Spinner, Tip, popoverCls } from "../ui";
 import { PageView } from "./PageView";
 import { AnnLayer, CrossArrows, qkey, type Geo } from "./AnnLayer";
-import { HighlightList, NoteBox, Toc } from "./Side";
+import { HighlightList, NoteBox, setPassageDrag, Toc } from "./Side";
 import { WalkPill } from "./WalkPill";
 
 /**
@@ -37,18 +41,29 @@ import { WalkPill } from "./WalkPill";
  */
 interface Props { pane: Pane; project: string; source: SourceInfo; active?: boolean }
 type Sel = { page: number; quote: Quote; rect: DOMRect };
+type FitKind = "width" | "page";
+/** A zoom anchor: the point under the pointer (viewer px), and where it is on a page (page n, fractions of it). */
+type Anchor = { x: number; y: number; X: number; Y: number; n: number; fx: number; fy: number };
+const defaultFit = (nav: string): FitKind => (nav === "pages" ? "page" : "width");
+const typingIn = (t: EventTarget | null) => !!(t as HTMLElement | null)?.closest?.("input,textarea,select,[contenteditable=true],[contenteditable=''],.ProseMirror,[role=dialog]");
 
 /** Where a released reader was (page, offset, zoom), so reopening it puts you back there. */
-const lastSpot = new Map<string, { page: number; y: number; zoom: number; fit: boolean; nav: string }>();
+const lastSpot = new Map<string, { page: number; y: number; zoom: number; fit: FitKind | null; nav: string }>();
 
 export function Reader({ pane, project, source, active = true }: Props) {
   const d = useProject();
   const [doc, setDoc] = useState<SourceDoc | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [zoom, setZoomState] = useState(1);
-  const [fit, setFit] = useState(true);
+  const [fit, setFit] = useState<FitKind | null>("width");
   const [scroll, setScroll] = useState({ top: 0, height: 800, width: 900 });
   const [side, setSide] = useState<null | "toc" | "highlights">(null);
+  const [chromeOn, setChromeOn] = useState(false);
+  const [viewOpen, setViewOpen] = useState(false);
+  const [readout, setReadout] = useState(0); // a counter: the page and zoom readout shows briefly when it changes
+  const chromeEl = useRef<HTMLDivElement>(null);
+  const pageField = useRef<HTMLInputElement>(null);
+  const layer = useRef<HTMLDivElement>(null); // the page layer (scaled with a transform while zooming)
   const [sel, setSel] = useState<Sel | null>(null);
   const [openHl, setOpenHl] = useState<string | null>(null);
   const [hover, setHover] = useState<null | { id: string; text: string; x: number; y: number }>(null);
@@ -67,8 +82,6 @@ export function Reader({ pane, project, source, active = true }: Props) {
   const [edge, setEdge] = useState(0); // Pages mode: hovering the left (-1) or right (1) flip zone
   const scroller = useRef<HTMLDivElement>(null);
   const pending = useRef<{ page: number; y?: number } | null>(null);
-  /** Pinch: page point (pt) that must stay at viewport point (vx, vy) after the next layout. */
-  const anchor = useRef<{ n: number; px: number; py: number; vx: number; vy: number } | null>(null);
   const docRef = useRef<SourceDoc | null>(null); docRef.current = doc;
   const zoomRef = useRef(zoom); zoomRef.current = zoom;
   const lastColor = useRef<Color>("yellow");
@@ -118,7 +131,7 @@ export function Reader({ pane, project, source, active = true }: Props) {
   const navRef = useRef(prefs.nav); navRef.current = prefs.nav;
   const prowRef = useRef(prow); prowRef.current = prow;
   /** Fit zoom for a pane size: fit width when scrolling, the whole page or spread in Pages mode. */
-  const fitFor = useCallback((w: number, h: number, isTwo = two) => (docRef.current ? fitZoomFor({ sizes: docRef.current.sizes, two: isTwo, nav: prefs.nav, width: w, height: h }) : 1), [two, prefs.nav]);
+  const fitFor = useCallback((w: number, h: number, isTwo = two, kind: FitKind = defaultFit(prefs.nav)) => (docRef.current ? fitZoomFor({ sizes: docRef.current.sizes, two: isTwo, nav: kind === "page" ? "pages" : "scroll", width: w, height: h }) : 1), [two, prefs.nav]);
   const sameRow = useCallback((a: number, b: number) => !!G && G.rowOf[a] === G.rowOf[b], [G]);
 
   const onScroll = useCallback(() => {
@@ -145,7 +158,7 @@ export function Reader({ pane, project, source, active = true }: Props) {
         }
       }
       onScroll();
-      if (f.fit && started.current) setZoom(f.fitFor(el.clientWidth, el.clientHeight, isTwo), true);
+      if (f.fit && started.current) setZoom(f.fitFor(el.clientWidth, el.clientHeight, isTwo, f.fit), f.fit);
     });
     ro.observe(el);
     return () => ro.disconnect();
@@ -185,16 +198,6 @@ export function Reader({ pane, project, source, active = true }: Props) {
   // commit, not only when the geometry changes: a position left pending (a re-layout that changed nothing) would
   // otherwise be applied at some later layout change, as a delayed jump to an old spot.
   useLayoutEffect(() => {
-    const an = anchor.current;
-    if (an && G && scroller.current) {
-      anchor.current = null;
-      pending.current = null;
-      const el = scroller.current;
-      el.scrollLeft = Math.max(0, G.lefts[an.n - 1] + an.px * zoomRef.current - an.vx);
-      el.scrollTop = Math.max(0, G.tops[an.n - 1] + an.py * zoomRef.current - an.vy);
-      onScroll();
-      return;
-    }
     const a = pending.current;
     if (!a || !G || !scroller.current || scroller.current.clientWidth < 100) return; // hidden: keep it for later
     pending.current = null;
@@ -202,10 +205,10 @@ export function Reader({ pane, project, source, active = true }: Props) {
     onScroll();
   });
 
-  function setZoom(z: number, isFit = false) {
+  function setZoom(z: number, isFit: FitKind | null = null) {
     const clamped = Math.round(Math.min(4, Math.max(0.3, z)) * 1000) / 1000;
-    if (Math.abs(clamped - zoomRef.current) < 0.002) { anchor.current = null; if (isFit !== fit) setFit(isFit); return; }
-    if (!pending.current && !anchor.current) { const pos = position(); if (pos) pending.current = pos; }
+    if (Math.abs(clamped - zoomRef.current) < 0.002) { if (isFit !== fit) setFit(isFit); return; }
+    if (!pending.current) { const pos = position(); if (pos) pending.current = pos; }
     setFit(isFit);
     setZoomState(clamped);
   }
@@ -218,6 +221,134 @@ export function Reader({ pane, project, source, active = true }: Props) {
     savePrefs(project, id, next);
     setPrefsState(next);
   };
+  // ---------------------------------------------------------------- smooth zoom
+  // While a gesture runs (pinch, Ctrl/⌘ + wheel, ⌘±) only the page layer's CSS transform changes, anchored at the
+  // pointer; ~150 ms after the last event the zoom is committed once: pages re-render at the new scale (the old
+  // bitmap stays stretched until the sharp one is ready) and the anchor point is put back under the pointer.
+  const zg = useRef<{ f: number; a: Anchor; fit?: FitKind; timer?: ReturnType<typeof setTimeout> } | null>(null);
+  const commitAnchor = useRef<(Anchor & { zoom: number }) | null>(null);
+  const anchorAt = useCallback((cx?: number, cy?: number): Anchor | null => {
+    const el = scroller.current, g = gRef.current, dd = docRef.current;
+    if (!el || !g || !dd || !g.rows.length) return null;
+    const r = el.getBoundingClientRect();
+    const x = cx == null ? el.clientWidth / 2 : cx - r.left, y = cy == null ? el.clientHeight / 2 : cy - r.top;
+    const X = el.scrollLeft + x, Y = el.scrollTop + y, z = zoomRef.current;
+    const row = g.rows[navRef.current === "pages" ? Math.min(prowRef.current, g.rows.length - 1) : rowAt(g, Y)] ?? g.rows[0];
+    let n = row[0];
+    for (const k of row) if (X >= g.lefts[k - 1]) n = k;
+    return { x, y, X, Y, n, fx: (X - g.lefts[n - 1]) / (dd.sizes[n - 1].w * z), fy: (Y - g.tops[n - 1]) / (dd.sizes[n - 1].h * z) };
+  }, []);
+  const clearTransform = () => { const L = layer.current?.style; if (L) { L.transition = "none"; L.transform = ""; L.transformOrigin = ""; } reportInkLayout(); };
+  const previewZoom = useCallback((f: number, a: Anchor, animate: boolean) => {
+    const cur = zg.current ?? (zg.current = { f: 1, a });
+    cur.f = Math.min(4, Math.max(0.3, zoomRef.current * f)) / zoomRef.current;
+    const L = layer.current?.style;
+    if (L) {
+      L.transition = animate ? "transform .16s cubic-bezier(.2,.7,.3,1)" : "none";
+      L.transformOrigin = `${cur.a.X}px ${cur.a.Y}px`;
+      L.transform = `scale(${cur.f})`;
+    }
+    reportInkLayout(); // the iPad app's ink follows the scaled page layer
+    setSel(null); setHover(null);
+  }, []);
+  const commitZoom = useCallback(() => {
+    const g = zg.current, el = scroller.current;
+    zg.current = null;
+    if (!g || !el) { clearTransform(); return; }
+    const f = fitRef.current;
+    const z = Math.round(Math.min(4, Math.max(0.3, g.fit ? f.fitFor(el.clientWidth, el.clientHeight, f.twoFor(f.autoTwo), g.fit) : zoomRef.current * g.f)) * 1000) / 1000;
+    setFit(g.fit ?? null);
+    if (Math.abs(z - zoomRef.current) < 0.002) { clearTransform(); return; }
+    commitAnchor.current = { ...g.a, zoom: z };
+    zoomRef.current = z;
+    setZoomState(z);
+    setReadout((n) => n + 1);
+  }, []);
+  /** A zoom gesture step (live): transform now, commit after the gesture settles. */
+  const gestureZoom = useCallback((f: number, cx?: number, cy?: number) => {
+    const a = zg.current?.a ?? anchorAt(cx, cy);
+    if (!a) return;
+    previewZoom((zg.current?.f ?? 1) * f, a, false);
+    clearTimeout(zg.current!.timer);
+    zg.current!.timer = setTimeout(commitZoom, 150);
+  }, [anchorAt, previewZoom, commitZoom]);
+  /** A zoom step (⌘±, the View menu): animated, then committed; `fit` zooms to fit width or page. */
+  const stepZoom = useCallback((f: number, fitKind?: FitKind) => {
+    const el = scroller.current;
+    const a = zg.current?.a ?? anchorAt();
+    if (!a || !el) return;
+    if (fitKind) { const ff = fitRef.current; f = ff.fitFor(el.clientWidth, el.clientHeight, ff.twoFor(ff.autoTwo), fitKind) / zoomRef.current / (zg.current?.f ?? 1); }
+    previewZoom((zg.current?.f ?? 1) * f, a, true);
+    zg.current!.fit = fitKind;
+    clearTimeout(zg.current!.timer);
+    zg.current!.timer = setTimeout(commitZoom, 180);
+  }, [anchorAt, previewZoom, commitZoom]);
+  // the commit: drop the transform and put the anchor back under the pointer, before the browser paints
+  useLayoutEffect(() => {
+    const a = commitAnchor.current, el = scroller.current;
+    if (!a || !el || !G || !doc || Math.abs(a.zoom - zoom) > 0.0005) return;
+    commitAnchor.current = null;
+    clearTransform();
+    const w = doc.sizes[a.n - 1].w * zoom, h = doc.sizes[a.n - 1].h * zoom;
+    el.scrollLeft = Math.max(0, G.lefts[a.n - 1] + a.fx * w - a.x);
+    el.scrollTop = Math.max(0, G.tops[a.n - 1] + a.fy * h - a.y);
+    onScroll();
+  }, [G, zoom, doc, onScroll]);
+  // inputs: Ctrl/⌘ + wheel and trackpad pinch (wheel + ctrlKey), Safari's gesture events, two-finger touch pinch
+  useEffect(() => {
+    const el = scroller.current;
+    if (!el || !doc) return;
+    const wheel = (e: WheelEvent) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      const d = Math.max(-60, Math.min(60, e.deltaY * (e.deltaMode === 1 ? 16 : 1)));
+      gestureZoom(Math.exp(-d * 0.006), e.clientX, e.clientY);
+    };
+    let gBase = 1;
+    const gStart = (e: Event) => { e.preventDefault(); gBase = 1; };
+    const gChange = (e: Event) => { e.preventDefault(); const sc = (e as unknown as { scale: number; clientX: number; clientY: number }); gestureZoom(sc.scale / gBase, sc.clientX, sc.clientY); gBase = sc.scale; };
+    const gEnd = (e: Event) => e.preventDefault();
+    let pinch: { d: number } | null = null;
+    const dist = (t: TouchList) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+    const tStart = (e: TouchEvent) => { if (e.touches.length === 2) pinch = { d: dist(e.touches) }; };
+    const tMove = (e: TouchEvent) => {
+      if (!pinch || e.touches.length !== 2) return;
+      e.preventDefault();
+      const d = dist(e.touches);
+      gestureZoom(d / pinch.d, (e.touches[0].clientX + e.touches[1].clientX) / 2, (e.touches[0].clientY + e.touches[1].clientY) / 2);
+      pinch.d = d;
+    };
+    const tEnd = (e: TouchEvent) => { if (e.touches.length < 2) pinch = null; };
+    el.addEventListener("wheel", wheel, { passive: false });
+    el.addEventListener("gesturestart", gStart as EventListener);
+    el.addEventListener("gesturechange", gChange as EventListener);
+    el.addEventListener("gestureend", gEnd as EventListener);
+    el.addEventListener("touchstart", tStart, { passive: true });
+    el.addEventListener("touchmove", tMove, { passive: false });
+    el.addEventListener("touchend", tEnd, { passive: true });
+    return () => {
+      el.removeEventListener("wheel", wheel); el.removeEventListener("gesturestart", gStart as EventListener); el.removeEventListener("gesturechange", gChange as EventListener);
+      el.removeEventListener("gestureend", gEnd as EventListener); el.removeEventListener("touchstart", tStart); el.removeEventListener("touchmove", tMove); el.removeEventListener("touchend", tEnd);
+    };
+  }, [doc, gestureZoom]);
+
+  // ---------------------------------------------------------------- the capsule (shown on demand)
+  const chromeT = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const viewOpenRef = useRef(viewOpen); viewOpenRef.current = viewOpen;
+  const showChrome = useCallback((ms = 2200) => {
+    setChromeOn(true);
+    clearTimeout(chromeT.current);
+    if (!ms) return;
+    const hide = () => {
+      const el = chromeEl.current;
+      if (el && (el.matches(":hover") || el.contains(document.activeElement) || viewOpenRef.current)) { chromeT.current = setTimeout(hide, 800); return; }
+      setChromeOn(false);
+    };
+    chromeT.current = setTimeout(hide, ms);
+  }, []);
+  useEffect(() => () => clearTimeout(chromeT.current), []);
+  useEffect(() => { if (!viewOpen && chromeOn) showChrome(1600); }, [viewOpen]); // eslint-disable-line react-hooks/exhaustive-deps
+
   // after a layout change: Pages mode starts at fit page; otherwise keep fitting if we were
   const modeKey = `${two}|${prefs.nav}`;
   const lastMode = useRef("");
@@ -226,7 +357,8 @@ export function Reader({ pane, project, source, active = true }: Props) {
     if (!started.current || !el || lastMode.current === modeKey) return;
     const navChanged = lastMode.current.split("|")[1] !== prefs.nav;
     lastMode.current = modeKey;
-    if (navChanged || fit) setZoom(fitFor(el.clientWidth, el.clientHeight), true);
+    const kind = navChanged ? defaultFit(prefs.nav) : fit;
+    if (kind) setZoom(fitFor(el.clientWidth, el.clientHeight, two, kind), kind);
   }, [modeKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // first layout: Auto from the pane width, fit, then go to the requested page
@@ -241,10 +373,11 @@ export function Reader({ pane, project, source, active = true }: Props) {
     const isTwo = twoFor(auto);
     lastMode.current = `${isTwo}|${prefs.nav}`;
     const keepZoom = back && !back.fit && back.nav === prefs.nav;
-    const z = keepZoom ? back.zoom : fitFor(el.clientWidth, el.clientHeight, isTwo);
+    const kind = keepZoom ? null : back?.fit ?? defaultFit(prefs.nav);
+    const z = keepZoom ? back.zoom : fitFor(el.clientWidth, el.clientHeight, isTwo, kind ?? undefined);
     zoomRef.current = z;
     setZoomState(z);
-    if (keepZoom) setFit(false);
+    setFit(kind);
     setScroll({ top: 0, height: el.clientHeight, width: el.clientWidth });
     pending.current = back ? { page: back.page, y: back.y } : { page: nav?.page ?? (pane.view.kind === "source" ? pane.view.page : undefined) ?? 1, y: nav?.y };
     if (nav?.quote) setTimeout(() => void navigate(nav.page, nav.quote, { spot: true, noBack: true }), 50);
@@ -282,10 +415,11 @@ export function Reader({ pane, project, source, active = true }: Props) {
   // report the page (URL, last page on Home, the server's view_state)
   useEffect(() => {
     if (!doc || !active) return;
-    if (!editingPage.current) setPageInput(String(curPage));
+    if (!editingPage.current) setPageInput(pageLabel(id, curPage));
     const t = setTimeout(() => {
       updateView(pane.id, { page: curPage });
       localStorage.setItem(`lh.page.${project}.${id}`, String(curPage));
+      localStorage.setItem(`lh.lastRead.${project}`, JSON.stringify({ source: id, at: Date.now() }));
     }, 400);
     return () => clearTimeout(t);
   }, [curPage, doc, active, pane.id, project, id]);
@@ -452,7 +586,8 @@ export function Reader({ pane, project, source, active = true }: Props) {
   const clearSel = () => { window.getSelection()?.removeAllRanges(); setSel(null); };
 
   // ---------------------------------------------------------------- actions
-  const addHighlight = async () => {
+  const commentFirst = useRef(false); // a highlight made with "Comment" opens with the comment field focused
+  const addHighlight = async (comment = false) => {
     const dd = docRef.current;
     if (!sel || !dd) return;
     const r = await dd.resolve(sel.quote, sel.page);
@@ -465,7 +600,7 @@ export function Reader({ pane, project, source, active = true }: Props) {
     };
     clearSel();
     setAnnRects((m) => ({ ...m, [hid]: { page, rects: r.rects } }));
-    try { await apply([{ op: "add", id: hid, record }]); setOpenHl(hid); setActiveHl(hid); } catch (e) { toast(`Could not save the highlight: ${(e as Error).message}`); }
+    try { await apply([{ op: "add", id: hid, record }]); if (comment) { commentFirst.current = true; setOpenHl(hid); setActiveHl(hid); } } catch (e) { toast(`Could not save the highlight: ${(e as Error).message}`); }
   };
 
   const quoteBody = (page: number, quote: string, extra = "") => `> ${quote.replace(/\n/g, " ")} [p. ${page}](${lhSource(id, page, quote)})\n\n${extra ? extra + "\n\n" : ""}`;
@@ -503,13 +638,18 @@ export function Reader({ pane, project, source, active = true }: Props) {
   };
 
   const pages = doc?.numPages ?? source.pages ?? 1;
+  useLabels(id); // re-render when the printed labels arrive
+  const label = (n: number) => pageLabel(id, n);
   const bookmarks: number[] = useMemo(() => { try { return bmFile ? JSON.parse(bmFile.text).pages ?? [] : []; } catch { return []; } }, [bmFile]);
   const toggleBookmark = async () => {
     const next = bookmarks.includes(curPage) ? bookmarks.filter((x) => x !== curPage) : [...bookmarks, curPage].sort((a, b) => a - b);
     const text = JSON.stringify({ v: 1, pages: next }) + "\n";
     try { const r = await api.write(project, `bookmarks/${id}.json`, text, bmFile?.sha ?? null, "application/json"); setBmFile({ text, sha: r.sha }); }
-    catch { toast("Bookmarks changed elsewhere; try again."); }
+    catch { toast("Bookmarks changed elsewhere; try again."); return; }
+    toast(bookmarks.includes(curPage) ? `Removed the bookmark on p. ${label(curPage)}` : `Bookmarked p. ${label(curPage)}`);
   };
+  /** ← Back: the newest entry of this tab's back stack (a jump in the book, or the view a link came from). */
+  const goBack = () => { if (pane.back.length) popBack(pane.id); };
   const jump = (page: number, y?: number) => {
     const from = position();
     if (from && isJump(from.page, page)) pushBack(pane.id, { view: { kind: "source", source: id, page: from.page }, label: "", sticky: false, scroll: from });
@@ -721,16 +861,17 @@ export function Reader({ pane, project, source, active = true }: Props) {
     if (x >= r - inner && x <= r + 48) return 1;
     return 0;
   };
-  const down = useRef<{ x: number; y: number } | null>(null);
-  const onViewerDown = (e: React.PointerEvent) => { down.current = { x: e.clientX, y: e.clientY }; };
+  const down = useRef<{ x: number; y: number; type: string } | null>(null);
+  const onViewerDown = (e: React.PointerEvent) => { down.current = { x: e.clientX, y: e.clientY, type: e.pointerType }; };
   const onViewerClick = (e: React.MouseEvent) => {
-    if (!pagesMode) return;
     const d0 = down.current;
     if (d0 && Math.hypot(e.clientX - d0.x, e.clientY - d0.y) > 5) return; // a drag (text selection) never flips
     if (!window.getSelection()?.isCollapsed) return;
-    if ((e.target as HTMLElement).closest("button,a,input,textarea,[data-note-card],[data-margin-note],#margin-ghost")) return;
-    const z = edgeAt(e.clientX, e.clientY);
-    if (z) flip(z);
+    if ((e.target as HTMLElement).closest("button,a,input,textarea,[data-note-card],[data-margin-note],[data-marker],#margin-ghost")) return;
+    const z = pagesMode ? edgeAt(e.clientX, e.clientY) : 0;
+    if (z) { flip(z); return; }
+    // a tap on the page (touch) shows or hides the reader controls
+    if (d0 && d0.type !== "mouse") { if (chromeOn) setChromeOn(false); else showChrome(4000); }
   };
   const onViewerMove = (e: React.MouseEvent) => {
     if (!pagesMode) return;
@@ -779,7 +920,7 @@ export function Reader({ pane, project, source, active = true }: Props) {
     const first = shown ? shown[0] : 1, last = shown ? shown[shown.length - 1] : dd.numPages;
     // a CSS transform on the page layer (a zoom gesture before its re-render) moves the pages: report where they
     // are on screen, in content px (call reportInkLayout() on every frame of such a gesture)
-    const port = scrollport(el), layer = el.firstElementChild as HTMLElement | null;
+    const port = scrollport(el), layer = el.querySelector<HTMLElement>("[data-page-layer]");
     let k = 1, ox = 0, oy = 0;
     if (layer && layer.offsetWidth > 0 && getComputedStyle(layer).transform !== "none") {
       const lr = layer.getBoundingClientRect();
@@ -791,131 +932,198 @@ export function Reader({ pane, project, source, active = true }: Props) {
     for (let n = first; n <= last; n++) rects.push(round(ox + g.lefts[n - 1] * k), round(oy + g.tops[n - 1] * k), round(dd.sizes[n - 1].w * z * k), round(dd.sizes[n - 1].h * z * k));
     return { id: inkId, project, ...port, scale: round(z * k * 1e4) / 1e4, zoomable: true, pages: { prefix: `ink/${id}/`, first, rects }, surfaces: [], shas: inkShas };
   }, [G, zoom, active, prow, prefs.nav, inkShas, doc]);
-  // the shell's pinch (fingers on the pages): zoom about the fingers, at most once a frame
-  const pinch = useRef<{ z0: number; vx: number; vy: number; n: number; px: number; py: number; scale: number; raf: number } | null>(null);
+  // the shell's ink_pinch goes through the same smooth zoom as a touch pinch
+  const pinchLast = useRef(1);
   usePinch(inkId, (phase, scale, x, y) => {
-    const el = scroller.current, g = gRef.current, dd = docRef.current;
-    if (!el || !g || !dd) return;
-    const b = el.getBoundingClientRect();
-    const vx = x - b.left - el.clientLeft, vy = y - b.top - el.clientTop;
-    if (phase === "begin" || !pinch.current) {
-      const z0 = zoomRef.current, cx = vx + el.scrollLeft, cy = vy + el.scrollTop;
-      const row = g.rows[navRef.current === "pages" ? Math.min(prowRef.current, g.rows.length - 1) : rowAt(g, cy)] ?? [1];
-      const n = row.find((p) => cx < g.lefts[p - 1] + dd.sizes[p - 1].w * z0) ?? row[row.length - 1];
-      pinch.current = { z0, vx, vy, n, px: (cx - g.lefts[n - 1]) / z0, py: (cy - g.tops[n - 1]) / z0, scale, raf: 0 };
-    }
-    const p = pinch.current;
-    p.scale = scale; p.vx = vx; p.vy = vy;
-    if (phase === "end") { cancelAnimationFrame(p.raf); pinch.current = null; }
-    const applyNow = () => { p.raf = 0; anchor.current = { n: p.n, px: p.px, py: p.py, vx: p.vx, vy: p.vy }; setZoom(p.z0 * p.scale); };
-    if (phase === "end") applyNow();
-    else if (!p.raf) p.raf = requestAnimationFrame(applyNow);
+    if (phase === "begin") pinchLast.current = 1;
+    gestureZoom(scale / pinchLast.current, x, y);
+    pinchLast.current = scale;
   });
+  // ---------------------------------------------------------------- keys (the focused reader): G C V B T / Alt+← ⌘± ⌘0
+  const keyRef = useRef<(e: KeyboardEvent) => void>(() => {});
+  keyRef.current = (e: KeyboardEvent) => {
+    if (e.defaultPrevented || !doc) return;
+    const mod = e.metaKey || e.ctrlKey;
+    if (mod && !e.altKey && (e.key === "=" || e.key === "+" || e.key === "-" || e.key === "0")) {
+      e.preventDefault();
+      if (e.key === "0") stepZoom(1, defaultFit(prefs.nav)); else stepZoom(e.key === "-" ? 1 / 1.15 : 1.15);
+      return;
+    }
+    if (e.altKey && !mod && e.key === "ArrowLeft") { e.preventDefault(); goBack(); return; }
+    if (mod || e.altKey || typingIn(e.target)) return;
+    const k = e.key;
+    if (k === "g" || k === "G") { e.preventDefault(); showChrome(0); setTimeout(() => { pageField.current?.focus(); pageField.current?.select(); }, 0); }
+    else if (k === "c" || k === "C") { e.preventDefault(); setSide((x) => (x ? null : "toc")); }
+    else if (k === "v" || k === "V") { e.preventDefault(); showChrome(0); setViewOpen(true); }
+    else if (k === "b" || k === "B") { e.preventDefault(); void toggleBookmark(); }
+    else if (k === "t" || k === "T") { e.preventDefault(); toggleTutor(); }
+    else if (k === "/") { e.preventDefault(); if (ui.get().fullscreen) toggleTutor(); else setChatOpen(true); setTimeout(() => document.getElementById("tutor-input")?.focus(), 60); }
+    else if (k === "Escape" && side) { setSide(null); }
+  };
+  useEffect(() => {
+    if (!isActive) return;
+    const k = (e: KeyboardEvent) => keyRef.current(e);
+    addEventListener("keydown", k);
+    return () => removeEventListener("keydown", k);
+  }, [isActive]);
+  // the page and zoom readout: shown briefly while you scroll
+  const userScroll = useRef(0);
+  useEffect(() => { if (performance.now() - userScroll.current < 800) setReadout((n) => n + 1); }, [curPage]);
+  const [readoutOn, setReadoutOn] = useState(false);
+  useEffect(() => { if (!readout) return; setReadoutOn(true); const t = setTimeout(() => setReadoutOn(false), 900); return () => clearTimeout(t); }, [readout]);
 
   const hlOpen = annotations?.find((a) => a.id === openHl) ?? null;
   const chapters = useMemo(() => (source.toc ?? []).filter((t) => t.level === 1 && t.page != null).map((t) => ({ title: t.title, page: t.page! })), [source.toc]);
   const compact = scroll.width < 640;
 
-  const tools = (
-    <>
-      <Tip label="Contents"><Button size="icon-sm" variant={side === "toc" ? "subtle" : "ghost"} aria-label="Contents" data-toc-btn onClick={() => setSide((s) => (s === "toc" ? null : "toc"))}><ListTree /></Button></Tip>
-      <Tip label="Highlights"><Button size="icon-sm" variant={side === "highlights" ? "subtle" : "ghost"} aria-label="Highlights" data-highlights-btn onClick={() => setSide((s) => (s === "highlights" ? null : "highlights"))}><Highlighter /></Button></Tip>
-      <div className="ml-2 flex shrink-0 items-center gap-0.5">
-          {!compact && <Button size="icon-sm" onClick={() => step(-1)} aria-label={two ? "Previous spread" : "Previous page"} data-prev-page><ChevronLeft /></Button>}
-          <input aria-label="Page" data-page-input value={pageInput} inputMode="numeric" onChange={(e) => setPageInput(e.target.value)} onFocus={(e) => { editingPage.current = true; e.target.select(); }}
-            onBlur={() => { editingPage.current = false; setPageInput(String(curPageRef.current)); }}
-            onKeyDown={(e) => { if (e.key === "Enter") { jump(Math.max(1, Math.min(pages, Number(e.currentTarget.value) || 1))); e.currentTarget.blur(); } }}
-            className="h-7 w-11 rounded-md border border-stone-200 bg-white text-center text-[13px] tabular-nums focus:border-indigo-400 focus:outline-none" />
-          <span className="whitespace-nowrap px-1 text-[13px] tabular-nums text-stone-400">/ {pages}</span>
-          {!compact && <Button size="icon-sm" onClick={() => step(1)} aria-label={two ? "Next spread" : "Next page"} data-next-page><ChevronRight /></Button>}
-          {!compact && <>
-          <div className="mx-1.5 h-5 w-px bg-stone-200" />
-          <Button size="icon-sm" onClick={() => setZoom(zoom / 1.2)} aria-label="Zoom out"><Minus /></Button>
-          <button onClick={() => setZoom(fitFor(scroll.width, scroll.height), true)} title={pagesMode ? "Fit page" : "Fit width"} data-zoom-label className={cn("h-7 w-12 rounded-md text-center text-[12.5px] tabular-nums", fit ? "text-stone-500" : "text-indigo-600 hover:bg-stone-100")}>{Math.round(zoom * 100)}%</button>
-          <Button size="icon-sm" onClick={() => setZoom(zoom * 1.2)} aria-label="Zoom in"><Plus /></Button>
-          </>}
-      </div>
-    </>
-  );
   const isBm = bookmarks.includes(curPage);
-  const seg = (on: boolean) => cn("flex-1 rounded-md px-2 py-1 text-[12.5px]", on ? "bg-white font-medium text-stone-900 shadow-sm" : "text-stone-500 hover:text-stone-800");
+  const coarse = matchMedia("(pointer: coarse)").matches;
+  const chatShown = useStore(chat, (c) => c.open);
+  const fsChat = useStore(ui, (u) => (u.fullscreen ? u.fsChat : null));
+  const tutorOn = fsChat ?? chatShown;
+  const backTop = pane.back[pane.back.length - 1];
+  const backLabel = !backTop ? "Back" : backTop.scroll && !backTop.tab ? `Back to p. ${label(backTop.scroll.page)}` : "Back";
+  const seg = (on: boolean) => cn("flex-1 whitespace-nowrap rounded-[7px] px-1.5 text-ui", coarse ? "h-10" : "h-7", on ? "bg-white font-medium text-stone-900 shadow-[var(--sh-sm)]" : "text-stone-700 hover:text-stone-900");
+  const sep = <span className="mx-1 h-[18px] w-px shrink-0 bg-stone-200" aria-hidden />;
+  const ib = cn("flex shrink-0 items-center justify-center rounded-lg text-stone-600 transition-colors hover:bg-stone-900/5 hover:text-stone-900 disabled:pointer-events-none disabled:opacity-35", coarse ? "size-11" : "size-8");
+  const pct = Math.round(zoom * 100);
+
   const viewMenu = (
-    <Popover.Root>
-      <Tip label="Page layout"><Popover.Trigger asChild><Button size="icon-sm" aria-label="Page layout" data-layout-btn>{two ? <BookOpen /> : <File />}</Button></Popover.Trigger></Tip>
+    <Popover.Root open={viewOpen} onOpenChange={setViewOpen}>
+      <Tip label="View" keys="V"><Popover.Trigger asChild>
+        <button aria-label="View" data-layout-btn data-view-btn className={cn("flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-ui font-medium text-stone-700 hover:bg-stone-900/5", coarse ? "h-11" : "h-8", viewOpen && "bg-accent-soft text-accent")}>
+          <BookOpenText />View<ChevronDown className="size-3.5" />
+        </button>
+      </Popover.Trigger></Tip>
       <Popover.Portal>
-        <Popover.Content align="end" sideOffset={6} className={cn(popoverCls, "w-64 p-2.5")} data-layout-menu>
-          <div className="px-0.5 pb-1.5 text-[11.5px] font-medium uppercase tracking-wide text-stone-400">Layout</div>
-          <div className="flex rounded-lg bg-stone-100 p-0.5">
-            {(["auto", "single", "two"] as const).map((l) => <button key={l} data-layout={l} aria-pressed={prefs.layout === l} onClick={() => setPrefs({ layout: l })} className={seg(prefs.layout === l)}>{l === "auto" ? "Auto" : l === "single" ? "Single" : "Two-up"}</button>)}
+        <Popover.Content align="center" sideOffset={8} collisionPadding={8} className={cn(popoverCls, "w-[300px] p-2")} data-layout-menu data-view-menu onCloseAutoFocus={(e) => e.preventDefault()}>
+          <div className="space-y-2 p-1">
+            <div className="flex items-center gap-3"><span className="w-14 text-meta text-stone-500">Zoom</span>
+              <div className="flex flex-1 items-center justify-between rounded-[9px] bg-stone-100 p-[3px]">
+                <button aria-label="Zoom out" data-zoom-out className={cn(ib, coarse ? "size-10" : "size-7")} onClick={() => stepZoom(1 / 1.15)}><Minus className="size-4" /></button>
+                <b data-zoom-label className="text-ui font-semibold tabular-nums text-stone-900">{pct}%</b>
+                <button aria-label="Zoom in" data-zoom-in className={cn(ib, coarse ? "size-10" : "size-7")} onClick={() => stepZoom(1.15)}><Plus className="size-4" /></button>
+              </div>
+            </div>
+            <div className="flex items-center gap-3"><span className="w-14 text-meta text-stone-500">Fit</span>
+              <div className="flex flex-1 gap-0.5 rounded-[9px] bg-stone-100 p-[3px]">
+                {(["width", "page"] as const).map((k) => <button key={k} data-fit={k} aria-pressed={fit === k} onClick={() => stepZoom(1, k)} className={seg(fit === k)}>{k === "width" ? "Width" : "Page"}</button>)}
+              </div>
+            </div>
+            <div className="flex items-center gap-3"><span className="w-14 text-meta text-stone-500">Layout</span>
+              <div className="flex flex-1 gap-0.5 rounded-[9px] bg-stone-100 p-[3px]">
+                {(["auto", "single", "two"] as const).map((l) => <button key={l} data-layout={l} aria-pressed={prefs.layout === l} onClick={() => setPrefs({ layout: l })} className={seg(prefs.layout === l)}>{l === "auto" ? "Auto" : l === "single" ? "Single" : "Two-up"}</button>)}
+              </div>
+            </div>
+            {prefs.layout !== "single" && (
+              <label className="ml-[68px] flex cursor-pointer items-center gap-2 text-ui text-stone-700">
+                <button role="checkbox" data-cover aria-checked={prefs.cover} aria-pressed={prefs.cover} onClick={() => setPrefs({ cover: !prefs.cover })}
+                  className={cn("flex size-4 items-center justify-center rounded border", prefs.cover ? "border-accent bg-accent text-white" : "border-stone-400 bg-white")}>{prefs.cover && <Check className="size-3" strokeWidth={3} />}</button>
+                Cover page alone
+              </label>
+            )}
+            <div className="flex items-center gap-3"><span className="w-14 text-meta text-stone-500">Turn</span>
+              <div className="flex flex-1 gap-0.5 rounded-[9px] bg-stone-100 p-[3px]">
+                {(["scroll", "pages"] as const).map((n) => <button key={n} data-nav-mode={n} aria-pressed={prefs.nav === n} onClick={() => setPrefs({ nav: n })} className={seg(prefs.nav === n)}>{n === "scroll" ? "Scroll" : "Pages"}</button>)}
+              </div>
+            </div>
           </div>
-          {prefs.layout === "auto" && <div className="px-0.5 pt-1.5 text-[12px] leading-snug text-stone-500" data-auto-hint>{two ? "Two pages: this pane is wide enough." : "One page: two would be too small here."}</div>}
-          <button data-cover aria-pressed={prefs.cover} disabled={prefs.layout === "single"} onClick={() => setPrefs({ cover: !prefs.cover })}
-            className="mt-1.5 flex w-full items-start gap-2 rounded-md px-1 py-1.5 text-left hover:bg-stone-50 disabled:opacity-40 disabled:hover:bg-transparent">
-            <span className={cn("mt-0.5 flex size-4 shrink-0 items-center justify-center rounded border", prefs.cover ? "border-indigo-500 bg-indigo-500 text-white" : "border-stone-300 bg-white")}>{prefs.cover && <Check className="size-3" strokeWidth={3} />}</span>
-            <span className="text-[13px] leading-snug text-stone-800">Book cover<span className="block text-[12px] text-stone-500">{prefs.cover ? "Page 1 alone, then 2–3, 4–5" : "Pairs: 1–2, 3–4"}</span></span>
+          <div className="mx-1 my-1.5 h-px bg-stone-200" />
+          <button data-bookmark-toggle onClick={() => void toggleBookmark()} className={cn("flex w-full items-center gap-2.5 rounded-lg px-2 text-left text-ui text-stone-900 hover:bg-stone-900/5", coarse ? "min-h-11" : "min-h-8")}>
+            <Bookmark className={cn("size-4 text-stone-600", isBm && "fill-accent text-accent")} /><span className="flex-1">{isBm ? "Remove bookmark" : "Bookmark this page"}</span><span className="text-meta text-stone-500">B</span>
           </button>
-          <div className="mx-0.5 my-2 h-px bg-stone-100" />
-          <div className="px-0.5 pb-1.5 text-[11.5px] font-medium uppercase tracking-wide text-stone-400">Navigation</div>
-          <div className="flex rounded-lg bg-stone-100 p-0.5">
-            {(["scroll", "pages"] as const).map((n) => <button key={n} data-nav-mode={n} aria-pressed={prefs.nav === n} onClick={() => setPrefs({ nav: n })} className={seg(prefs.nav === n)}>{n === "scroll" ? "Scroll" : "Pages"}</button>)}
-          </div>
-          {pagesMode && <div className="px-0.5 pt-1.5 text-[12px] leading-snug text-stone-500">Turn with ← →, Space, a swipe or the page edges.</div>}
+          {bookmarks.length > 0 && (
+            <div className="flex flex-wrap gap-1.5 px-2 pb-1 pt-1">
+              {bookmarks.map((b) => (
+                <button key={b} data-bookmark={b} onClick={() => { setViewOpen(false); jump(b); }} className="flex items-center gap-1 rounded-md bg-accent-soft px-2 py-0.5 text-meta font-medium text-accent-strong hover:bg-accent-line">
+                  <Bookmark className="size-3" />p. {label(b)}
+                </button>
+              ))}
+            </div>
+          )}
+          <div className="mx-1 my-1.5 h-px bg-stone-200" />
+          <button onClick={() => { setViewOpen(false); toggleFullscreen(); }} className={cn("flex w-full items-center gap-2.5 rounded-lg px-2 text-left text-ui text-stone-900 hover:bg-stone-900/5", coarse ? "min-h-11" : "min-h-8")}>
+            <Maximize className="size-4 text-stone-600" /><span className="flex-1">Full screen</span><span className="text-meta text-stone-500">F</span>
+          </button>
         </Popover.Content>
       </Popover.Portal>
     </Popover.Root>
   );
-  const right = (
-    <>{viewMenu}<Popover.Root>
-      <Tip label="Bookmarks"><Popover.Trigger asChild><Button size="icon-sm" aria-label="Bookmarks" data-bookmarks-btn><Bookmark className={cn(isBm && "fill-amber-400 text-amber-500")} /></Button></Popover.Trigger></Tip>
-      <Popover.Portal>
-        <Popover.Content align="end" sideOffset={6} className={cn(popoverCls, "w-64")}>
-          <button data-bookmark-toggle onClick={toggleBookmark} className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[13.5px] font-medium hover:bg-stone-100"><Bookmark className="size-4 text-stone-500" />{isBm ? `Remove bookmark on p. ${curPage}` : `Bookmark p. ${curPage}`}</button>
-          <div className="mx-2 my-1 h-px bg-stone-100" />
-          {bookmarks.length === 0 && <div className="px-2.5 py-2 text-[13px] text-stone-500">No bookmarks yet.</div>}
-          {bookmarks.map((b) => {
-            const ch = [...chapters].reverse().find((c) => c.page <= b);
-            return (
-              <Popover.Close asChild key={b}>
-                <button data-bookmark={b} onClick={() => jump(b)} className="flex w-full items-baseline gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] hover:bg-stone-100">
-                  <span className="flex-1 truncate">{ch?.title ?? "Front matter"}</span><span className="tabular-nums text-stone-400">p. {b}</span>
-                </button>
-              </Popover.Close>
-            );
-          })}
-        </Popover.Content>
-      </Popover.Portal>
-    </Popover.Root></>
+
+  const capsule = (
+    <div ref={chromeEl} role="toolbar" aria-label="Reader controls" data-reader-chrome data-on={chromeOn ? "" : undefined}
+      onPointerEnter={() => showChrome()} onFocusCapture={() => showChrome(0)} onBlurCapture={() => showChrome(1600)}
+      className={cn("absolute left-1/2 top-2.5 z-30 flex max-w-[calc(100%-16px)] -translate-x-1/2 items-center gap-0.5 rounded-[14px] bg-white/95 p-1 shadow-[var(--sh)] backdrop-blur transition-[opacity,translate] duration-150",
+        chromeOn ? "translate-y-0 opacity-100" : "pointer-events-none -translate-y-2 opacity-0")}>
+      <Tip label="Contents and highlights" keys="C"><button aria-label="Contents" data-toc-btn data-highlights-btn aria-pressed={!!side} onClick={() => setSide((x) => (x ? null : "toc"))} className={cn(ib, side && "bg-accent-soft text-accent")}><ListTree className="size-[18px]" /></button></Tip>
+      <Tip label={backLabel} keys="Alt+ArrowLeft"><button aria-label={backLabel} data-back-btn disabled={!pane.back.length} onClick={goBack} className={ib}><ArrowLeft className="size-[18px]" /></button></Tip>
+      {sep}
+      {scroll.width >= 520 && <Tip label={two ? "Previous spread" : "Previous page"}><button aria-label={two ? "Previous spread" : "Previous page"} data-prev-page onClick={() => step(-1)} className={ib}><ChevronLeft className="size-[18px]" /></button></Tip>}
+      <label className="flex shrink-0 items-center gap-1.5 px-1.5 text-ui text-stone-500" title="Go to page (G)">
+        <span>p.</span>
+        <input ref={pageField} aria-label="Page (printed number)" data-page-input value={pageInput} inputMode="text" onChange={(e) => setPageInput(e.target.value)}
+          onFocus={(e) => { editingPage.current = true; e.target.select(); }}
+          onBlur={() => { editingPage.current = false; setPageInput(label(curPageRef.current)); }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") { const n = fromLabel(id, e.currentTarget.value, pages); if (n) jump(n); e.currentTarget.blur(); }
+            if (e.key === "Escape") e.currentTarget.blur();
+            if (!(e.metaKey || e.ctrlKey || e.altKey)) e.stopPropagation();
+          }}
+          className={cn("w-[52px] rounded-[7px] border border-transparent bg-stone-900/5 text-center font-medium tabular-nums text-stone-900 outline-none focus:border-accent focus:bg-white focus:ring-3 focus:ring-accent-soft", coarse ? "h-10" : "h-7")} />
+        <small className="whitespace-nowrap text-meta tabular-nums" data-page-index>{hasLabel(id, curPage) ? `${curPage} / ${pages}` : `/ ${pages}`}</small>
+      </label>
+      {scroll.width >= 520 && <Tip label={two ? "Next spread" : "Next page"}><button aria-label={two ? "Next spread" : "Next page"} data-next-page onClick={() => step(1)} className={ib}><ChevronRight className="size-[18px]" /></button></Tip>}
+      {sep}
+      {viewMenu}
+      {/* the iPad's Pencil strip goes here (the shell fills this slot) */}
+      <div data-pencil-slot={pane.id} className="contents"><InkPencilButton className={ib} /></div>
+      {sep}
+      <Tip label="Tutor" keys="T">
+        <button id="chat-toggle" data-tutor-btn aria-label="Tutor" aria-pressed={tutorOn} onClick={toggleTutor}
+          className={cn("flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-ui font-medium text-stone-700 hover:bg-stone-900/5", coarse ? "h-11" : "h-8", tutorOn && "bg-accent-soft text-accent hover:bg-accent-soft")}>
+          <Sparkles className="size-4" />Tutor
+        </button>
+      </Tip>
+    </div>
   );
 
-  const coarse = matchMedia("(pointer: coarse)").matches;
+  const selColor = (c: Color) => { lastColor.current = c; void addHighlight(); };
   return (
-    <div className={cn("relative min-h-0 flex-1 flex-col", active ? "flex" : "hidden")} data-reader={id} data-active={active ? undefined : "false"} data-spread={two ? "two" : "single"} data-nav={prefs.nav} data-cover={two ? String(prefs.cover) : undefined}>
-      {active && <PaneBar pane={pane} tools={tools} right={right} />}
+    <div className={cn("relative min-h-0 flex-1 flex-col bg-paper", active ? "flex" : "hidden")} data-reader={id} data-active={active ? undefined : "false"} data-spread={two ? "two" : "single"} data-nav={prefs.nav} data-cover={two ? String(prefs.cover) : undefined}
+      data-chrome-on={chromeOn ? "" : undefined} data-zoom={pct}
+      onPointerMove={(e) => { if (e.pointerType === "mouse" && !e.buttons && e.clientY - e.currentTarget.getBoundingClientRect().top < 56) showChrome(1800); }}>
       <div className="relative flex min-h-0 flex-1">
-        {active && <InkFloating />}
+        {active && <InkFloating top={chromeOn ? 72 : 8} />}
         {side && (
-          <aside className="absolute inset-y-0 left-0 z-20 flex w-72 flex-col border-r border-stone-200 bg-white shadow-xl xl:static xl:shadow-none" data-side={side}>
-            <div className="mx-3 mb-1 mt-3 flex rounded-lg bg-stone-100 p-0.5 text-[12.5px]">
-              {(["toc", "highlights"] as const).map((s) => <button key={s} onClick={() => setSide(s)} className={cn("flex-1 rounded-md py-1", side === s ? "bg-white font-medium shadow-sm" : "text-stone-500")}>{s === "toc" ? "Contents" : "Highlights"}</button>)}
+          <aside className="card-in absolute inset-y-0 left-0 z-[35] flex w-80 max-w-[90%] flex-col bg-white shadow-[var(--sh-lg)]" data-side={side}>
+            <div className="flex items-center gap-1 px-3.5 pb-2 pt-2.5">
+              <div className="flex gap-0.5 rounded-[9px] bg-stone-100 p-[3px]">
+                {(["toc", "highlights"] as const).map((x) => <button key={x} data-side-tab={x} onClick={() => setSide(x)} className={cn(seg(side === x), "px-3")}>{x === "toc" ? "Contents" : "Highlights"}</button>)}
+              </div>
+              <div className="flex-1" />
+              <Tip label="Close" keys="Esc"><button aria-label="Close contents" onClick={() => setSide(null)} className={ib}><X className="size-4" /></button></Tip>
             </div>
             <div className="min-h-0 flex-1 overflow-auto px-2 pb-6">
               {side === "toc"
-                ? <Toc items={source.toc ?? []} current={curPage} onGo={(n) => { jump(n); if (coarse || scroll.width < 900) setSide(null); }} />
-                : <HighlightList annotations={annotations ?? []} chapters={chapters} onGo={(a) => { setActiveHl(a.id); const r = annRects[a.id]; jump(r?.page ?? a.anchor.page, r?.rects[0]?.[1]); setFlash(a.id); setTimeout(() => setFlash(null), 2400); if (coarse || scroll.width < 900) setSide(null); }} />}
+                ? <Toc items={source.toc ?? []} current={curPage} label={label} onGo={(n) => { jump(n); if (coarse || scroll.width < 900) setSide(null); }} />
+                : <HighlightList annotations={annotations ?? []} chapters={chapters} label={label} source={id} onGo={(a) => { setActiveHl(a.id); const r = annRects[a.id]; jump(r?.page ?? a.anchor.page, r?.rects[0]?.[1]); setFlash(a.id); setTimeout(() => setFlash(null), 2400); if (coarse || scroll.width < 900) setSide(null); }} />}
             </div>
           </aside>
         )}
         <div ref={scroller} onScroll={onScroll} onPointerDown={onViewerDown} onClick={(e) => { setActiveHl(null); onViewerClick(e); }} onMouseMove={onViewerMove} onMouseLeave={() => setEdge(0)}
-          id={`viewer-${pane.id}`} data-viewer data-row={pagesMode ? curRow : undefined} className="min-w-0 flex-1 overflow-auto bg-stone-200/60 [-webkit-overflow-scrolling:touch]" style={{ overscrollBehavior: "contain" }}>
-          {error ? <div className="p-8 text-center text-[13.5px] text-red-600">Could not open the PDF: {error}</div> : !doc ? <div className="flex h-full items-center justify-center"><Spinner /></div> : (
-            <div className="relative" style={{ height: total, width: contentW }} onMouseMove={onGutterMove} onMouseLeave={() => setGhost(null)}>
+          onWheel={() => { userScroll.current = performance.now(); }} onTouchMove={() => { userScroll.current = performance.now(); }} onKeyDown={() => { userScroll.current = performance.now(); }}
+          onDragStart={(e) => { if (sel) setPassageDrag(e, { source: id, page: sel.page, quote: sel.quote.exact }); }}
+          id={`viewer-${pane.id}`} data-viewer data-row={pagesMode ? curRow : undefined} className="min-w-0 flex-1 overflow-auto [-webkit-overflow-scrolling:touch]" style={{ overscrollBehavior: "contain", touchAction: "pan-x pan-y" }}>
+          {error ? <div className="p-8 text-center text-ui text-red-700">Could not open the PDF: {error}</div> : !doc ? <div className="flex h-full items-center justify-center"><Spinner /></div> : (
+            <div ref={layer} data-page-layer className="relative will-change-transform" style={{ height: total, width: contentW }} onMouseMove={onGutterMove} onMouseLeave={() => setGhost(null)}>
               {visible.map((n) => (
                 <PageView key={n} doc={doc} n={n} zoom={zoom} top={tops[n - 1]} left={pageLeft(n)} inkUrl={inkByPage.get(n)}
                   onClick={onPageClick} onMove={onPageMove} onLeave={() => setHover(null)}>
+                  {bookmarks.includes(n) && <Bookmark data-ribbon={n} className="pointer-events-none absolute -top-0.5 right-[22px] z-[6] size-[22px] fill-accent text-accent" />}
                   <PageOverlay n={n} zoom={zoom} w={doc.sizes[n - 1].w * zoom} h={doc.sizes[n - 1].h * zoom} narrow={narrow} side={G?.sides[n - 1] ?? "right"} room={roomOf(n)}
                     highlights={byPage.get(n) ?? EMPTY_A} rects={annRects} flash={flash}
                     notes={notesByPage.get(n) ?? []} spot={spot?.page === n ? spot : null} anns={anns} geo={geo}
-                    onOpenNote={openNoteFromHere} />
+                    onOpenNote={openNoteFromHere} onOpenHl={(hid) => { setOpenHl(hid); setActiveHl(hid); }} />
                 </PageView>
               ))}
               <CrossArrows anns={anns} geo={geo} tops={tops} left={pageLeft} sizes={doc.sizes} zoom={zoom} narrow={narrow} visible={visible} sameRow={sameRow} />
@@ -929,35 +1137,55 @@ export function Reader({ pane, project, source, active = true }: Props) {
                   </div>
                 );
               })()}
-              {ghost && (
+              {ghost && !coarse && (
                 <button id="margin-ghost" onClick={() => noteHere(ghost.page, ghost.y)}
-                  className="absolute z-30 flex -translate-y-1/2 items-center gap-1 rounded-md border border-dashed border-stone-300 bg-white/80 px-2 py-0.5 text-[12px] text-stone-500 hover:border-stone-400 hover:text-stone-800"
+                  className="absolute z-30 flex -translate-y-1/2 items-center gap-1 rounded-md border border-dashed border-stone-300 bg-white/80 px-2 py-0.5 text-meta text-stone-500 hover:border-stone-400 hover:text-stone-800"
                   style={ghost.side === "left" ? { left: pageLeft(ghost.page) - 24, top: ghost.top, transform: "translate(-100%, -50%)" } : { left: pageLeft(ghost.page) + doc.sizes[ghost.page - 1].w * zoom + 24, top: ghost.top }}>
-                  <Plus className="size-3" />Note here
+                  <Plus className="size-3" />New note
                 </button>
               )}
             </div>
           )}
         </div>
+        {capsule}
+        <div data-readout aria-hidden className={cn("pointer-events-none absolute bottom-4 right-4 z-20 rounded-full bg-stone-800/85 px-2.5 py-1 text-meta tabular-nums text-white transition-opacity duration-300", readoutOn ? "opacity-100" : "opacity-0")}>
+          p. {label(curPage)}{hasLabel(id, curPage) ? `  ·  ${curPage} / ${pages}` : ` / ${pages}`}  ·  {pct}%
+        </div>
       </div>
 
       {sel && (
-        <div className="fixed z-40 flex gap-0.5 rounded-lg bg-stone-900 p-1 shadow-xl" id="sel-menu"
-          style={{ top: Math.min(innerHeight - 56, Math.max(56, coarse ? sel.rect.bottom + 14 : sel.rect.top - 46)), left: Math.min(innerWidth - 360, Math.max(8, sel.rect.left + sel.rect.width / 2 - 170)) }}
-          onMouseDown={(e) => e.preventDefault()}>
-          <button id="sel-highlight" onClick={addHighlight} className="flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-[13px] text-white hover:bg-stone-700"><Highlighter className="size-3.5" />Highlight</button>
-          <button id="sel-note" onClick={noteFromSelection} className="flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-[13px] text-white hover:bg-stone-700"><SquarePen className="size-3.5" />New note</button>
-          <button id="sel-ask" onClick={askSelection} className="flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-[13px] text-white hover:bg-stone-700"><Sparkles className="size-3.5" />{tray ? `Add to question (${tray + 1})` : "Ask tutor"}</button>
+        <div role="toolbar" aria-label="Selection" id="sel-menu" onMouseDown={(e) => e.preventDefault()}
+          className={cn("card-in fixed z-40 flex items-center gap-px rounded-[10px] bg-stone-800 p-0.5 text-stone-200 shadow-[var(--sh-lg)]", coarse ? "h-11" : "h-8")}
+          style={{ top: Math.min(innerHeight - 56, Math.max(56, coarse ? sel.rect.bottom + 14 : sel.rect.top - 42)), left: Math.min(innerWidth - 300, Math.max(8, sel.rect.left + sel.rect.width / 2 - 140)) }}>
+          {COLORS.map((c, i) => (
+            <Tip key={c} label={`Highlight ${c}`} side="top">
+              <button id={i === 0 ? "sel-highlight" : undefined} data-sel-color={c} aria-label={`Highlight ${c}`} onClick={() => selColor(c)} className={cn("grid place-items-center rounded-[7px] hover:bg-white/10", coarse ? "h-10 w-8" : "h-7 w-[22px]")}>
+                <span className={cn("block rounded-full shadow-[inset_0_0_0_1px_rgba(0,0,0,.12)]", coarse ? "size-[18px]" : "size-3.5")} style={{ background: COLOR_SWATCH[c] }} />
+              </button>
+            </Tip>
+          ))}
+          <span className="mx-[3px] h-4 w-px bg-white/20" />
+          <Tip label="Comment" side="top"><button id="sel-comment" aria-label="Comment" onClick={() => void addHighlight(true)} className={cn("grid place-items-center rounded-[7px] hover:bg-white/10 hover:text-white", coarse ? "size-10" : "size-7")}><MessageSquareText className="size-4" /></button></Tip>
+          <Tip label="New note" side="top"><button id="sel-note" aria-label="New note" onClick={noteFromSelection} className={cn("grid place-items-center rounded-[7px] hover:bg-white/10 hover:text-white", coarse ? "size-10" : "size-7")}><SquarePen className="size-4" /></button></Tip>
+          <Tip label="Copy" side="top"><button id="sel-copy" aria-label="Copy" onClick={() => { void navigator.clipboard?.writeText(sel.quote.exact).catch(() => {}); clearSel(); toast("Copied"); }} className={cn("grid place-items-center rounded-[7px] hover:bg-white/10 hover:text-white", coarse ? "size-10" : "size-7")}><Copy className="size-4" /></button></Tip>
+          <span className="mx-[3px] h-4 w-px bg-white/20" />
+          <button id="sel-ask" onClick={askSelection} className={cn("flex items-center gap-1.5 rounded-[7px] pl-[7px] pr-[9px] text-ui font-medium text-white hover:bg-white/10", coarse ? "h-10" : "h-7")}><Sparkles className="size-4" />{tray ? `Add (${tray + 1})` : "Ask"}</button>
         </div>
       )}
-      {hover && !hlOpen && (
-        <div id="hover-note" className="pointer-events-none fixed z-40 max-w-[260px] rounded-lg bg-stone-900 px-2.5 py-1.5 text-[12.5px] leading-snug text-white shadow-lg" style={{ top: hover.y + 16, left: Math.min(innerWidth - 270, hover.x + 8) }}>{hover.text}</div>
+      {hover && !hlOpen && !coarse && (
+        <div id="hover-note" className="pointer-events-none fixed z-40 max-w-[260px] rounded-lg bg-stone-900 px-2.5 py-1.5 text-meta leading-snug text-white shadow-lg" style={{ top: hover.y + 16, left: Math.min(innerWidth - 270, hover.x + 8) }}>{hover.text}</div>
       )}
       {hlOpen && (
-        <NoteBox key={hlOpen.id} a={hlOpen} focus={!coarse && !hlOpen.comment}
+        <NoteBox key={hlOpen.id} a={hlOpen} focus={commentFirst.current} source={id}
           onColor={(c) => { lastColor.current = c; void apply([{ op: "update", id: hlOpen.id, record: { color: c } }]); }}
-          onClose={(comment) => { if (comment !== (hlOpen.comment ?? "")) void apply([{ op: "update", id: hlOpen.id, record: { comment } }]); setOpenHl(null); }}
-          onDelete={() => { void apply([{ op: "delete", id: hlOpen.id }]); setOpenHl(null); setActiveHl(null); }}
+          onClose={(comment) => { commentFirst.current = false; if (comment !== (hlOpen.comment ?? "")) void apply([{ op: "update", id: hlOpen.id, record: { comment } }]); setOpenHl(null); }}
+          onDelete={() => {
+            const rec = { ...hlOpen } as Record<string, unknown>;
+            const hid = hlOpen.id;
+            delete rec.id;
+            void apply([{ op: "delete", id: hid }]); setOpenHl(null); setActiveHl(null);
+            toast("Highlight deleted", { action: { label: "Undo", run: () => void apply([{ op: "add", id: hid, record: rec }]) } });
+          }}
           onExpand={(comment) => { setOpenHl(null); if (hlOpen.note && d.notePaths.has(hlOpen.note)) openNoteFromHere(hlOpen.note); else void expand(hlOpen, comment); }}
           onAsk={(comment) => { if (comment !== (hlOpen.comment ?? "")) void apply([{ op: "update", id: hlOpen.id, record: { comment } }]); setOpenHl(null); addQuote({ source: id, page: hlOpen.anchor.page, quote: hlOpen.anchor.quote }); }} />
       )}
@@ -1006,15 +1234,18 @@ async function lineAt(doc: SourceDoc, n: number, y: number): Promise<string | nu
 }
 
 type NoteCard = { path: string; title: string; excerpt: string; rects: Rect[] };
-function PageOverlay({ n, zoom, w, h, narrow: narrowPane, side, room, highlights, rects, flash, notes, spot, anns, geo, onOpenNote }: {
+/** A page's overlays: highlights, the tutor's spot and marks, note anchors, and the margin items (pinned notes, the
+ *  tutor's margin notes, highlight comments): cards beside the page when its outer margin has room, else small
+ *  markers in the page's own white margin that open on a tap. Nothing is ever drawn over the text column. */
+function PageOverlay({ n, zoom, w, h, narrow: narrowPane, side, room, highlights, rects, flash, notes, spot, anns, geo, onOpenNote, onOpenHl }: {
   n: number; zoom: number; w: number; h: number; narrow: boolean; side: "left" | "right"; room: [number, number]; highlights: Annotation[]; rects: Record<string, { page: number; rects: Rect[] }>; flash: string | null;
-  notes: NoteCard[]; spot: { id: string; rects: Rect[] } | null; anns: Ann[]; geo: Geo; onOpenNote: (path: string) => void;
+  notes: NoteCard[]; spot: { id: string; rects: Rect[] } | null; anns: Ann[]; geo: Geo; onOpenNote: (path: string) => void; onOpenHl: (id: string) => void;
 }) {
   const [hoverNote, setHoverNote] = useState<string | null>(null);
-  // compact cards inside the page when the outer margin can't hold a full card (260 px + 20 px gap)
+  const [pop, setPop] = useState<string | null>(null);
+  // cards need the outer margin to hold 260 px + a 20 px gap; otherwise markers
   const narrow = narrowPane || (side === "left" ? room[0] : room[1]) < 284;
   const box = (r: Rect, pad = 0) => ({ left: r[0] * zoom - pad, top: r[1] * zoom - pad / 3, width: (r[2] - r[0]) * zoom + 2 * pad, height: (r[3] - r[1]) * zoom + (2 * pad) / 3 });
-  // margin column: note cards and the tutor's margin notes, stacked so they never overlap
   const marginNotes = anns.flatMap((a) => {
     if (a.kind !== "margin_note") return [];
     const r = geo.rects.get(qkey(a.at.page, a.at.quote));
@@ -1024,13 +1255,17 @@ function PageOverlay({ n, zoom, w, h, narrow: narrowPane, side, room, highlights
     for (const x of r) { t = Math.min(t, x[1]); b = Math.max(b, x[3]); rr = Math.max(rr, x[2]); ll = Math.min(ll, x[0]); }
     return [{ id: a.id, y: t * zoom - 4, est: 26 + Math.ceil(a.text.length / 30) * 18, kind: "ann" as const, text: a.text, anchor: { x: (side === "left" ? ll : rr) * zoom, y: ((t + b) / 2) * zoom } }];
   });
+  const comments = highlights.filter((a) => a.comment && rects[a.id]?.rects.length).map((a) => ({ id: a.id, y: rects[a.id].rects[0][1] * zoom - 6, est: 26 + Math.ceil((a.comment ?? "").length / 32) * 18, kind: "comment" as const, text: a.comment! }));
   const items = [
-    ...notes.map((nt) => ({ id: nt.path, y: (nt.rects[0]?.[1] ?? 18) * zoom - 6, est: narrow ? 34 : 62, kind: "note" as const, note: nt })),
+    ...notes.map((nt) => ({ id: nt.path, y: (nt.rects[0]?.[1] ?? 18) * zoom - 6, est: 62, kind: "note" as const, note: nt })),
     ...marginNotes,
+    ...comments,
   ].sort((a, b) => a.y - b.y);
   let bottom = -1e9;
-  const placed = items.map((g) => { const y = Math.max(g.y, bottom + 8); bottom = y + g.est; return { ...g, top: y }; });
+  const placed = items.map((g) => { const y = Math.max(g.y, bottom + 8); bottom = y + (narrow ? 18 : g.est); return { ...g, top: y }; });
   const hovered = notes.find((x) => x.path === hoverNote)?.rects;
+  const cardPos = side === "left" ? "right-[calc(100%+20px)]" : "left-[calc(100%+20px)]";
+  const markerX = side === "left" ? w * 0.045 - 11 : w * 0.955 - 11;
   return (
     <>
       <div className="pointer-events-none absolute inset-0 z-[1]">
@@ -1045,21 +1280,52 @@ function PageOverlay({ n, zoom, w, h, narrow: narrowPane, side, room, highlights
         {hovered?.map((r, i) => <div key={"hv" + i} className="absolute rounded-[2px] bg-amber-300/30" style={box(r)} />)}
       </div>
       <AnnLayer n={n} anns={anns} geo={geo} zoom={zoom} w={w} h={h} narrow={narrow} side={side} marginNotes={placed.filter((p) => p.kind === "ann") as never} roomL={room[0]} roomR={room[1]} />
-      {placed.map((p) => p.kind === "note" ? (
-        <button key={p.id} data-note-card={p.id} data-side={side} onClick={(e) => { e.stopPropagation(); onOpenNote(p.id); }}
-          onMouseEnter={() => setHoverNote(p.id)} onMouseLeave={() => setHoverNote(null)}
-          className={cn("card-in absolute z-[4] rounded-lg border border-stone-200 bg-white text-left shadow-sm transition hover:border-stone-300 hover:shadow-md",
-            narrow ? cn(side === "left" ? "left-2" : "right-2", "max-w-[180px] px-2.5 py-1.5") : cn(side === "left" ? "right-[calc(100%+20px)]" : "left-[calc(100%+20px)]", "w-[260px] px-3 py-2"))}
-          style={{ top: p.top }}>
-          <span className="flex items-center gap-1.5 text-[13px] font-medium text-stone-800"><SquarePen className="size-3.5 shrink-0 text-stone-400" /><span className="truncate">{p.note.title}</span></span>
-          {!narrow && <span className="mt-0.5 block truncate text-[12.5px] text-stone-500">{p.note.excerpt || "Empty note"}</span>}
-        </button>
-      ) : (
-        <div key={p.id} data-margin-note={p.id} data-side={side} className={cn("draw-fade absolute z-[4] rounded-md border border-violet-200 bg-violet-50/90 px-2.5 py-1.5 text-[12.5px] italic leading-snug text-violet-800",
-          narrow ? (side === "left" ? "left-2 max-w-[170px]" : "right-2 max-w-[170px]") : side === "left" ? "right-[calc(100%+18px)] w-[220px]" : "left-[calc(100%+18px)] w-[220px]")} style={{ top: p.top }}>
-          {p.text}
-        </div>
-      ))}
+      {placed.map((p) => {
+        if (narrow) {
+          // a marker in the page's own white margin (22 px, a 44 px tap area)
+          const icon = p.kind === "note" ? <SquarePen className="size-3" /> : p.kind === "comment" ? <MessageSquareText className="size-3" /> : <Sparkles className="size-3" />;
+          const title = p.kind === "note" ? p.note.title : p.text;
+          return (
+            <div key={p.id} className="absolute z-[4]" style={{ left: markerX, top: p.top }}>
+              <button data-marker={p.kind} data-note-card={p.kind === "note" ? p.id : undefined} data-margin-note={p.kind === "ann" ? p.id : undefined} aria-label={`${p.kind === "note" ? "Note" : p.kind === "comment" ? "Comment" : "Tutor"}: ${title}`}
+                onClick={(e) => { e.stopPropagation(); if (p.kind === "comment") onOpenHl(p.id); else setPop((x) => (x === p.id ? null : p.id)); }}
+                onMouseEnter={p.kind === "note" ? () => setHoverNote(p.id) : undefined} onMouseLeave={p.kind === "note" ? () => setHoverNote(null) : undefined}
+                className={cn("draw-fade-quick relative grid size-[22px] place-items-center rounded-full shadow-[var(--sh)] before:absolute before:-inset-[11px] before:content-['']",
+                  p.kind === "comment" ? "bg-yellow-100 text-yellow-800" : p.kind === "note" ? "bg-white text-stone-600" : "bg-white text-accent")}>{icon}</button>
+              {pop === p.id && (
+                <div className="card-in absolute top-7 z-10 w-60 rounded-[10px] bg-white p-2.5 text-meta leading-snug text-stone-700 shadow-[var(--sh-lg)]" style={side === "left" ? { left: 0 } : { right: 0 }} onClick={(e) => e.stopPropagation()}>
+                  <div className="mb-1 flex items-center gap-1.5 text-stone-500">{icon}{p.kind === "note" ? "Note" : "Tutor"}</div>
+                  {p.kind === "note" ? <>
+                    <b className="block text-ui font-semibold text-stone-900">{p.note.title}</b>
+                    {p.note.excerpt && <p className="mt-0.5 line-clamp-3">{p.note.excerpt}</p>}
+                    <button className="mt-2 flex items-center gap-1.5 font-medium text-accent-strong hover:underline" onClick={() => { setPop(null); onOpenNote(p.id); }}><SquarePen className="size-3.5" />Open note</button>
+                  </> : <p className="italic">{p.text}</p>}
+                </div>
+              )}
+            </div>
+          );
+        }
+        if (p.kind === "note") return (
+          <button key={p.id} data-note-card={p.id} data-side={side} onClick={(e) => { e.stopPropagation(); onOpenNote(p.id); }}
+            onMouseEnter={() => setHoverNote(p.id)} onMouseLeave={() => setHoverNote(null)}
+            className={cn("card-in absolute z-[4] w-[260px] rounded-[10px] bg-white px-3 py-2 text-left shadow-[var(--sh)] transition hover:shadow-[var(--sh-lg)]", cardPos)} style={{ top: p.top }}>
+            <span className="flex items-center gap-1.5 text-meta text-stone-500"><SquarePen className="size-3 shrink-0" />Note</span>
+            <span className="block truncate text-ui font-semibold text-stone-900">{p.note.title}</span>
+            <span className="mt-0.5 block truncate text-meta text-stone-600">{p.note.excerpt || "Empty note"}</span>
+          </button>
+        );
+        if (p.kind === "comment") return (
+          <button key={p.id} data-comment-card={p.id} data-side={side} onClick={(e) => { e.stopPropagation(); onOpenHl(p.id); }}
+            className={cn("card-in absolute z-[4] w-[220px] rounded-[10px] border-l-2 border-yellow-400 bg-white px-3 py-2 text-left text-meta leading-snug text-stone-700 shadow-[var(--sh)]", cardPos)} style={{ top: p.top }}>
+            <span className="mb-0.5 flex items-center gap-1.5 text-stone-500"><MessageSquareText className="size-3 shrink-0 text-yellow-700" />Comment</span>{p.text}
+          </button>
+        );
+        return (
+          <div key={p.id} data-margin-note={p.id} data-side={side} className={cn("draw-fade absolute z-[4] w-[220px] rounded-[10px] border-l-2 border-accent bg-white px-3 py-2 text-meta leading-snug text-stone-700 shadow-[var(--sh)]", side === "left" ? "right-[calc(100%+18px)]" : "left-[calc(100%+18px)]")} style={{ top: p.top }}>
+            <span className="mb-0.5 flex items-center gap-1.5 text-stone-500"><Sparkles className="size-3 shrink-0 text-accent" />Tutor</span>{p.text}
+          </div>
+        );
+      })}
     </>
   );
 }
