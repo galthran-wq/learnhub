@@ -313,6 +313,9 @@ class Tutor:
             if quotes:
                 steer["quotes"] = [_clean_quote(q) for q in quotes[:20] if isinstance(q, dict)]
             if cur.steering.offer(steer):
+                if voice:  # the transcript shows at once, not when the turn reads it
+                    await self.emit(conn.project, "chat_user", {"chat_id": chat_id, "turn_id": cur.turn_id,
+                                                                "message": _public(steer)})  # fmt: skip
                 return {"chat_id": chat_id, "turn_id": cur.turn_id, "steer": steer["id"]}
             # the run has made its last request: once it is saved, this message is a turn of its own
             await asyncio.wait([cur.task])
@@ -369,6 +372,9 @@ class Tutor:
         self.running[key] = Running(turn_id, task, steering)
         self.st.tasks.add(task)
         task.add_done_callback(self.st.tasks.discard)
+        if voice:  # the voice transcript shows in the panel now, not when the turn ends (no panel sent it)
+            await self.emit(conn.project, "chat_user", {"chat_id": chat.id, "turn_id": turn_id,
+                                                        "message": _public(user)})  # fmt: skip
         return {"chat_id": chat.id, "turn_id": turn_id}
 
     async def on_chat_stop(self, conn: Conn, p: dict) -> dict:
@@ -440,6 +446,7 @@ class Tutor:
                         # Next / Back / End move the step here, not when the model remembers to call walkthrough_step
                         walk_move(deps, user.get("walkthrough") or typed_walk(user["text"]))
                     deps.voice = bool(voice)
+                    deps.raw_text = lambda: "".join(text_parts)
                     deps.view_state = await self._view_state(project, device, timeout=1.0 if voice else 3.0)
                     if deps.view_state:
                         user["view_state"] = deps.view_state
@@ -581,6 +588,8 @@ class Tutor:
         finally:
             steering.close()
             self.running.pop((project, chat.id), None)
+            if voice:
+                self.st.voice.turn_ended(project, chat.id, turn_id)
         public = {k: v for k, v in assistant.items() if k != "type"}
         if error:
             await self.emit(project, "chat_error", {**base, "code": error[0], "message": error[1]})
@@ -1134,6 +1143,10 @@ def _steer_prompt(m: dict) -> str:
     for q in m.get("quotes") or []:
         t += "\n" + fence(q.get("quote", ""), kind="quote", source=q.get("source"), page=q.get("page"))
     return t
+
+
+def _public(m: dict) -> dict:
+    return {k: v for k, v in m.items() if k not in ("type", "view_state")}
 
 
 def _mark_cut(chat: chatmod.Chat, cut: dict) -> None:

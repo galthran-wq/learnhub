@@ -77,7 +77,11 @@ class Settings(BaseSettings):
     livekit_api_secret: str = ""
     voice_agent_name: str = "learnhub-voice"  # the worker's LiveKit agent name (explicit dispatch)
     voice_worker_token: str = ""  # the worker's own WebSocket token (it connects like a device)
-    voice_config: Path | None = None  # the worker's voice.yaml, read only to show the mode and provider
+    voice_config: Path | None = None  # the worker's voice.yaml: the server-side defaults behind the voice settings
+    elevenlabs_api_key: str = Field(
+        default="", validation_alias=AliasChoices("ELEVENLABS_API_KEY", "LEARNHUB_ELEVENLABS_API_KEY")
+    )  # only to list the TTS voices in the settings page; the worker synthesises with its own copy
+    voice_gate_max_hold: float = 4.0  # seconds a visual client tool of a voice turn may wait for its sentence
 
 
 @lru_cache
