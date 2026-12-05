@@ -2,7 +2,12 @@
 // - client → server requests get exactly one reply `{id, ok, result | error}`;
 // - server → client events have `id: ""` (file_changed, commit, source_status, presence, chat_*);
 // - server → client requests (`srv_…`) are the client tools; registered handlers answer them.
+// Reconnecting (spec 11 §Reconnecting): with backoff after a drop, and at once when the page comes back
+// (`visibilitychange` → visible, `pageshow`, `online`, the iPad shell's `app_active`). A socket that looks open after
+// the page was suspended is checked with a ping and replaced if it doesn't answer. `_open` / `_close` / `_resume` are
+// dispatched to listeners (the chat resyncs on them); `status` changes go to `onStatus`.
 import { device, deviceKind } from "./host";
+import { native } from "./nativeBridge";
 
 export interface Msg { id: string; type: string; payload?: any; ok?: boolean; result?: any; error?: { code: string; message: string } }
 export type ToolHandler = (payload: any) => Promise<unknown> | unknown;
@@ -20,41 +25,106 @@ export class Live {
   private closed = false;
   private ready: Promise<void> = Promise.resolve();
   private markReady: () => void = () => {};
+  private timer: ReturnType<typeof setTimeout> | null = null; // the next reconnect attempt
+  private final = false; // closed for good (4401/4403/4404)
+  private statusListeners = new Set<(s: Live["status"]) => void>();
+  private unhook: () => void = () => {};
   status: "connecting" | "open" | "closed" = "connecting";
   lastViewState: unknown = null;
 
-  constructor(public project: string) { this.connect(); }
+  constructor(public project: string) {
+    this.connect();
+    const resume = () => { if (document.visibilityState !== "hidden") this.resume(); };
+    document.addEventListener("visibilitychange", resume);
+    window.addEventListener("pageshow", resume);
+    window.addEventListener("online", resume);
+    const offNative = native.on("app_active", () => { this.resume(); });
+    this.unhook = () => {
+      document.removeEventListener("visibilitychange", resume);
+      window.removeEventListener("pageshow", resume);
+      window.removeEventListener("online", resume);
+      offNative();
+    };
+  }
+
+  private setStatus(s: Live["status"]) {
+    if (this.status === s) return;
+    this.status = s;
+    this.statusListeners.forEach((l) => l(s));
+  }
+
+  /** Status changes (connecting / open / closed); returns the unsubscribe. */
+  onStatus(l: (s: Live["status"]) => void) { this.statusListeners.add(l); return () => { this.statusListeners.delete(l); }; }
 
   private connect() {
-    if (this.closed) return;
-    this.status = "connecting";
+    if (this.closed || this.final) return;
+    if (this.timer) { clearTimeout(this.timer); this.timer = null; }
+    this.setStatus("connecting");
     this.ready = new Promise((r) => (this.markReady = r));
     const proto = location.protocol === "https:" ? "wss" : "ws";
     const ws = new WebSocket(`${proto}://${location.host}/api/p/${encodeURIComponent(this.project)}/ws`);
     this.ws = ws;
+    // a handshake that hangs (a network that died while the page was suspended) is given up and retried
+    const stuck = setTimeout(() => { if (this.ws === ws && ws.readyState === WebSocket.CONNECTING) ws.close(); }, 10_000);
     ws.onopen = async () => {
-      this.retry = 0;
+      clearTimeout(stuck);
       try {
         await this.rawRequest("hello", { device, kind: deviceKind });
+        if (this.ws !== ws) return;
+        this.retry = 0;
         if (this.lastViewState) void this.rawRequest("view_state", this.lastViewState).catch(() => {});
-        this.status = "open";
+        this.setStatus("open");
         this.markReady();
         this.dispatch("_open", {});
       } catch { ws.close(); }
     };
-    ws.onmessage = (e) => { try { this.onMessage(JSON.parse(e.data)); } catch { /* bad frame */ } };
+    ws.onmessage = (e) => { if (this.ws !== ws) return; try { this.onMessage(JSON.parse(e.data)); } catch { /* bad frame */ } };
     ws.onclose = (e) => {
-      this.status = "closed";
+      clearTimeout(stuck);
+      if (this.ws !== ws) return; // a socket we already replaced
+      this.ws = null;
+      this.setStatus("closed");
       for (const [, p] of this.pending) { clearTimeout(p.timer); p.reject(new ToolError("disconnected", "connection lost")); }
       this.pending.clear();
       this.dispatch("_close", { code: e.code });
-      if (this.closed || e.code === 4401 || e.code === 4404 || e.code === 4403) return;
+      if (e.code === 4401 || e.code === 4404 || e.code === 4403) this.final = true;
+      if (this.closed || this.final) return;
       const delay = Math.min(10_000, 500 * 2 ** this.retry++);
-      setTimeout(() => this.connect(), delay);
+      this.timer = setTimeout(() => this.connect(), delay);
     };
   }
 
-  close() { this.closed = true; this.ws?.close(); }
+  /** The page is visible again (or back online): reconnect now, or check that the open socket still works. */
+  resume() {
+    if (this.closed || this.final) return;
+    const ws = this.ws;
+    if (!ws || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) {
+      this.retry = 0;
+      if (ws) { ws.onclose = null; this.ws = null; this.failPending(); this.setStatus("closed"); this.dispatch("_close", { code: 1006 }); }
+      this.connect();
+      return;
+    }
+    if (ws.readyState !== WebSocket.OPEN || this.status !== "open") return; // a connection attempt is under way
+    // the socket may have died while the page was suspended without telling us: one ping, else a new socket
+    this.rawRequest("ping", {}, 4000).then(() => this.dispatch("_resume", {}), () => {
+      if (this.ws !== ws) return;
+      this.retry = 0;
+      ws.onclose = null;
+      try { ws.close(); } catch { /* */ }
+      this.ws = null;
+      this.failPending();
+      this.setStatus("closed");
+      this.dispatch("_close", { code: 1006 });
+      this.connect();
+    });
+  }
+
+  private failPending() {
+    for (const [, p] of this.pending) { clearTimeout(p.timer); p.reject(new ToolError("disconnected", "connection lost")); }
+    this.pending.clear();
+  }
+
+  close() { this.closed = true; if (this.timer) clearTimeout(this.timer); this.unhook(); this.ws?.close(); }
 
   private async onMessage(m: Msg) {
     if (m.id && this.pending.has(m.id) && (m.ok !== undefined)) {
@@ -113,6 +183,9 @@ export class Live {
     this.lastViewState = v;
     if (this.status === "open") void this.rawRequest("view_state", v).catch(() => {});
   }
+
+  /** Test hook: drop the socket as a suspended page would (no close frame is awaited), then reconnect as usual. */
+  drop() { const ws = this.ws; if (!ws) return; ws.onclose?.(new CloseEvent("close", { code: 1006 })); ws.onclose = null; ws.onmessage = null; try { ws.close(); } catch { /* */ } }
 }
 
 const conns = new Map<string, Live>();

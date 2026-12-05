@@ -73,6 +73,9 @@ export interface FromNative {
   tab_select: { index: number };
   tab_step: { dir: 1 | -1 };
   tab_close: Record<string, never>;
+  /** The app became active again (back from the background): reconnect the live channel and resync the chat, in
+   *  case WebKit didn't fire visibilitychange after a long suspension. */
+  app_active: Record<string, never>;
 }
 
 type WK = { postMessage: (env: unknown) => Promise<Reply> };

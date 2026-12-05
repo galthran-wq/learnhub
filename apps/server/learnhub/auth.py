@@ -287,6 +287,8 @@ def token_from(conn: Request | WebSocket, cookie_name: str) -> str | None:
     tok = conn.cookies.get(cookie_name)
     if tok:
         return tok
-    if isinstance(conn, WebSocket):  # native WebSocket clients that can't set headers or cookies
+    if isinstance(conn, WebSocket):
+        # deprecated (kept for one release, for voice workers that predate the header): a token in the URL leaks
+        # into logs, so the access log redacts it (util.redact_logs) and clients send `Authorization: Bearer`
         return conn.query_params.get("token")
     return None

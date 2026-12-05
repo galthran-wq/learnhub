@@ -26,7 +26,7 @@ from .config import Settings, get_settings
 from .hub import Conn, Hub
 from .tutor import chats as chatmod
 from .tutor.harness import Tutor
-from .util import now_iso, slugify
+from .util import now_iso, redact_logs, slugify
 from .voice import WORKER_SESSION, Voice
 from .workspace import (
     PROJECT_ID,
@@ -133,6 +133,7 @@ class State:
 # ---------------------------------------------------------------------------------------------------------------
 def create_app(settings: Settings | None = None) -> FastAPI:
     s = settings or get_settings()
+    redact_logs()  # `?token=` (older voice workers) must not reach the access log
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):

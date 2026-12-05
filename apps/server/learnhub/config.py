@@ -64,6 +64,8 @@ class Settings(BaseSettings):
     tutor_reasoning: str = "moonshotai/kimi-k3.1-pro=low"  # evals: same quality, about half the turn time
     tutor_history_messages: int = 30  # recent messages sent verbatim; older ones are compacted into a summary
     tutor_tool_timeout: float = 20.0  # client tools (navigate, highlight, …)
+    # seconds a client tool waits for the learner's device to come back (an iPad app in the background), once per turn
+    tutor_device_grace: float = 45.0
     memory_idle_seconds: float = 900.0  # consolidate MEMORY.md after a chat is idle this long (0 = never on idle)
 
     # sandbox for the `bash` tool (decision 0009): the `sandbox` Compose service (gVisor), see tutor/sandbox.py

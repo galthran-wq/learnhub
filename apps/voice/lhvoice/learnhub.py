@@ -27,7 +27,9 @@ class ApiError(Exception):
 
 class Learnhub:
     def __init__(self, base_url: str, token: str, project: str, device: str = "voice-worker"):
-        self.url = base_url.rstrip("/").replace("http", "ws", 1) + f"/api/p/{project}/ws?token={token}"
+        # the token goes in the Authorization header, never in the URL (URLs end up in access logs)
+        self.url = base_url.rstrip("/").replace("http", "ws", 1) + f"/api/p/{project}/ws"
+        self.headers = {"Authorization": f"Bearer {token}"}
         self.project, self.device = project, device
         self.ws = None
         self.waiting: dict[str, asyncio.Future] = {}
@@ -36,7 +38,9 @@ class Learnhub:
         self.closed = asyncio.Event()
 
     async def connect(self) -> None:
-        self.ws = await websockets.connect(self.url, max_size=8 * 2**20, ping_interval=20)
+        self.ws = await websockets.connect(
+            self.url, additional_headers=self.headers, max_size=8 * 2**20, ping_interval=20
+        )
         self.reader = asyncio.create_task(self._read())
         await self.request("hello", {"device": self.device, "kind": "voice-worker"})
 

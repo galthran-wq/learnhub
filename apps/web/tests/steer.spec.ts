@@ -50,6 +50,7 @@ async function fakeTutor(page: Page) {
         return ws.send(JSON.stringify({ id: m.id, ok: true, result: { chat_id, turn_id: state.running } }));
       }
       if (m.type === "chat_stop") return ws.send(JSON.stringify({ id: m.id, ok: true, result: { stopped: true } }));
+      if (m.type === "chat_sync") return ws.send(JSON.stringify({ id: m.id, ok: true, result: { chat_id: m.payload.chat_id, running: state.running ? { turn_id: state.running, seq: 0, events: [] } : null } }));
       server.send(raw);
     });
   });

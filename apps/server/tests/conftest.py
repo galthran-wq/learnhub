@@ -53,6 +53,7 @@ def settings(tmp_path) -> Settings:
         login_max_failures_total=6,
         memory_idle_seconds=0,
         openrouter_api_key="",
+        tutor_device_grace=0.0,  # an absent device fails at once; test_reconnect.py turns the grace period on
     )
 
 

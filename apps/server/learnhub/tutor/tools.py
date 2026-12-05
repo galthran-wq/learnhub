@@ -76,6 +76,7 @@ class Deps:
     responses: list = field(default_factory=list)  # the turn's model responses so far (harness.RecordResponses)
     voice: bool = False  # a voice call turn (spike S9): the answer is spoken
     raw_text: Any = None  # () -> str: the turn's text exactly as streamed in chat_delta (voice: where the speech is)
+    device_away: bool = False  # a client tool already waited out the grace period this turn: the rest don't wait
 
     @property
     def project(self) -> str:
@@ -195,11 +196,31 @@ async def _verify(d: Deps, source: str, quote: str, page: int | None, occurrence
         raise ToolFailure(str(e)) from e
 
 
-async def _client(d: Deps, type_: str, payload: dict) -> Any:
+AWAY = (
+    "the reader is not visible right now: the learner's device is away (the app is in the background or offline) and "
+    "didn't come back in time. Don't call reader tools again this turn; continue in text, with lh:// page links."
+)
+
+
+async def _client(d: Deps, type_: str, payload: dict, wait: bool = True) -> Any:
+    """A client tool on the device that sent the message. When that device is away (an iPad app in the background),
+    wait up to `tutor_device_grace` s for it to come back, once per turn (spec 11 §Reconnecting)."""
     if not d.device:
         raise ToolError("no_reader", "no reader connected")
     await _voice_gate(d, type_)
-    return await d.tutor.st.hub.request(d.project, d.device, type_, payload, timeout=d.tutor.s.tutor_tool_timeout)
+    hub = d.tutor.st.hub
+    grace = d.tutor.s.tutor_device_grace if wait and not d.device_away else 0.0
+    if d.voice and not d.tutor.st.voice.worker_connected(d.project):
+        grace = 0.0  # the call is over (the app went to the background): nobody is waiting for the screen
+    try:
+        res = await hub.request(d.project, d.device, type_, payload, timeout=d.tutor.s.tutor_tool_timeout, wait=grace)
+    except ToolError as e:
+        if e.code in ("device_away", "device_lost") or (e.code == "no_reader" and d.device_away):
+            d.device_away = True
+            raise ToolError(e.code if e.code != "no_reader" else "device_away", AWAY) from e
+        raise
+    d.device_away = False
+    return res
 
 
 async def _voice_gate(d: Deps, name: str) -> None:
@@ -521,11 +542,11 @@ async def highlight(
         payload["note"] = note
     d.turn.expected.add(path)  # the client writes the annotation record; it joins this turn's commit
     try:
-        res = await _client(d, "highlight", payload)
+        res = await _client(d, "highlight", payload, wait=False)
         ann_id = (res or {}).get("annotation_id") if isinstance(res, dict) else None
         shown = True
     except ToolError as e:
-        if e.code != "no_reader":
+        if e.code not in ("no_reader", "device_away"):
             raise
         # nobody is reading: write the annotation ourselves so it's there next time
         ann_id = "ann_" + secrets.token_hex(8)

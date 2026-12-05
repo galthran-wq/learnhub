@@ -224,6 +224,9 @@ class Voice:
         t0 = time.monotonic()
         forced = False
         while ph.heard < need:
+            if not self.worker_connected(project):  # the call ended (hang-up, app in the background): no speech
+                forced = True
+                break
             left = self.s.voice_gate_max_hold - (time.monotonic() - t0)
             if left <= 0:
                 forced = True
@@ -236,6 +239,10 @@ class Voice:
         await emit("voice_gate", {"chat_id": chat_id, "turn_id": turn_id, "name": name, "at": at, "need": need,
                                   "heard": ph.heard, "waited": round(time.monotonic() - t0, 3),
                                   "forced": forced})  # fmt: skip
+
+    def worker_connected(self, project: str) -> bool:
+        """A voice worker is on the project's socket (a call is live)."""
+        return any(c.session_id == WORKER_SESSION for c in self.st.hub.conns.get(project, {}).values())
 
     def turn_ended(self, project: str, chat_id: str, turn_id: str) -> None:
         self.playheads.pop((project, chat_id, turn_id), None)

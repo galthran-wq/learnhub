@@ -28,6 +28,23 @@ const CHAT_W = 380, CHAT_W_MIN = 320, CHAT_W_KEY = "lh.chatWidth";
 const clampChatWidth = (w: number) => Math.round(Math.max(CHAT_W_MIN, Math.min(w, Math.max(CHAT_W_MIN, innerWidth * 0.6))));
 const storedChatWidth = () => clampChatWidth(Number(localStorage.getItem(CHAT_W_KEY)) || CHAT_W);
 
+/** A slim line while the live channel is down (spec 11 §Reconnecting): the tutor's turn runs on on the server, and
+ *  the chat catches up when the socket is back. Shown only after a moment, so a quick reconnect doesn't flicker. */
+function Reconnecting({ link }: { link: "open" | "connecting" | "closed" }) {
+  const [shown, setShown] = useState(false);
+  useEffect(() => {
+    if (link === "open") { setShown(false); return; }
+    const t = setTimeout(() => setShown(true), 1200);
+    return () => clearTimeout(t);
+  }, [link]);
+  if (!shown) return null;
+  return (
+    <div id="chat-reconnecting" role="status" className="flex shrink-0 items-center gap-2 border-b border-stone-200/70 bg-stone-50 px-5 py-1 text-meta text-stone-500">
+      <span className="size-1.5 animate-pulse rounded-full bg-stone-400" />Reconnecting…
+    </div>
+  );
+}
+
 /** `floating` (spec 12): a card over the content instead of the docked side panel (always so in full screen). */
 export function ChatPanel({ project, variant = "side", floating = false }: { project: string; variant?: "side" | "panel"; floating?: boolean }) {
   const d = useProject();
@@ -204,6 +221,7 @@ export function ChatPanel({ project, variant = "side", floating = false }: { pro
         {fl && <Tip label="Minimise"><Button size="icon-sm" id="chat-min" aria-label="Minimise the tutor" onClick={() => setChatMin(true)} className="shrink-0 text-stone-500"><Minus /></Button></Tip>}
         {variant === "side" && <Tip label="Close" keys="T"><Button size="icon-sm" onClick={close} aria-label="Close tutor" className="shrink-0"><X /></Button></Tip>}
       </div>
+      <Reconnecting link={s.link} />
 
       {history ? (
         <div className="min-h-0 flex-1 overflow-auto p-2" id="chat-list">
