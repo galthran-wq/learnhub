@@ -374,7 +374,7 @@ extension ShellViewController: UITextFieldDelegate {
                                     "pencilFiltered": ink.pencilFilteredCount, "scribbleOff": ink.scribbleOff, "lasso": pane.lassoOwns,
                                     "syncCount": pane.syncCount, "assembles": pane.assembleCount, "rescales": pane.rescaleCount, "covers": pane.coverCount, "lastApplyDelay": pane.lastApplyDelay,
                                     "shift": [Double(pane.shift.x), Double(pane.shift.y)], "gestureScale": Double(pane.gestureScale),
-                                    "occluders": ink.occluders.count]
+                                    "occluders": ink.occluders.count, "recognizerEnabled": pane.drawingRecognizer.isEnabled, "recognizerState": pane.drawingRecognizer.state.rawValue, "occluderRects": ink.occluders.map { self.r($0) }]
             // the DOM's pages and note in window pt, next to where the ink canvas puts the same layer rects
             var pages: [[String: Any]] = []
             for pg in dom["pages"] as? [[String: Any]] ?? [] {

@@ -97,10 +97,11 @@ final class PaneInk: NSObject, PKCanvasViewDelegate {
     private(set) var shift: CGPoint = .zero
     private(set) var rescaleCount = 0
     private var settleWork: DispatchWorkItem?
-    /// A new drawing is drawn by PencilKit a few frames later (sometimes only after a nudge, S1), and its old tiles
-    /// linger meanwhile: until it says it has rendered, the canvas is hidden and a raster of the new drawing's
-    /// visible part, made synchronously, stands in for it exactly, so the ink never blinks or ghosts when a zoom
-    /// settles.
+    /// A new drawing is drawn by PencilKit some time later (sometimes only after a nudge, S1; its "did finish
+    /// rendering" came before all tiles were in, seen in CI), and its old tiles linger meanwhile. So after every
+    /// re-assembly a raster of the new drawing's visible part, made synchronously at screen resolution, stands in for
+    /// the faded canvas, until the pane scrolls, the Pencil draws, or the layout changes again: the ink never blinks,
+    /// ghosts or shows half its tiles when a zoom settles.
     private var cover: UIImageView?
     private var coverOffset: CGPoint = .zero
     private var coverSince = Date()
@@ -389,8 +390,10 @@ final class PaneInk: NSObject, PKCanvasViewDelegate {
         if canvas.contentOffset != off { canvas.contentOffset = off }
         if let c = cover {
             c.frame.origin = CGPoint(x: coverOffset.x - off.x, y: coverOffset.y - off.y)
-            // scrolled well past what the raster shows: the live canvas is better than a partial raster
-            if abs(c.frame.minY) > c.bounds.height * 0.3 || abs(c.frame.minX) > c.bounds.width * 0.3 { dropCover() }
+            // the live canvas takes over once the pane scrolls (by then PencilKit has drawn), or right away if it
+            // scrolls far past what the raster shows
+            let moved = abs(c.frame.minY) > 1 || abs(c.frame.minX) > 1
+            if (moved && Date().timeIntervalSince(coverSince) > 0.6) || abs(c.frame.minY) > c.bounds.height * 0.3 || abs(c.frame.minX) > c.bounds.width * 0.3 { dropCover() }
         }
         if gestureScale != 1 || shift != .zero { updateContentSize() }
         syncCount += 1
@@ -507,8 +510,6 @@ final class PaneInk: NSObject, PKCanvasViewDelegate {
         coverOffset = off
         coverSince = Date()
         coverCount += 1
-        // never longer than this, whatever PencilKit says
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) { [weak self, weak v] in if let v, self?.cover === v { self?.dropCover() } }
     }
 
     private func dropCover() {
@@ -519,14 +520,6 @@ final class PaneInk: NSObject, PKCanvasViewDelegate {
 
     func canvasViewDidBeginUsingTool(_ canvasView: PKCanvasView) { dropCover() }
 
-    func canvasViewDidFinishRendering(_ canvasView: PKCanvasView) {
-        guard let v = cover else { return }
-        // PencilKit reports a render before all of a new drawing's tiles are in (seen in CI: the top rows came later);
-        // trust only one after the last re-render nudge (refreshRender, 0.35 s)
-        guard Date().timeIntervalSince(coverSince) > 0.4 else { return }
-        // on screen with the next commit: then the raster goes
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self, weak v] in if let v, self?.cover === v { self?.dropCover() } }
-    }
 
     func canvasViewDidEndUsingTool(_ canvasView: PKCanvasView) {
         if needsAssemble { DispatchQueue.main.async { [weak self] in if self?.isDrawing == false { self?.assemble() } } }

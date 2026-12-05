@@ -163,7 +163,7 @@ final class InkTests: AppUITestCase {
         d = ink("dump 0")
         if ((d["strokes"] as? [String: [[Double]]])?["ink/markers/0001"] ?? []).isEmpty {
             // XCUITest's synthesized drag sometimes never reaches the app's recognizers (seen in CI): once more
-            measurements["2a-dragRetried"] = ["recognizerOn": d["recognizerOn"] ?? "", "tool": d["tool"] ?? "", "policy": d["drawingPolicy"] ?? "", "lasso": d["lasso"] ?? "", "recognizerTypes": d["recognizerTypes"] ?? []] as [String: Any]
+            measurements["2a-dragRetried"] = ["recognizerOn": d["recognizerOn"] ?? "", "tool": d["tool"] ?? "", "policy": d["drawingPolicy"] ?? "", "lasso": d["lasso"] ?? "", "recognizerTypes": d["recognizerTypes"] ?? [], "occluders": d["occluderRects"] ?? [], "frame": d["frameWin"] ?? [], "recognizerEnabled": d["recognizerEnabled"] ?? ""] as [String: Any]
             sleep(1)
             drag(CGPoint(x: f.minX + a.x * s, y: f.minY + a.y * s), CGPoint(x: f.minX + b.x * s, y: f.minY + b.y * s))
             sleep(1)
