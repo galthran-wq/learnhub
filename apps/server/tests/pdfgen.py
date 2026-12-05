@@ -6,9 +6,12 @@ def _esc(s: str) -> str:
 
 
 def make_pdf(pages: list[list[str]], toc: list[tuple[str, int]] = (), rotate: dict[int, int] | None = None,
-             size: tuple[float, float] = (612, 792), title: str | None = None) -> bytes:  # fmt: skip
-    """pages: lines of text per page. toc: (title, 1-based page). rotate: {1-based page: degrees}."""
+             size: tuple[float, float] = (612, 792), title: str | None = None,
+             drawings: dict[int, tuple[float, float, float, float]] | None = None) -> bytes:  # fmt: skip
+    """pages: lines of text per page. toc: (title, 1-based page). rotate: {1-based page: degrees}.
+    drawings: {1-based page: (x, y, w, h)}: a vector figure of 20 boxes there."""
     rotate = rotate or {}
+    drawings = drawings or {}
     n = len(pages)
     objs: dict[int, bytes] = {}
     # 1 catalog, 2 pages, 3 font, 4 outlines, 5 info, then per page: page obj, content obj; then outline items
@@ -29,6 +32,11 @@ def make_pdf(pages: list[list[str]], toc: list[tuple[str, int]] = (), rotate: di
         for ln in lines:
             ops.append(f"({_esc(ln)}) Tj T*")
         ops.append("ET")
+        if (i + 1) in drawings:  # a vector figure: a grid of stroked boxes in (x, y, w, h), PDF user space
+            x, y, w, h = drawings[i + 1]
+            for r in range(4):
+                for c in range(5):
+                    ops.append(f"{x + c * w / 5:.1f} {y + r * h / 4:.1f} {w / 5 - 4:.1f} {h / 4 - 4:.1f} re S")
         stream = "\n".join(ops).encode("latin-1")
         rot = b" /Rotate %d" % rotate[i + 1] if (i + 1) in rotate else b""
         objs[pid] = (

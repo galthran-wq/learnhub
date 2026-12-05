@@ -5,8 +5,13 @@ the scenario's rubric. Rubric keys (see scenarios.py):
 
     max_words, max_pages_read, need_links, link_pages (all), link_pages_any, mentions_any, grounded_page,
     tools_all, tools_any (list of any-of groups), forbid_tools, skill, one_step, step_advances,
-    need_highlight, hl_any, hl_max_words, max_highlights, artifact_any, note_links, vocab_items [lo, hi],
-    max_questions
+    need_highlight, hl_any, hl_max_words, max_highlights, min_highlights, artifact_any, note_links,
+    vocab_items [lo, hi], max_questions, chapter_read [first, last, share], no_banned, judge_overview
+    {pages, min_specifics}, judge_figure {page}
+
+Book references (every turn with 25+ words unless the rubric says `refs: False`): every substantive paragraph or
+bullet carries a valid lh://source link (`refs`), and every quotation is a link or has one right after it
+(`quotes_linked`).
 
 Generic checks on every turn with text: links resolve to their page (`links_valid`), no bare page numbers
 (`no_bare_pages`), one ending (`one_ending`), no wall of text (`no_wall`), nothing said twice (`no_repeat`), and the
@@ -33,6 +38,22 @@ OFFER = re.compile(
     re.I,
 )
 WALL_WORDS = 110
+# filler that describes a topic instead of saying what the author claims (also banned in the prompt)
+BANNED = re.compile(
+    r"\b(this (chapter|section|book|page) (introduces|explores|provides|discusses|covers|examines|delves|lays)|"
+    r"introduces (a|the) (framework|concept|idea)|provides a framework|lays (the )?(groundwork|foundation)|"
+    r"sets the stage|delves? into|sheds? light|foundational (design )?(question|concept|chapter)|"
+    r"plays a (crucial|key|vital) role|it'?s (important|worth) (to note|noting)|a comprehensive (overview|look)|"
+    r"key takeaways?|in today'?s|at its core|the chapter'?s main lesson)\b",
+    re.I,
+)
+# references a click can't follow: "Figure 1-1", "Chapter 4", "the next page" outside a link
+PLAIN_REF = re.compile(
+    r"\b(?:Figures?|Fig\.|Tables?|Chapters?|Ch\.)\s?\d+(?:[-.]\d+)?\b|\b(?:next|previous|following|preceding) page\b",
+    re.I,
+)
+QUOTE = re.compile(r"[“\"]([^”\"\n]{12,400})[”\"]")
+SUBSTANTIVE_WORDS = 12
 
 
 def norm(s: str) -> str:
@@ -46,6 +67,13 @@ def norm(s: str) -> str:
 def page_text(pages_dir: str, page: int) -> str:
     p = Path(pages_dir) / f"{page:04d}.txt"
     return norm(p.read_text(encoding="utf-8", errors="replace")) if p.is_file() else ""
+
+
+@cache
+def book_text(pages_dir: str) -> str:
+    return " ".join(
+        norm(f.read_text(encoding="utf-8", errors="replace")) for f in sorted(Path(pages_dir).glob("*.txt"))
+    )
 
 
 def words(text: str) -> int:
@@ -113,6 +141,64 @@ def repeats(text: str) -> list[str]:
             if 0.35 <= len(tail) / len(text) <= 0.65 and repeat_share(tail, head) >= 0.7:
                 out.append(tail.strip()[:80])
                 break
+    return out
+
+
+def blocks(text: str) -> list[str]:
+    """Paragraphs, with list items as their own blocks (a bullet is one claim)."""
+    out = []
+    for p in paragraphs(re.sub(r"```.*?```", " ", text, flags=re.S)):
+        items = re.split(r"\n(?=\s*(?:[-*•]|\d+\.)\s)", p)
+        out.extend(i.strip() for i in items if i.strip())
+    return out
+
+
+def references(text: str, pages_dir: str) -> dict:
+    """Book anchoring: substantive blocks (12+ words, not a closing question) without a valid lh://source link,
+    and quotations (12+ chars in quotes, or a `>` block) that aren't a link label and have no link right after."""
+    subs, missing = 0, []
+    for b in blocks(text):
+        plain = ANY_MD_LINK.sub(lambda m: m.group(1), b)
+        if words(plain) < SUBSTANTIVE_WORDS or plain.rstrip(" *_)").endswith("?"):
+            continue
+        subs += 1
+        if not any(x["kind"] == "source" and link_valid(x, pages_dir) for x in links(b)):
+            missing.append(plain[:90])
+    unlinked = []
+    spans = [(m.start(), m.end()) for m in LINK.finditer(text)]
+    for m in QUOTE.finditer(text):
+        if any(a <= m.start() < e for a, e in spans):
+            continue  # inside a link's label
+        if len(m.group(1).split()) < 3 or norm(m.group(1)).strip(" .,;:") not in book_text(pages_dir):
+            continue  # the answer's own words in quotes, not the book's
+        after = text[m.end() : m.end() + 60]
+        if not re.search(r"\]\(lh://source/|^\W{0,4}\[[^\]]{0,40}\]\(lh://source/", after):
+            unlinked.append(m.group(1)[:80])
+    for m in re.finditer(r"^>\s?(.+)$", text, flags=re.M):
+        linked = "lh://source/" in m.group(1) or "lh://source/" in text[m.end() : m.end() + 80]
+        if not linked and norm(re.sub(r"[*_]", "", m.group(1)))[:60] in book_text(pages_dir):
+            unlinked.append(m.group(1)[:80])
+    return {"substantive": subs, "unanchored": missing, "quotes_unlinked": unlinked,
+            "ref_share": round(1 - len(missing) / subs, 3) if subs else None}  # fmt: skip
+
+
+def plain_refs(text: str) -> list[str]:
+    t = ANY_MD_LINK.sub(" ", text)
+    t = re.sub(r"`[^`]*`", " ", t)
+    return PLAIN_REF.findall(t)
+
+
+def notes_of(calls: list[dict]) -> list[dict]:
+    """The notes the turn put on passages: margin notes and highlight notes, with the passage they sit on."""
+    out = []
+    for c in calls:
+        a = c.get("args") or {}
+        if c.get("name") == "highlight" and a.get("note"):
+            out.append({"passage": a.get("quote") or "", "note": a["note"]})
+        elif c.get("name") == "annotate":
+            for it in a.get("items") or []:
+                if isinstance(it, dict) and it.get("kind") == "margin_note" and it.get("text"):
+                    out.append({"passage": (it.get("at") or {}).get("quote") or "", "note": it["text"]})
     return out
 
 
@@ -237,6 +323,8 @@ def metrics(turn: dict, trace: dict | None, pages_dir: str, files: list[str]) ->
     wt = [c.get("args") or {} for c in calls if c.get("name") == "walkthrough_step"]
     t_send = turn.get("t_send") or 0
     ps = paragraphs(text)
+    refs = references(text, pages_dir)
+    in_view = sorted({int((c.get("args") or {}).get("page") or 0) for c in calls if c.get("name") == "view_page"})
     end = ending(text, msg.get("suggestions"))
     return {
         "words": words(text),
@@ -248,6 +336,10 @@ def metrics(turn: dict, trace: dict | None, pages_dir: str, files: list[str]) ->
         "links": len(src_links),
         "link_pages": sorted({x["page"] for x in src_links if x.get("page")}),
         "links_invalid": [x["url"][:160] for x in invalid],
+        # the model's own links, before the server checked their phrases (harness _check_links)
+        "raw_links_invalid": [
+            x["url"][:160] for x in links(raw) if x["kind"] == "source" and not link_valid(x, pages_dir)
+        ],
         "other_links": [x["url"] for x in lk if x["kind"] != "source"],
         "bare_pages": bare_pages(raw),
         "repeats": repeats(text),  # in the stored answer (what the learner sees)
@@ -258,6 +350,12 @@ def metrics(turn: dict, trace: dict | None, pages_dir: str, files: list[str]) ->
         "n_tools": len(names),
         "reads": reads,
         "pages_read": len(pages),
+        "pages_read_list": sorted(pages),
+        "refs": refs,
+        "banned": sorted({m.group(0).lower() for m in BANNED.finditer(raw)}),
+        "plain_refs": plain_refs(raw),  # the model's own text: the server links some of these afterwards
+        "notes": notes_of(calls),
+        "view_pages": in_view,
         "searches": names.count("search"),
         "outlines": names.count("outline"),
         "navigates": names.count("navigate"),
@@ -299,6 +397,13 @@ def score(m: dict, rub: dict, prev: dict | None = None) -> dict[str, bool]:
         c["one_ending"] = m["ending"]["ok"]
         c["no_wall"] = m["max_para_words"] <= WALL_WORDS and m["headings"] <= 2
         c["no_repeat"] = not m["repeats"]
+        if rub.get("refs", True) and "refs" in m and m.get("words", 0) >= 25:
+            c["refs"] = not m["refs"]["unanchored"]
+            c["quotes_linked"] = not m["refs"]["quotes_unlinked"]
+            c["no_plain_refs"] = not m.get("plain_refs")
+        j = (m.get("judge") or {}).get("notes")
+        if isinstance(j, dict) and isinstance(j.get("notes"), list):
+            c["notes_add_value"] = not any(isinstance(n, dict) and n.get("paraphrase") for n in j["notes"])
     low = m["text"].lower()
     for k, v in rub.items():
         if k == "max_words":
@@ -353,6 +458,27 @@ def score(m: dict, rub: dict, prev: dict | None = None) -> dict[str, bool]:
             c[k] = all(h["words"] <= v for h in m["highlights"])
         elif k == "max_highlights":
             c[k] = sum(h["ok"] for h in m["highlights"]) <= v
+        elif k == "min_highlights":
+            c[k] = sum(h["ok"] for h in m["highlights"]) >= v
+        elif k == "chapter_read":
+            a, b, share = v
+            got = len([p for p in m["pages_read_list"] if a <= p <= b])
+            c[k] = got >= share * (b - a + 1)
+        elif k == "max_rereads":
+            c[k] = m.get("rereads", 0) <= v
+        elif k == "no_recap":
+            # the answer doesn't restate the previous one (a walkthrough after an overview starts with step 1)
+            from learnhub.tutor.harness import repeat_share
+
+            c[k] = not prev or repeat_share(m["text"], prev.get("text") or "") < 0.3
+        elif k == "no_banned":
+            c[k] = not m["banned"]
+        elif k == "judge_overview":
+            j = (m.get("judge") or {}).get("overview") or {}
+            c["specifics"] = j.get("n_specifics", 0) >= v.get("min_specifics", 6)
+        elif k == "judge_figure":
+            j = (m.get("judge") or {}).get("figure") or {}
+            c["figure_correct"] = bool(j.get("describes_figure")) and bool(j.get("correct"))
         elif k == "artifact_any":
             c[k] = any(a in m["artifacts"] for a in v)
         elif k == "note_links":
@@ -366,12 +492,15 @@ def score(m: dict, rub: dict, prev: dict | None = None) -> dict[str, bool]:
     return c
 
 
-def evaluate(result: dict, traces_dir: Path, pages_dir: str, scen: dict, repo: Path | None = None) -> list[dict]:
-    """Metrics and checks for every turn of one scenario run."""
+def evaluate(result: dict, traces_dir: Path, pages_dir: str, scen: dict, repo: Path | None = None,
+             judge=None) -> list[dict]:  # fmt: skip
+    """Metrics and checks for every turn of one scenario run. `judge(rubric, metrics, turn) -> dict` runs the LLM
+    judges the rubric asks for (report.py; without it those checks fail)."""
     files = [p for a in result.get("artifacts") or [] for p, st in a.get("files") or [] if st != "D"]
     out = []
     prev = None
     rubric = scen.get("rubric") or {}
+    read_before: set[int] = set()
     for t in result.get("turns") or []:
         trace = None
         if t.get("chat_id") and t.get("turn_id"):
@@ -379,11 +508,15 @@ def evaluate(result: dict, traces_dir: Path, pages_dir: str, scen: dict, repo: P
             if f.is_file():
                 trace = json.loads(f.read_text())
         m = metrics(t, trace, pages_dir, files)
+        m["rereads"] = len(set(m["pages_read_list"]) & read_before)
+        read_before |= set(m["pages_read_list"])
         if repo is not None:
             for c in tool_calls(trace, t.get("message")):
                 if c.get("name") == "create_note":
                     m["note_has_links"] = "lh://source/" in ((c.get("args") or {}).get("body") or "")
         rub = {**(rubric.get("all") or {}), **(rubric.get(t["index"]) or {})}
+        if judge is not None and (rub.get("judge_overview") or rub.get("judge_figure") or m["notes"]):
+            m["judge"] = judge(rub, m, t)
         checks = score(m, rub, prev)
         m["checks"] = checks
         m["pass"] = round(sum(checks.values()) / max(1, len(checks)), 3)

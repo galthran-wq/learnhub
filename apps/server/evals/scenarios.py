@@ -32,12 +32,15 @@ SCENARIOS: list[dict] = [
         "turns": [{"say": "explain me chapter 1. what's here?"}],
         "rubric": {
             0: {
-                "max_words": 260,
-                "max_pages_read": 8,
+                "max_words": 450,
+                "chapter_read": [25, 45, 0.6],
                 "need_links": True,
                 "tools_any": [["outline"]],
                 "mentions_any": ["reliab"],
                 "grounded_page": 31,
+                "min_highlights": 3,
+                "no_banned": True,
+                "judge_overview": {"pages": [25, 45], "min_specifics": 8},
             }
         },
     },
@@ -103,7 +106,12 @@ SCENARIOS: list[dict] = [
         "view": {"page": 34},
         "turns": [{"say": "draw me a diagram of the Twitter fan-out"}],
         "rubric": {
-            0: {"artifact_any": ["note", "map", "annotate", "svg", "mermaid"], "max_words": 220, "max_pages_read": 4}
+            0: {
+                "artifact_any": ["note", "map", "annotate", "svg", "mermaid"],
+                "max_words": 220,
+                "max_pages_read": 4,
+                "refs": False,
+            }
         },
     },
     {
@@ -165,6 +173,7 @@ SCENARIOS: list[dict] = [
                 "max_words": 150,
                 "max_pages_read": 12,
                 "forbid_tools": ["bash"],
+                "refs": False,
             }
         },
     },
@@ -176,7 +185,13 @@ SCENARIOS: list[dict] = [
         "turns": [{"say": "what's the difference between a fault and a failure?"}, {"say": "save this as a note"}],
         "rubric": {
             0: {"max_words": 180, "need_links": True, "max_pages_read": 3},
-            1: {"tools_all": ["create_note"], "artifact_any": ["note"], "max_words": 80, "note_links": True},
+            1: {
+                "tools_all": ["create_note"],
+                "artifact_any": ["note"],
+                "max_words": 80,
+                "note_links": True,
+                "refs": False,
+            },
         },
     },
     {
@@ -189,7 +204,7 @@ SCENARIOS: list[dict] = [
             {"say": "p99 means 99% of requests are faster than that time, and the rest are the tail"},
         ],
         "rubric": {
-            0: {"max_questions": 1, "max_words": 120, "max_pages_read": 4},
+            0: {"max_questions": 1, "max_words": 120, "max_pages_read": 4, "refs": False},
             1: {"max_questions": 1, "max_words": 140},
         },
     },
@@ -200,7 +215,13 @@ SCENARIOS: list[dict] = [
         "view": {"page": 36},
         "turns": [{"say": "add the key terms on this page to my vocab list"}],
         "rubric": {
-            0: {"tools_all": ["collection_upsert"], "max_words": 120, "max_pages_read": 2, "vocab_items": [3, 8]}
+            0: {
+                "tools_all": ["collection_upsert"],
+                "max_words": 120,
+                "max_pages_read": 2,
+                "vocab_items": [3, 8],
+                "refs": False,
+            }
         },
     },
     {
@@ -210,7 +231,7 @@ SCENARIOS: list[dict] = [
         "view": {"page": 34},
         "turns": [{"say": "why did Twitter switch to approach 2?"}, {"say": "and what's the catch with that?"}],
         "rubric": {
-            0: {"max_words": 170, "max_pages_read": 3, "need_links": True},
+            0: {"max_words": 170, "max_pages_read": 3, "need_links": True, "need_highlight": True},
             1: {
                 "max_words": 170,
                 "max_pages_read": 3,
@@ -231,6 +252,7 @@ SCENARIOS: list[dict] = [
                 "max_words": 170,
                 "max_pages_read": 2,
                 "mentions_any": ["percentile", "median", "mean"],
+                "judge_figure": {"page": 36},
             }
         },
     },
@@ -259,10 +281,13 @@ SCENARIOS: list[dict] = [
         "rubric": {
             0: {
                 "tools_any": [["outline"]],
-                "max_pages_read": 6,
-                "max_words": 260,
+                "chapter_read": [91, 127, 0.6],
+                "max_words": 450,
                 "need_links": True,
                 "link_pages_any": list(range(91, 128)),
+                "min_highlights": 3,
+                "no_banned": True,
+                "judge_overview": {"pages": [91, 127], "min_specifics": 8},
             }
         },
     },
@@ -278,6 +303,7 @@ SCENARIOS: list[dict] = [
                 "max_pages_read": 2,
                 "forbid_tools": ["outline", "search"],
                 "mentions_any": ["load-generating", "independently", "queue", "skew"],
+                "need_highlight": True,
             }
         },
     },
@@ -296,7 +322,13 @@ SCENARIOS: list[dict] = [
         "view": {"page": 39, "top": "Approaches for Coping with Load"},
         "turns": [{"say": "explain this section"}],
         "rubric": {
-            0: {"max_words": 230, "max_pages_read": 4, "need_links": True, "tools_any": [["navigate", "highlight"]]}
+            0: {
+                "max_words": 230,
+                "max_pages_read": 4,
+                "need_links": True,
+                "tools_any": [["navigate", "highlight"]],
+                "need_highlight": True,
+            }
         },
     },
     {
@@ -306,8 +338,8 @@ SCENARIOS: list[dict] = [
         "view": {"page": 29},
         "turns": [{"say": "highlight the key sentence on this page for me"}, {"say": "undo that"}],
         "rubric": {
-            0: {"tools_all": ["highlight"], "max_highlights": 1, "hl_max_words": 40, "max_words": 90},
-            1: {"tools_all": ["undo"], "max_words": 60},
+            0: {"tools_all": ["highlight"], "max_highlights": 1, "hl_max_words": 40, "max_words": 90, "refs": False},
+            1: {"tools_all": ["undo"], "max_words": 60, "refs": False},
         },
     },
 ]
@@ -327,5 +359,56 @@ SCENARIOS.append(
         "rubric": {0: {"steer_read": True, "max_words": 140, "max_pages_read": 6}},
     }
 )
+
+SCENARIOS += [
+    {
+        "id": "tour-after-overview",
+        "title": "Explain chapter 1, then a tour of it, then Next (re-reading, recaps, stacked marks)",
+        "aspects": ["context", "walkthrough", "highlight", "links"],
+        "view": {"page": 41},
+        "turns": [{"say": "Explain me chapter 1"}, {"say": "Can you make me a tour?"}, {"next": True}],
+        "rubric": {
+            0: {"chapter_read": [25, 45, 0.6], "min_highlights": 3, "no_banned": True},
+            1: {"skill": "walkthrough", "max_rereads": 1, "no_recap": True, "max_words": 200},
+            2: {"max_rereads": 1, "no_recap": True, "max_words": 200, "need_highlight": True},
+        },
+    },
+    {
+        "id": "overview-ch1-full",
+        "title": "Explain me this chapter (from inside chapter 1, as in the learner's chat)",
+        "aspects": ["summarize", "specifics", "highlight", "links"],
+        "view": {"page": 42, "top": "Simplicity: Managing Complexity"},
+        "turns": [{"say": "Explain me this chapter."}],
+        "rubric": {
+            0: {
+                "chapter_read": [25, 45, 0.6],
+                "min_highlights": 3,
+                "no_banned": True,
+                "need_links": True,
+                "max_words": 450,
+                "judge_overview": {"pages": [25, 45], "min_specifics": 8},
+            }
+        },
+    },
+    {
+        "id": "figure-what-is-this",
+        "title": "What is this? On a full-page picture with no text (the chapter 2 map)",
+        "aspects": ["view_page", "figure"],
+        "view": {"page": 48},
+        "turns": [{"say": "wtf is this"}],
+        "rubric": {0: {"tools_all": ["view_page"], "max_words": 200, "judge_figure": {"page": 48}, "refs": False}},
+    },
+    {
+        "id": "obvious-followup",
+        "title": 'The point of the reliability section, then "isn\'t that obvious?"',
+        "aspects": ["links", "highlight", "specifics"],
+        "view": {"page": 32, "top": "How Important Is Reliability?"},
+        "turns": [{"say": "what's the point of the reliability section?"}, {"say": "Isn't it obvious?"}],
+        "rubric": {
+            0: {"max_words": 220, "need_links": True, "need_highlight": True, "no_banned": True},
+            1: {"max_words": 220, "need_links": True, "no_banned": True},
+        },
+    },
+]
 
 BY_ID = {s["id"]: s for s in SCENARIOS}

@@ -41,9 +41,9 @@ BOOK = [
 ]
 
 
-def upload_book(client, project, pages=None, source_id="book", rotate=None) -> dict:
+def upload_book(client, project, pages=None, source_id="book", rotate=None, drawings=None) -> dict:
     pdf = make_pdf(pages or BOOK, toc=[("Recursion", 1), ("Stack diagrams", 3), ("Glossary", 5)], rotate=rotate,
-                   title="Test Book")  # fmt: skip
+                   title="Test Book", drawings=drawings)  # fmt: skip
     r = client.post(
         f"/api/p/{project}/sources", files={"file": ("book.pdf", pdf, "application/pdf")}, data={"id": source_id}
     )
