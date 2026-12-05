@@ -103,6 +103,7 @@ final class PaneInk: NSObject, PKCanvasViewDelegate {
     /// settles.
     private var cover: UIImageView?
     private var coverOffset: CGPoint = .zero
+    private var coverSince = Date()
     private(set) var coverCount = 0
     private var pending: InkScrollerReport?
     private var pendingTicks = 0
@@ -386,7 +387,11 @@ final class PaneInk: NSObject, PKCanvasViewDelegate {
     func sync() {
         let off = canvasOffset()
         if canvas.contentOffset != off { canvas.contentOffset = off }
-        if let c = cover { c.frame.origin = CGPoint(x: coverOffset.x - off.x, y: coverOffset.y - off.y) }
+        if let c = cover {
+            c.frame.origin = CGPoint(x: coverOffset.x - off.x, y: coverOffset.y - off.y)
+            // scrolled well past what the raster shows: the live canvas is better than a partial raster
+            if abs(c.frame.minY) > c.bounds.height * 0.3 || abs(c.frame.minX) > c.bounds.width * 0.3 { dropCover() }
+        }
         if gestureScale != 1 || shift != .zero { updateContentSize() }
         syncCount += 1
     }
@@ -503,9 +508,10 @@ final class PaneInk: NSObject, PKCanvasViewDelegate {
         cover = v
         canvas.alpha = 0   // its old tiles (at the old zoom and places) stay hidden until the new ones are drawn
         coverOffset = off
+        coverSince = Date()
         coverCount += 1
         // never longer than this, whatever PencilKit says
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self, weak v] in if let v, self?.cover === v { self?.dropCover() } }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) { [weak self, weak v] in if let v, self?.cover === v { self?.dropCover() } }
     }
 
     private func dropCover() {
@@ -518,6 +524,9 @@ final class PaneInk: NSObject, PKCanvasViewDelegate {
 
     func canvasViewDidFinishRendering(_ canvasView: PKCanvasView) {
         guard let v = cover else { return }
+        // PencilKit reports a render before all of a new drawing's tiles are in (seen in CI: the top rows came later);
+        // trust only one after the last re-render nudge (refreshRender, 0.8 s)
+        guard Date().timeIntervalSince(coverSince) > 0.85 else { return }
         // on screen with the next commit: then the raster goes
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self, weak v] in if let v, self?.cover === v { self?.dropCover() } }
     }
