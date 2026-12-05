@@ -36,7 +36,6 @@ final class ShellTests: AppUITestCase {
         // two sides and the chat: the PC workspace
         debug("split")
         sleep(1)
-        if el("Tutor").exists { el("Tutor").tap() }
         sleep(2)
         shot("shell-1d-split-chat")
         debug("split")
