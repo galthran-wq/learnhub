@@ -1,5 +1,5 @@
 // learnhub ui-v4: shell, tabs, split, home, palette, hotkeys, settings.
-import { $, $$, h, esc, icon, kbd, keys, menu, closeMenu, toast, prompt, clamp, params, IS_MAC, bus } from "./util.js";
+import { $, $$, h, esc, icon, kbd, keys, menu, closeMenu, toast, prompt, clamp, params, IS_MAC, bus, ACCENTS } from "./util.js";
 import { BOOKS, NOTES, MAPS, COLLECTIONS, FOLDERS, PROJECTS, CHATS, MODELS, VOICES, book, label, HIGHLIGHTS } from "./data.js";
 import { Reader, renderCover, getDoc } from "./reader.js";
 import { initChat, chatApi, chatEl, md } from "./chat.js";
@@ -7,7 +7,6 @@ import { initChat, chatApi, chatEl, md } from "./chat.js";
 // ---------- state ----------
 const S = {
   tabs: [
-    { id: "home", kind: "home" },
     { id: "b:tp", kind: "book", ref: "tp" },
     { id: "n:n1", kind: "note", ref: "n1" },
     { id: "m:m1", kind: "map", ref: "m1" },
@@ -20,9 +19,11 @@ const S = {
 const views = new Map();
 if (params.get("ipad") === "1") document.body.classList.add("ipad");
 if (params.get("portrait") === "1") document.body.classList.add("frame-portrait");
+document.body.dataset.accent = ACCENTS[params.get("accent")] ? params.get("accent") : "terracotta";
 if (params.get("tab")) S.active = params.get("tab");
 
-const tabOf = id => S.tabs.find(t => t.id === id);
+const HOME = { id: "home", kind: "home" };
+const tabOf = id => (id === "home" ? HOME : S.tabs.find(t => t.id === id));
 function tabTitle(t) {
   if (t.kind === "home") return "Home";
   if (t.kind === "book") return book(t.ref).title;
@@ -84,9 +85,10 @@ const currentReaders = () => visibleIds().map(id => views.get(id)?.reader).filte
 const focusedReader = () => views.get(S.active)?.reader;
 
 function openTab({ kind, ref }, { beside } = {}) {
+  if (kind === "home") { S.active = "home"; render(); return; }
   const id = kind === "home" ? "home" : kind === "settings" ? "settings" : `${kind[0]}:${ref}`;
   if (!tabOf(id)) S.tabs.push({ id, kind, ref });
-  if (beside && S.active !== id) S.split = [S.active, id];
+  if (beside && S.active !== id && S.active !== "home") S.split = [S.active, id];
   else if (S.split && !S.split.includes(id) && S.split.includes(S.active) && kind !== "home" && kind !== "settings" && !beside) {
     // opening from inside a split replaces the focused pane, like a link in a browser pane
     if (kind === "book" || kind === "note" || kind === "map" || kind === "coll") S.split[S.split.indexOf(S.active)] = id;
@@ -98,12 +100,12 @@ function closeTab(id) {
   const i = S.tabs.findIndex(t => t.id === id); if (i < 0) return;
   S.tabs.splice(i, 1);
   if (S.split?.includes(id)) { const other = S.split.find(x => x !== id); S.split = null; if (S.active === id) S.active = other; }
-  if (S.active === id) S.active = (S.tabs[i] || S.tabs[i - 1]).id;
+  if (S.active === id) S.active = (S.tabs[i] || S.tabs[i - 1] || HOME).id;
   const v = views.get(id); v?.onHide?.(); views.delete(id);
   render();
 }
 function activate(id) { if (!tabOf(id)) return; S.active = id; render(); }
-function cycle(d) { const i = S.tabs.findIndex(t => t.id === S.active); activate(S.tabs[(i + d + S.tabs.length) % S.tabs.length].id); }
+function cycle(d) { if (!S.tabs.length) return; let i = S.tabs.findIndex(t => t.id === S.active); if (i < 0) i = d > 0 ? -1 : 0; activate(S.tabs[(i + d + S.tabs.length) % S.tabs.length].id); }
 
 // ---------- render: tab bar + panes ----------
 function render() { renderTabs(); renderPanes(); }
@@ -111,10 +113,10 @@ function renderTabs() {
   const nav = $("#tabs");
   nav.innerHTML = S.tabs.map(t => {
     const inSplit = S.split?.includes(t.id) && S.split.includes(S.active);
-    if (t.kind === "home") return `<div class="tab home ${S.active === t.id ? "on" : ""}" data-id="home" title="Home (${keys.tabMod()}1)" role="tab">${icon("layout-grid", 18, "ti")}</div>`;
     return `<div class="tab ${S.active === t.id ? "on" : ""} ${inSplit ? "in-split" : ""}" data-id="${t.id}" role="tab" title="${esc(tabTitle(t))}">
       ${icon(KIND_ICON[t.kind], 16, "ti")}<span class="tt">${esc(tabTitle(t))}</span><button class="tx" data-close="${t.id}" aria-label="Close tab" title="Close (${keys.ipad() ? "⌘W" : keys.alt() + "W"})">${icon("x", 14)}</button></div>`;
   }).join("");
+  $("#homeBtn").innerHTML = icon("layout-grid", 18); $("#homeBtn").title = "Home: books, notes, maps"; $("#homeBtn").classList.toggle("on", S.active === "home");
   $("#searchBtn").innerHTML = icon("search", 18);
   $("#searchBtn").title = `Search files and commands (${keys.cmd()}K)`;
 }
@@ -141,6 +143,7 @@ function divider() {
   const d = h(`<div class="divider" role="separator" aria-label="Resize panes"><div class="div-handle">
     <button class="iconbtn" data-a="swap" title="Swap panes">${icon("arrow-left-right", 15)}</button>
     <button class="iconbtn" data-a="unsplit" title="Close the right pane">${icon("x", 15)}</button></div></div>`);
+  const reveal = () => { d.classList.add("show"); clearTimeout(d._t); d._t = setTimeout(() => d.classList.remove("show"), 3000); };
   d.onclick = e => {
     const a = e.target.closest("[data-a]")?.dataset.a;
     if (a === "swap") { S.split.reverse(); S.ratio = 1 - S.ratio; renderPanes(); renderTabs(); }
@@ -148,9 +151,10 @@ function divider() {
   };
   d.addEventListener("pointerdown", e => {
     if (e.target.closest("button")) return; e.preventDefault();
-    const box = $("#panes").getBoundingClientRect(); const min = 320 / box.width;
-    const mv = ev => { S.ratio = clamp((ev.clientX - box.left) / box.width, min, 1 - min); const [a, b] = $$(".pane"); a.style.flex = `${S.ratio} 1 0`; b.style.flex = `${1 - S.ratio} 1 0`; };
-    const up = () => { removeEventListener("pointermove", mv); removeEventListener("pointerup", up); visibleIds().forEach(id => views.get(id)?.onShow?.()); };
+    const box = $("#panes").getBoundingClientRect(); const min = 320 / box.width; const sx = e.clientX; let moved = false;
+    const press = setTimeout(() => { if (!moved) reveal(); }, 450);   // long-press reveals the handle on touch
+    const mv = ev => { if (Math.abs(ev.clientX - sx) > 4) moved = true; if (!moved) return; S.ratio = clamp((ev.clientX - box.left) / box.width, min, 1 - min); const [a, b] = $$(".pane"); a.style.flex = `${S.ratio} 1 0`; b.style.flex = `${1 - S.ratio} 1 0`; };
+    const up = () => { clearTimeout(press); removeEventListener("pointermove", mv); removeEventListener("pointerup", up); if (!moved) { reveal(); return; } visibleIds().forEach(id => views.get(id)?.onShow?.()); };
     addEventListener("pointermove", mv); addEventListener("pointerup", up);
   });
   return d;
@@ -163,7 +167,7 @@ $("#tabs").addEventListener("pointerdown", e => {
   const tab = e.target.closest(".tab"); if (!tab) return;
   const id = tab.dataset.id; const sx = e.clientX, sy = e.clientY; let drag = null;
   const mv = ev => {
-    if (!drag && Math.hypot(ev.clientX - sx, ev.clientY - sy) > 6 && id !== "home") {
+    if (!drag && Math.hypot(ev.clientX - sx, ev.clientY - sy) > 6) {
       drag = { ghost: h(`<div class="tab-ghost">${icon(KIND_ICON[tabOf(id).kind], 16)}${esc(tabTitle(tabOf(id)))}</div>`) };
       document.body.appendChild(drag.ghost); tab.classList.add("dragging");
     }
@@ -174,7 +178,7 @@ $("#tabs").addEventListener("pointerdown", e => {
     $(".drop-zone").classList.toggle("on", overRight); drag.split = overRight;
     $$(".tab-gap").forEach(g => g.remove()); drag.index = null;
     if (ev.clientY < ws.top) {
-      const tabs = $$(".tab:not(.home)", $("#tabs")); let idx = tabs.length;
+      const tabs = $$(".tab", $("#tabs")); let idx = tabs.length;
       for (let i = 0; i < tabs.length; i++) { const r = tabs[i].getBoundingClientRect(); if (ev.clientX < r.left + r.width / 2) { idx = i; break; } }
       drag.index = idx; const gap = h(`<div class="tab-gap"></div>`);
       if (tabs[idx]) tabs[idx].before(gap); else $("#tabs").appendChild(gap);
@@ -185,14 +189,14 @@ $("#tabs").addEventListener("pointerdown", e => {
     if (!drag) { activate(id); return; }
     drag.ghost.remove(); $(".drop-zone").classList.remove("on"); $$(".tab-gap").forEach(g => g.remove()); tab.classList.remove("dragging");
     if (drag.split) {
-      let left = S.active !== id ? S.active : (S.split?.find(x => x !== id) || S.tabs.find(t => t.id !== id && t.id !== "home")?.id);
+      let left = S.active !== id && S.active !== "home" ? S.active : (S.split?.find(x => x !== id) || S.tabs.find(t => t.id !== id)?.id);
       if (!left || left === "home") { toast("Open another file first, then drag a tab here"); return; }
       S.split = [left, id]; S.active = id; render(); return;
     }
     if (drag.index != null) {
-      const t = tabOf(id); const rest = S.tabs.filter(x => x.id !== id && x.id !== "home");
-      rest.splice(drag.index > rest.length ? rest.length : drag.index - (S.tabs.filter(x => x.id !== "home").findIndex(x => x.id === id) < drag.index ? 1 : 0), 0, t);
-      S.tabs = [S.tabs[0], ...rest]; renderTabs();
+      const t = tabOf(id); const from = S.tabs.indexOf(t); const rest = S.tabs.filter(x => x !== t);
+      rest.splice(Math.min(rest.length, drag.index - (from < drag.index ? 1 : 0)), 0, t);
+      S.tabs = rest; renderTabs();
     }
   };
   addEventListener("pointermove", mv); addEventListener("pointerup", up);
@@ -200,6 +204,7 @@ $("#tabs").addEventListener("pointerdown", e => {
 $("#tabs").addEventListener("click", e => { const c = e.target.closest("[data-close]"); if (c) { e.stopPropagation(); closeTab(c.dataset.close); } });
 $("#tabs").addEventListener("auxclick", e => { const t = e.target.closest(".tab"); if (e.button === 1 && t) closeTab(t.dataset.id); });
 $("#searchBtn").onclick = () => palette();
+$("#homeBtn").onclick = () => activate("home");
 
 // ---------- HOME ----------
 function homeView() {
@@ -277,7 +282,7 @@ function drawHome(el) {
 function mapThumb(i) {
   const boxes = i === 0 ? [[10, 40], [70, 20], [130, 20], [70, 62], [130, 62]] : [[20, 20], [90, 20], [55, 55], [20, 90], [90, 90]];
   return `<svg width="100%" height="100%" viewBox="0 0 180 130">${boxes.map(([x, y], k) => (k ? `<path d="M${boxes[0][0] + 38} ${boxes[0][1] + 9} L${x} ${y + 9}" stroke="#a8a29e" stroke-width="1.2" fill="none"/>` : "")).join("")}
-    ${boxes.map(([x, y], k) => `<rect x="${x}" y="${y}" width="38" height="18" rx="4" fill="${k === 0 ? "#eef0fe" : "#fff"}" stroke="${k === 0 ? "#818cf8" : "#a8a29e"}" stroke-width="1.2"/>`).join("")}</svg>`;
+    ${boxes.map(([x, y], k) => `<rect x="${x}" y="${y}" width="38" height="18" rx="4" style="fill:${k === 0 ? "var(--accent-soft)" : "#fff"};stroke:${k === 0 ? "var(--accent)" : "#a8a29e"}" stroke-width="1.2"/>`).join("")}</svg>`;
 }
 function projectMenu(anchor) {
   menu(anchor, [
@@ -356,30 +361,100 @@ function noteView(id) {
     if (c.dataset.p) ctx.openPage(c.dataset.b || "tp", +c.dataset.p);
     if (c.dataset.note) ctx.openNote(c.dataset.note);
   };
+  bindSlash($(".nbody", el), () => renderMermaid(el));
   let drawn = false;
-  return { el, onShow: async () => {
-    if (drawn) return; drawn = true;
-    const mm = $(".mm", el); if (!mm) return;
-    try {
-      const { default: mermaid } = await import("https://cdn.jsdelivr.net/npm/mermaid@11.4.1/dist/mermaid.esm.min.mjs");
-      mermaid.initialize({ startOnLoad: false, theme: "base", themeVariables: { fontFamily: "Inter, sans-serif", fontSize: "14px", primaryColor: "#ffffff", primaryBorderColor: "#a8a29e", primaryTextColor: "#1c1917", lineColor: "#78716c" } });
-      const { svg } = await mermaid.render("mm" + id, mm.dataset.src.replace(/\\n/g, "\n")); mm.innerHTML = svg;
-    } catch (err) { mm.textContent = "Diagram failed to load"; }
-  } };
+  return { el, onShow: () => { if (!drawn) { drawn = true; renderMermaid(el); } } };
+}
+let mmN = 0;
+async function renderMermaid(root) {
+  const boxes = $$(".mm", root).filter(m => !m.querySelector("svg")); if (!boxes.length) return;
+  try {
+    const { default: mermaid } = await import("https://cdn.jsdelivr.net/npm/mermaid@11.4.1/dist/mermaid.esm.min.mjs");
+    mermaid.initialize({ startOnLoad: false, theme: "base", themeVariables: { fontFamily: "Inter, sans-serif", fontSize: "14px", primaryColor: "#ffffff", primaryBorderColor: "#a8a29e", primaryTextColor: "#1c1917", lineColor: "#78716c" } });
+    for (const mm of boxes) { const { svg } = await mermaid.render("mm" + (++mmN), mm.dataset.src.replace(/\\n/g, "\n")); mm.innerHTML = svg; }
+  } catch (err) { boxes.forEach(mm => mm.textContent = "Diagram failed to load"); }
+}
+// "/" at the start of a line or after a space opens the block menu; typing filters it
+const BLOCKS = [
+  ["Heading", "heading-2", "h2", () => `<h2>Heading</h2><p><br></p>`],
+  ["Bulleted list", "list", "ul bullet", () => `<ul><li>Item</li></ul>`],
+  ["Numbered list", "list-ordered", "ol number", () => `<ol><li>Item</li></ol>`],
+  ["Code block", "code", "pre", () => `<pre><code>code</code></pre><p><br></p>`],
+  ["Quote", "quote", "blockquote", () => `<div class="quote">Quote</div><p><br></p>`],
+  ["Mermaid diagram", "workflow", "flowchart chart", () => `<div class="mermaid-box" contenteditable="false"><div class="mm" data-src="flowchart LR\\n  A[Idea] --> B[Example]\\n  B --> C[Check]">Rendering diagram…</div></div><p><br></p>`],
+  ["Link to the page I'm reading", "book-open", "passage page chip", () => { const b = book("tp"); return `<a class="chip" data-p="${b.last}" data-b="tp" contenteditable="false">${icon("book-open", 13)}${esc(b.title)} · p. ${esc(label(b, b.last))}</a>&nbsp;`; }],
+  ["Divider", "minus", "hr rule", () => `<hr><p><br></p>`],
+];
+function bindSlash(body, after) {
+  let st = null;
+  const close = () => { st?.m.remove(); st = null; };
+  const check = () => {
+    const sel = getSelection(); if (!sel.rangeCount || !sel.isCollapsed) return close();
+    const node = sel.anchorNode, off = sel.anchorOffset;
+    if (!node || node.nodeType !== 3 || !body.contains(node)) return close();
+    const m = /(^|[\s ])\/(\w*)$/.exec(node.nodeValue.slice(0, off));
+    if (!m) return close();
+    const q = m[2].toLowerCase();
+    const items = BLOCKS.filter(([l, , kw]) => !q || (l + " " + kw).toLowerCase().includes(q));
+    if (!items.length) return close();
+    if (!st) { st = { m: h(`<div class="menu slashmenu" role="listbox"></div>`), i: 0 }; document.body.appendChild(st.m); }
+    Object.assign(st, { node, start: off - m[2].length - 1, end: off, items }); st.i = Math.min(st.i, items.length - 1);
+    st.m.innerHTML = `<div class="menu-h">Blocks</div>` + items.map(([l, ic], i) => `<button class="menu-i ${i === st.i ? "on" : ""}" data-i="${i}" tabindex="-1"><span class="menu-ic">${icon(ic, 16)}</span><span class="menu-l">${esc(l)}</span></button>`).join("");
+    const r = sel.getRangeAt(0).getBoundingClientRect();
+    st.m.style.left = Math.min(r.left, innerWidth - 240) + "px"; st.m.style.top = (r.bottom + 6 + 300 > innerHeight ? r.top - st.m.offsetHeight - 6 : r.bottom + 6) + "px";
+  };
+  const pick = i => {
+    const it = st.items[i]; const r = document.createRange(); r.setStart(st.node, st.start); r.setEnd(st.node, st.end);
+    const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r);
+    close(); document.execCommand("insertHTML", false, it[3]()); after?.();
+  };
+  body.addEventListener("input", check);
+  body.addEventListener("keydown", e => {
+    if (!st) return;
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); st.i = (st.i + (e.key === "ArrowDown" ? 1 : -1) + st.items.length) % st.items.length; $$(".menu-i", st.m).forEach((b, k) => b.classList.toggle("on", k === st.i)); }
+    else if (e.key === "Enter" || e.key === "Tab") { e.preventDefault(); pick(st.i); }
+    else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); }
+  });
+  body.addEventListener("blur", () => setTimeout(close, 150));
+  document.addEventListener("mousedown", e => { if (st && st.m.contains(e.target)) { e.preventDefault(); const b = e.target.closest("[data-i]"); if (b) pick(+b.dataset.i); } }, true);
 }
 
 // ---------- MAP ----------
 function mapView(id) {
-  const el = h(`<div class="view mapview"><div class="loading">Loading map…</div><div class="xhost" style="position:absolute;inset:0"></div></div>`);
+  const el = h(`<div class="view mapview"><div class="loading">Loading map…</div><div class="xhost" style="position:absolute;inset:0"></div>
+    <div class="map-hint" hidden>${icon("waypoints", 22)}<b>An empty map</b><span>Drag a highlight or a text selection from the book onto the map to make a box linked to that passage. With a box selected, <kbd>${keys.cmd()}K</kbd> → <i>Link to current page</i>. The tutor can make linked boxes too.</span></div>
+    <div class="map-drop"><span>${icon("plus", 16)}Drop to add a box linked to this passage</span></div></div>`);
+  const v = { el, ctl: null };
+  const isPassage = e => [...(e.dataTransfer?.types || [])].includes("application/x-lh-passage");
+  el.addEventListener("dragover", e => { if (!isPassage(e)) return; e.preventDefault(); e.stopPropagation(); e.dataTransfer.dropEffect = "copy"; el.classList.add("dropping"); }, true);
+  el.addEventListener("dragleave", e => { if (!el.contains(e.relatedTarget)) el.classList.remove("dropping"); }, true);
+  el.addEventListener("drop", e => {
+    if (!isPassage(e)) return; e.preventDefault(); e.stopPropagation(); el.classList.remove("dropping");
+    v.ctl?.addPassage(JSON.parse(e.dataTransfer.getData("application/x-lh-passage")), e.clientX, e.clientY);
+  }, true);
   let mounted = false;
-  return { el, onShow: async () => {
+  v.onShow = async () => {
     if (mounted) return; mounted = true;
     try {
       const m = await import("./map.js");
-      m.mount($(".xhost", el), MAPS.find(x => x.id === id), { openPage: (p, q) => ctx.openPage("tp", p, q), toast });
+      v.ctl = m.mount($(".xhost", el), MAPS.find(x => x.id === id), { openPage: (p, q) => ctx.openPage("tp", p, q), toast, labelFor: p => label("tp", p), onEmpty: empty => { $(".map-hint", el).hidden = !empty; } });
       $(".loading", el).remove();
     } catch (err) { console.error(err); $(".loading", el).textContent = "The map editor couldn't load (it comes from a CDN)."; }
-  } };
+  };
+  return v;
+}
+/** the book the user is looking at beside a map: the other pane, else the open book tab */
+function sourceReader() {
+  const other = S.split?.find(x => x !== S.active); const r = other && views.get(other)?.reader;
+  return r || views.get("b:tp")?.reader || null;
+}
+function linkCurrentPage() {
+  const v = views.get(S.active), r = sourceReader();
+  if (!v?.ctl) return toast("Open a map first");
+  if (!r) return toast("Open the book beside the map first");
+  const n = r.currentPage(), sel = r.lastSel && Math.abs(r.lastSel.page - n) <= 1 ? r.lastSel : null;
+  const k = v.ctl.linkSelected({ page: sel ? sel.page : n, quote: sel?.text });
+  toast(k ? `Linked ${k > 1 ? k + " boxes" : "the box"} to ${sel ? "the selection on " : ""}p. ${r.label(sel ? sel.page : n)}` : "Select a box on the map first");
 }
 
 // ---------- COLLECTION ----------
@@ -496,6 +571,7 @@ function commands() {
     r && { g: "Reader", l: r.st.mode === "pages" ? "Scroll mode" : "Pages mode", ic: "gallery-vertical", run: () => r.setMode(r.st.mode === "pages" ? "scroll" : "pages") },
     r && keys.ipad() && { g: "Reader", l: S.pencil ? "Hide Pencil tools" : "Pencil tools", ic: "pen-line", k: "P", run: () => ctx.togglePencil() },
     r && { g: "Reader", l: "Clear tutor marks", ic: "eraser", run: () => { for (let i = HIGHLIGHTS.length - 1; i >= 0; i--) if (HIGHLIGHTS[i].tutor) HIGHLIGHTS.splice(i, 1); r.redraw(); toast("Cleared tutor marks"); } },
+    S.active.startsWith("m:") && { g: "Map", l: "Link to current page", sub: (() => { const r = sourceReader(); if (!r) return "open the book beside the map"; const s = r.lastSel && Math.abs(r.lastSel.page - r.currentPage()) <= 1; return `${s ? "selection on " : ""}p. ${r.label(s ? r.lastSel.page : r.currentPage())} · ${r.b.title}`; })(), ic: "link", run: linkCurrentPage },
     { g: "Tutor", l: chatApi.isOpen() ? "Close tutor" : "Open tutor", ic: "sparkles", k: "T", run: () => chatApi.toggle() },
     { g: "Tutor", l: "New chat", ic: "message-square-plus", k: `${A}N`, run: () => chatApi.newChat() },
     { g: "Tutor", l: "Chat history", ic: "history", k: `${A}H`, run: () => chatApi.showHistory() },
@@ -509,7 +585,7 @@ function commands() {
     S.split && { g: "Tabs", l: "Close split", ic: "square", run: () => { S.split = null; render(); } },
     S.split && { g: "Tabs", l: "Swap panes", ic: "arrow-left-right", run: () => { S.split.reverse(); S.ratio = 1 - S.ratio; render(); } },
     { g: "Tabs", l: "Close tab", ic: "x", k: keys.ipad() ? "⌘W" : `${A}W`, run: () => closeTab(S.active) },
-    { g: "Tabs", l: "Home", ic: "layout-grid", k: `${keys.tabMod()}1`, run: () => activate("home") },
+    { g: "App", l: "Home", sub: "books, notes, maps", ic: "layout-grid", run: () => activate("home") },
     { g: "App", l: S.fs ? "Leave full screen" : "Full screen", ic: S.fs ? "minimize" : "maximize", k: S.fs ? "Esc" : "F", run: () => toggleFullscreen() },
     { g: "App", l: "New note", ic: "square-pen", run: () => newMenuAction("note") },
     { g: "App", l: "New map", ic: "waypoints", run: () => newMenuAction("map") },
@@ -557,7 +633,7 @@ function palette(mode = "all") {
       const c = CHATS[0];
       MODELS.forEach(m => { const f = fuzzy(q, m.name); if (f) items.push({ g: "Models", l: m.name, html: f.html, sub: m.price + " per M", ic: c.model === m.id ? "check" : "cpu", run: () => { chatApi.setModel(m.id); toast(`${m.name} for this chat`); } }); });
     } else {
-      const open = S.tabs.filter(t => t.id !== "home");
+      const open = S.tabs;
       const pool = [];
       if (mode === "all" && r && /^\d+$/.test(q)) pool.push({ g: "Go to", l: `Go to p. ${q}`, sub: `in ${r.b.title}`, ic: "hash", run: () => { const p = r.b.labels?.indexOf(q) + 1 || +q + r.b.front; r.goTo(p); }, score: 99 });
       files().forEach(f => {
@@ -567,7 +643,7 @@ function palette(mode = "all") {
       if (mode === "all") commands().forEach(c => pool.push(c));
       for (const p of pool) { const f = fuzzy(q, p.l + (p.sub && q ? "" : "")); if (!f && !(p.file && p.sub && p.sub !== "Switch to tab" && fuzzy(q, p.sub) && q.length > 2)) continue; p.html = f ? f.html : esc(p.l); p.s = (f ? f.score : 0) + (p.score || 0) + (p.g === "Open tabs" ? 2 : 0); items.push(p); }
       if (q) items.sort((a, b) => b.s - a.s);
-      else { const order = ["Open tabs", "Files", "Open beside", "Reader", "Tutor", "Tabs", "App"]; items.sort((a, b) => order.indexOf(a.g) - order.indexOf(b.g)); }
+      else { const order = ["Map", "Open tabs", "Files", "Open beside", "Reader", "Tutor", "Tabs", "App"]; items.sort((a, b) => order.indexOf(a.g) - order.indexOf(b.g)); }
     }
     sel = clamp(sel, 0, Math.max(0, items.length - 1));
     let lastG = null;
@@ -596,9 +672,9 @@ function help() {
   $$(".help-scrim").forEach(x => x.remove());
   const ip = keys.ipad(), A = keys.alt(), M = keys.cmd();
   const G = [
-    ["Tabs", ip ? [["Go to tab 1–9 (1 is Home)", "⌘1 … ⌘9"], ["Next / previous tab", "Ctrl+Tab ⌘⇧] ⌘⇧["], ["Close tab", "⌘W"], ["Open beside (split)", `${A}\\`]]
-      : [["Go to tab 1–9 (1 is Home)", "Alt+1 … Alt+9"], ["Next / previous tab", "Alt+] / Alt+["], ["Close tab", "Alt+W"], ["Open beside (split)", "Alt+\\"]]],
-    ["Find", [["Files and commands", `${M}K`], ["Open a file beside", `${M}K ${M}↵`], ["This list", "?"]]],
+    ["Tabs", ip ? [["Go to tab 1–9", "⌘1 … ⌘9"], ["Next / previous tab", "Ctrl+Tab ⌘⇧] ⌘⇧["], ["Close tab", "⌘W"], ["Open beside (split)", `${A}\\`]]
+      : [["Go to tab 1–9", "Alt+1 … Alt+9"], ["Next / previous tab", "Alt+] / Alt+["], ["Close tab", "Alt+W"], ["Open beside (split)", "Alt+\\"]]],
+    ["Find", [["Home (books, notes, maps)", "grid\u00a0button · ⌘K"], ["Files and commands", `${M}K`], ["Open a file beside", `${M}K ${M}↵`], ["This list", "?"]]],
     ["Reader", [["Show the controls", "top\u00a0edge · tap"], ["Go to page", "G"], ["Contents and highlights", "C"], ["View options", "V"], ["Bookmark this page", "B"], ["Back", `${A}←`], ["Next / previous page", "→ ← · Space"], ["Zoom", `${M}+ / ${M}−`], ["Full screen / leave", "F / Esc"]]],
     ["Tutor", [["Open / close", "T"], ["Ask about this page", "/"], ["New chat", `${A}N`], ["Chat history", `${A}H`], ["Float / dock", `${A}D`], ["Voice call", `${A}V`], ["Mute during a call", "M"]]],
     ...(ip ? [["Pencil (simulated here)", [["Pencil tools", "P"], ["Pencil double-tap: eraser ⇄ last tool", "D"], ["Pencil squeeze: tool palette", "S"], ["Undo / redo", "⌘Z / ⌘⇧Z"]]]] : []),
@@ -610,15 +686,18 @@ function help() {
 }
 
 // ---------- hotkeys ----------
+// ⌘K is caught in the capture phase so editors (Excalidraw uses it for links) can't swallow it
+addEventListener("keydown", e => {
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") { e.preventDefault(); e.stopPropagation(); palOpen ? (palOpen.remove(), palOpen = null) : palette(); }
+}, true);
 const typing = e => e.target.closest?.("input,textarea,select,[contenteditable=true],.excalidraw");
 addEventListener("keydown", e => {
   const mod = e.metaKey || e.ctrlKey;
-  if (mod && e.key.toLowerCase() === "k") { e.preventDefault(); return palOpen ? (palOpen.remove(), palOpen = null) : palette(); }
   if (mod && e.key === ",") { e.preventDefault(); return openTab({ kind: "settings" }); }
   if (palOpen) return;
   // tabs: Alt+1–9 (PC), Cmd+1–9 (iPad)
   const digit = /^Digit([1-9])$/.exec(e.code);
-  if (digit && (e.altKey || e.metaKey) && !e.shiftKey) { e.preventDefault(); const t = S.tabs[+digit[1] - 1] || S.tabs.at(-1); return activate(t.id); }
+  if (digit && (e.altKey || e.metaKey) && !e.shiftKey) { e.preventDefault(); const t = S.tabs[+digit[1] - 1]; return t && activate(t.id); }
   if (e.altKey && (e.code === "BracketLeft" || e.code === "BracketRight")) { e.preventDefault(); return cycle(e.code === "BracketLeft" ? -1 : 1); }
   if (e.metaKey && e.shiftKey && (e.code === "BracketLeft" || e.code === "BracketRight")) { e.preventDefault(); return cycle(e.code === "BracketLeft" ? -1 : 1); }
   if (e.ctrlKey && e.key === "Tab") { e.preventDefault(); return cycle(e.shiftKey ? -1 : 1); }
@@ -665,23 +744,33 @@ function dev() {
   d.innerHTML = `<button title="Prototype switches (not part of the design)">dev</button>`;
   d.firstElementChild.onclick = () => {
     if ($(".dev-p", d)) return $(".dev-p", d).remove();
+    const cur = document.body.dataset.accent || "terracotta";
     const p = h(`<div class="dev-p"><b>Prototype switches</b>
+      <div class="dev-acc"><span>Accent</span>${Object.entries(ACCENTS).map(([k, l]) => `<button data-acc="${k}" class="${k === cur ? "on" : ""}" title="${l}"><i data-sw="${k}"></i>${l}</button>`).join("")}</div>
       <label><input type="checkbox" data-k="ipad" ${keys.ipad() ? "checked" : ""}> iPad mode (touch sizes, Pencil)</label>
       <label><input type="checkbox" data-k="portrait" ${document.body.classList.contains("frame-portrait") ? "checked" : ""}> iPad portrait frame (820 px)</label>
       <label><input type="checkbox" data-k="pencil" ${S.pencil ? "checked" : ""} ${keys.ipad() ? "" : "disabled"}> Pencil tools</label>
-      <p>URL: ?ipad=1 · &portrait=1</p></div>`);
+      <p>URL: ?accent=teal · ?ipad=1 · &portrait=1</p></div>`);
     d.appendChild(p);
+    p.onclick = e => {
+      const b = e.target.closest("[data-acc]"); if (!b) return;
+      setAccent(b.dataset.acc); $$("[data-acc]", p).forEach(x => x.classList.toggle("on", x === b));
+    };
     p.onchange = e => {
       const k = e.target.dataset.k, on = e.target.checked;
       if (k === "ipad") { document.body.classList.toggle("ipad", on); if (!on) S.pencil = false; }
       if (k === "portrait") document.body.classList.toggle("frame-portrait", on);
       if (k === "pencil") ctx.togglePencil();
-      const u = new URL(location); u.searchParams.delete("ipad"); u.searchParams.delete("portrait");
-      if (keys.ipad()) u.searchParams.set("ipad", "1"); if (document.body.classList.contains("frame-portrait")) u.searchParams.set("portrait", "1");
-      history.replaceState(null, "", u);
-      p.remove(); dev(); refresh();
+      syncUrl(); p.remove(); dev(); refresh();
     };
   };
+}
+function setAccent(k) { document.body.dataset.accent = k; syncUrl(); }
+function syncUrl() {
+  const u = new URL(location); ["ipad", "portrait", "accent"].forEach(k => u.searchParams.delete(k));
+  if (document.body.dataset.accent && document.body.dataset.accent !== "terracotta") u.searchParams.set("accent", document.body.dataset.accent);
+  if (keys.ipad()) u.searchParams.set("ipad", "1"); if (document.body.classList.contains("frame-portrait")) u.searchParams.set("portrait", "1");
+  history.replaceState(null, "", u);
 }
 function refresh() {
   render(); chatApi.relayout(); currentReaders().forEach(r => r.setInking(S.pencil));

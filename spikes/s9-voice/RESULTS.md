@@ -19,6 +19,39 @@ Date: 2026-12-05 · Plan: [research note §9](../../docs/research/2026-12-04-voi
 | 11 | Cost ±30% of §7 | PASS ($1.17/h) | PASS ($5.2–5.3/h) |
 
 
+## Voice rework (2026-12-05, after the first real call)
+The first real call showed four problems: slow, canned fillers ("Still working on it.") in the wrong places, the voice ~30 s behind the screen (the tutor had navigated to chapter 2 while the TTS still read older text), and scrolling interrupting the tutor. What changed:
+- **Streaming ASR/TTS from ElevenLabs:** Scribe v2 realtime (WebSocket; LiveKit's VAD commits the transcript at the end of speech) and Flash v2.5 over the multi-stream WebSocket (LiveKit's ElevenLabs plugin 1.9.1 supports both; no own adapter needed). OpenRouter stays as `fallback_stt` / `fallback_tts` in `voice.yaml`.
+- **Short spoken answers:** the voice prompt asks for 1–3 spoken sentences, then a `---` line and the detail, which is shown in the chat and never spoken (the worker stops voicing at the rule, or after 4 sentences).
+- **Sentence-gated visual tools:** speech is paced one sentence ahead of playback; when a sentence starts playing the worker reports the playhead (`voice_playhead`), and a voice turn's navigate / highlight / annotate / clear_annotations / walkthrough step waits for the sentence that leads to it (at most 4 s, then it is applied anyway and the speech before it is dropped).
+- **No fillers:** the call UI shows a thinking state (`lh.phase`); after 8 s of quiet, at most one spoken line per turn, made from the tool the tutor is running.
+- **Scrolling never interrupts**, in both modes; the view only goes into the next turn's context. Only the learner's speech or the stop button interrupts.
+- **Voice settings** (Settings page, `/settings`, ⌘K): mode, TTS voice, speed, language, voice model; stored in `<data_dir>/settings.json`, applied from the next call; `voice.yaml` stays the server default.
+- **Call UI:** an orb (canvas + WebAudio analysers on the mic and the tutor's track) replaces the composer during a call, with only mute and end call; the call starts from a button at the composer's right; the learner's transcript shows when it is final.
+
+**The ElevenLabs key is restricted:** it has speech-to-text but lacks the `text_to_speech` and `voices_read` permissions (and it is a free-tier key: 10,000 credits a month, which Scribe realtime also draws from; ~20 minutes of simulated calls used ~790 credits). The worker checks once per 10 minutes whether the key may synthesize and otherwise uses the fallback TTS (Grok Voice via OpenRouter), so the runs below used **ElevenLabs ASR + Grok TTS**; Settings lists ElevenLabs' default voices. Once the permission is added, nothing else needs to change.
+
+### Before / after (same host, same script)
+`s9-main.yaml` steps 0–15 (10 latency samples, 3 barge-ins, 3 thinking pauses, 6 named passages). Before: the live stack at `c538f16` (OpenRouter hedged batch ASR, Grok TTS, fillers). After: this branch as a preview next to it (own data). The host's load average was 40–50 on 12 cores during both.
+
+| | Before | After |
+|---|---|---|
+| End of speech → first sound (any) | p50 5.1 s, p95 5.6 s (8/10 were fillers or progress lines) | p50 7.5 s, p95 12.6 s (no fillers; 2/10 were the one progress line after 8 s) |
+| End of speech → first tutor words | p50 **10.7 s**, p95 23.0 s | p50 **7.5 s**, p95 16.2 s |
+| End of speech → turn closed | p50 1.64 s | p50 1.89 s (final transcript 0.49 s after speech; the rest is the turn detector, 0.1–2 s) |
+| Turn closed → tutor's first text | p50 8.7 s | p50 3.9 s (max 14 s when it calls tools first) |
+| Barge-in: audio stops | p50 811 ms (0/3 ≤ 300 ms) | p50 473 ms (1/3 ≤ 300 ms) |
+| Barge-in: stored stopped + spoken / answer on topic | 2/3 / 3/3 | 3/3 / 2/3 |
+| Thinking pauses cut | 2/3 | 2/3 |
+| Named passages right page / wrong highlights | 6/6 / 0 | 6/6 / 0 |
+| Screen vs voice | tools landed 0.7–12.7 s after the first sound and **2.4–10.4 s before the tutor's first words** | 14 gated tools: when text came first, applied **0.07 s** (p50) after their sentence started; when the tutor acted before saying anything, the screen led its first sentence by 2.4 s (p50); \|skew\| p95 3.2 s, max 3.5 s; no forced holds, nothing dropped |
+| Test 6, scrolling away (p. 79 → 86, p. 73 → 88) | S9: stopped and asked after 2.2–2.4 s | not interrupted either time; the next question was answered about the new page (while, p. 86; break, p. 88) |
+
+What this means: the tutor's words come ~3 s sooner at the median and ~7 s sooner in the tail, and the screen now moves with the sentence that leads to it instead of tens of seconds ahead. The first *sound* is later because the fillers are gone. Most of the remaining time is the tutor itself (Kimi, reasoning off) calling tools before it says anything; the next levers are the voice model (now in Settings) and ElevenLabs Flash once the key allows it (first audio 0.47–0.5 s after a sentence with Grok here; ElevenLabs Flash typically ~0.1–0.3 s). Runs: `before-main`, `after-main`, `after-task`, `after-smoke3` in the `voice-logs` volume.
+
+Spend for these runs: $0.55 by the ledgers (tutor turns $0.34, ASR $0.07, TTS $0.13), ElevenLabs free-tier credits ~790.
+
+
 ## What was built
 - **LiveKit server, self-hosted** (`livekit/livekit-server:v1.13.11`) as a Compose service: media on one muxed UDP port (7882) plus ICE/TCP (7881), signalling at `wss://lk.learnhub.5.9.39.154.sslip.io` through our Caddy on 443 (same TLS-ALPN certificate flow as 0018). No TURN. `deploy/compose.voice.yaml`, `deploy/livekit.yaml`.
 - **Voice worker** (`apps/voice`, LiveKit Agents 1.9.1) as a second service. It joins a call's room when the api's token dispatches it, connects to the api over the project WebSocket like a device (`LEARNHUB_VOICE_WORKER_TOKEN`), and builds the pipeline from `voice.yaml` for every call:
@@ -124,9 +157,8 @@ Budget $10. Actual, from the providers:
 
 
 ## How to try it
-**PC (live now):** open **https://voice.learnhub.5.9.39.154.sslip.io** and log in with the same password and authenticator code as the main app (it's a preview instance of this branch with its own data, so it does not touch your projects). Open the project **"S9 voice spike"** (Think Python is uploaded there) or create one, open a book, open the chat panel and press the **phone button** in the panel header. Allow the microphone. Talk; the tutor answers by voice, moves and highlights the book, and the turns appear in the chat. Mute and hang up from the call bar. Starting a call from an existing chat continues that chat. Headphones are recommended on PC.
-- Switch to Phonic: on the VPS, edit `/home/processing/learnhub-deploy/s9/voice.yaml` and set `mode: realtime` (back to `mode: cascade` after); it applies from the next call.
-- The preview's daily cost cap is $9 (its own ledger).
+**PC (live, since the voice rework):** in the app, open a book and the tutor panel; with the composer empty, the **voice button** sits at its right (where send is). Allow the microphone. Talk; the orb at the bottom of the panel shows who is talking (blue: you, warm: the tutor, a slow pulse: thinking), the tutor answers in a few sentences, moves and highlights the book as it says so, and longer detail appears in the chat. Mute and end call sit next to the orb. Starting a call from an existing chat continues that chat. Headphones are recommended on PC.
+- Voice, speed, language, voice model and Phonic: **Settings** (⌘K → "Voice settings"); they apply from the next call. `deploy/voice/voice.yaml` holds the server defaults.
 
 **iPad:** install the CI artifact **`learnhub-unsigned-ipa`** from the PR's latest `ipad` workflow run, set the server to `https://voice.learnhub.5.9.39.154.sslip.io` at login, and follow [apps/ipad/S9-DEVICE-CHECKLIST.md](../../apps/ipad/S9-DEVICE-CHECKLIST.md) (test 10 and the subjective feel).
 

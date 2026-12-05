@@ -1,7 +1,7 @@
 // The conversation with the tutor, written like a document rather than a messenger (ui-v3): no bubbles for the
 // tutor, quote cards with page chips, a quote tray, New chat and the chat list. PC: the side panel; iPad: a panel route.
 import { useEffect, useRef, useState } from "react";
-import { ArrowUp, ChevronDown, ChevronLeft, ChevronRight, History, MessageSquare, Mic, MicOff, Minus, PanelRight, Phone, PhoneOff, PictureInPicture2, Square, SquarePen, Volume2, X } from "lucide-react";
+import { ArrowUp, AudioLines, ChevronDown, ChevronLeft, ChevronRight, History, MessageSquare, Mic, Minus, PanelRight, PictureInPicture2, Square, SquarePen, X } from "lucide-react";
 import { chat, chatModel, errorText, loadChats, newChat, openChat, removeQuote, send, setChatOpen, setModel, showChat, stop, takeRestore, walkStep, type ChatMsg, type ChatQuote, type ToolLine, type TutorModel } from "@/lib/chat";
 import { coarse, device, shell } from "@/lib/host";
 import { openTarget, openUrl } from "@/lib/open";
@@ -11,10 +11,11 @@ import { toast } from "@/lib/toast";
 import { bumpMarks, chatDock, FLOAT_MIN_H, FLOAT_MIN_W, setChatMin, setFloatRect, setFsChat, toggleDock, tutorMarks, ui } from "@/lib/ui";
 import { keyLabel } from "@/lib/commands";
 import { cn, shortDate, trunc } from "@/lib/utils";
-import { clearCallError, hangUp, loadVoiceConfig, resumeAudio, setMuted, startCall, voice } from "@/lib/voice";
+import { clearCallError, loadVoiceConfig, startCall, voice } from "@/lib/voice";
 import { Button, Tip } from "../ui";
 import { Markdown } from "./Markdown";
 import { interleave, ToolGroup } from "./ToolCalls";
+import { CallDock } from "./VoiceOrb";
 
 // the side panel's width: dragged by its left edge, remembered, double-click resets
 const CHAT_W = 380, CHAT_W_MIN = 320, CHAT_W_KEY = "lh.chatWidth";
@@ -161,7 +162,6 @@ export function ChatPanel({ project, variant = "side", floating = false }: { pro
         )}
         <div className="flex-1" />
         {!history && (s.tutor?.models?.length ?? 0) > 1 && <ModelPicker models={s.tutor!.models!} value={chatModel(s, id)} onChange={(m) => void setModel(m)} />}
-        {v.config && !inCall && <Tip label="Voice call with the tutor"><Button size="icon-sm" id="voice-call" onClick={() => void call()} aria-label="Start a voice call"><Phone /></Button></Tip>}
         {fl
           ? <Tip label="New chat"><Button size="icon-sm" id="new-chat" aria-label="New chat" onClick={() => { void newChat(); setHistory(false); setTimeout(() => input.current?.focus(), 50); }}><SquarePen /></Button></Tip>
           : <Button size="sm" id="new-chat" onClick={() => { void newChat(); setHistory(false); setTimeout(() => input.current?.focus(), 50); }}><SquarePen />New chat</Button>}
@@ -173,7 +173,6 @@ export function ChatPanel({ project, variant = "side", floating = false }: { pro
         {fl && <Tip label="Minimise"><Button size="icon-sm" id="chat-min" aria-label="Minimise the tutor" onClick={() => setChatMin(true)} className="text-stone-400"><Minus /></Button></Tip>}
         {variant === "side" && <Button size="icon-sm" onClick={close} aria-label="Close tutor"><X /></Button>}
       </div>
-      {inCall && <CallBar chatTitle={v.chatId && v.chatId !== id ? (s.chats?.find((c) => c.id === v.chatId)?.title || "another chat") : null} onShowChat={() => { if (v.chatId) { void openChat(v.chatId); setHistory(false); } }} />}
 
       {history ? (
         <div className="min-h-0 flex-1 overflow-auto p-2" id="chat-list">
@@ -205,11 +204,15 @@ export function ChatPanel({ project, variant = "side", floating = false }: { pro
                 {!turn.text.trim() && !turn.tools.some((t) => t.status === "started") && <div className="text-[13px] text-stone-400">Thinking…</div>}
               </div>
             )}
+            {inCall && v.pending && (v.chatId === id || !v.chatId) && (
+              <div data-role="user" data-pending className="rounded-lg bg-stone-100/60 px-3.5 py-2.5 text-[14px] text-stone-500"><Mic className="mr-1.5 inline size-3.5 -translate-y-px text-stone-400" data-voice aria-label="Said in a voice call" />{v.pending}</div>
+            )}
             {queued.map((m) => <Item key={m.id} m={m} title={srcTitle} onLink={onLink} onQuote={openQuote} current={false} last={false} busy />)}
           </div>
         </div>
       )}
 
+      {inCall ? <CallDock otherChat={v.chatId && v.chatId !== id ? (s.chats?.find((c) => c.id === v.chatId)?.title || "another chat") : null} onShowChat={() => { if (v.chatId) { void openChat(v.chatId); setHistory(false); } }} /> : (
       <form className="border-t border-stone-200 p-3" onSubmit={(e) => { e.preventDefault(); submit(); }}>
         {s.tray.length > 0 && (
           <div className="mb-2 space-y-1.5" id="quote-tray">
@@ -225,9 +228,12 @@ export function ChatPanel({ project, variant = "side", floating = false }: { pro
             className={cn("max-h-36 min-h-9 flex-1 resize-none rounded-lg border border-stone-200 px-3 py-2 text-[14px] focus:border-indigo-400 focus:outline-none", shell && "text-[16px]")} />
           {turn && <Button type="button" size="icon" variant="outline" aria-label="Stop" id="chat-stop" onClick={() => void stop()} className="rounded-lg"><Square className="!size-3.5 fill-current" /></Button>}
           {/* while the tutor answers, sending adds to the question: the turn reads it at its next step */}
-          {(!turn || text.trim()) && <Button type="submit" size="icon" variant="default" aria-label={turn ? "Add to your question" : "Send"} id="chat-send" className="rounded-lg"><ArrowUp /></Button>}
+          {/* empty composer: the voice call button sits where send would be (typing brings send back) */}
+          {v.config && !text.trim() && !s.tray.length
+            ? <Tip label="Talk with the tutor"><Button type="button" size="icon" variant="outline" id="voice-call" onClick={() => void call()} aria-label="Start a voice call" className="rounded-lg"><AudioLines /></Button></Tip>
+            : (!turn || text.trim()) && <Button type="submit" size="icon" variant="default" aria-label={turn ? "Add to your question" : "Send"} id="chat-send" className="rounded-lg"><ArrowUp /></Button>}
         </div>
-      </form>
+      </form>)}
     </aside>
     </>
   );
@@ -272,6 +278,7 @@ function Flow({ text, tools, onLink, title }: { text: string; tools?: ToolLine[]
 function Item({ m, title, onLink, onQuote, current, last, busy }: { m: ChatMsg; title: (source: string) => string | undefined; onLink: (h: string) => void; onQuote: (q: ChatQuote) => void; current: boolean; last: boolean; busy: boolean }) {
   if (m.role === "system") return <div data-role="system" className={cn("text-[12.5px]", m.error ? "text-red-600" : "text-stone-500")}>{m.text}</div>;
   if (m.role === "tool") return <div data-role="action" className="text-[12.5px] text-stone-500">{m.text}</div>;
+  if (m.role === "user" && m.control) return <ControlDivider c={m.control} />;
   if (m.role === "user") return (
     <div className={cn("rounded-lg bg-stone-100/80 px-3.5 py-2.5 text-[14px] text-stone-800", m.steer === "queued" && "opacity-70")} data-role="user" data-steer={m.steer}>
       {m.quotes?.length ? <div className="mb-2 space-y-1.5">{m.quotes.map((q, i) => <QuoteCard key={i} q={q} onOpen={onQuote} />)}</div> : null}
@@ -281,15 +288,16 @@ function Item({ m, title, onLink, onQuote, current, last, busy }: { m: ChatMsg; 
     </div>
   );
   const w = m.walkthrough;
+  const stepHead = w && w.active !== false; // every step message; not the one that ends the walkthrough
   return (
     <div data-role="assistant" className="chat-prose">
-      {w && (
+      {stepHead && (
         <div className="mb-1 flex items-center gap-2 text-[11.5px] text-stone-400" data-step={w.step}>
           <span className="font-medium uppercase tracking-wide">Step {w.step} of {w.total}</span>
           <span className="flex gap-1" aria-hidden>{Array.from({ length: Math.min(w.total, 20) }, (_, k) => <span key={k} className={cn("size-1.5 rounded-full", k + 1 === w.step ? "bg-violet-500" : k + 1 < w.step ? "bg-violet-200" : "bg-stone-200")} />)}</span>
         </div>
       )}
-      {w?.title && <div className="font-semibold text-stone-900">{w.title}</div>}
+      {stepHead && w.title && <div className="font-semibold text-stone-900">{w.title}</div>}
       {(m.text || m.tools?.length) ? <Flow text={m.text} tools={m.tools} onLink={onLink} title={title} /> : null}
       {m.stopped && <div className="mt-1 text-[12px] text-stone-400">Stopped.</div>}
       {m.error && <div className="mt-1 text-[12.5px] text-red-600" data-chat-error={m.error.code}>{errorText(m.error)}</div>}
@@ -304,43 +312,24 @@ function Item({ m, title, onLink, onQuote, current, last, busy }: { m: ChatMsg; 
           <button disabled={w.step <= 1 || busy} onClick={() => walkStep("prev")} className="flex h-8 items-center gap-1 rounded-md border border-stone-200 px-2.5 text-[13px] text-stone-700 hover:bg-stone-50 disabled:opacity-40"><ChevronLeft className="size-4" />Back</button>
           <button disabled={busy} onClick={() => walkStep("next")} className="flex h-8 items-center gap-1 rounded-md bg-stone-900 px-3 text-[13px] font-medium text-white hover:bg-stone-800 disabled:opacity-40">{w.step >= w.total ? "Finish" : "Next"}<ChevronRight className="size-4" /></button>
           <div className="flex-1" />
-          <button onClick={() => walkStep("exit")} className="text-[12.5px] text-stone-500 hover:text-stone-800">Stop</button>
+          <button onClick={() => walkStep("exit")} className="text-[12.5px] text-stone-500 hover:text-stone-800">End walkthrough</button>
         </div>
       )}
     </div>
   );
 }
 
-const CALL_TEXT = { connecting: "Connecting…", listening: "Listening", thinking: "Thinking…", speaking: "Speaking" } as const;
-
-/** While in a call: its state, the elapsed time, mute and hang up. `chatTitle` is set when the panel shows another chat. */
-function CallBar({ chatTitle, onShowChat }: { chatTitle: string | null; onShowChat: () => void }) {
-  const v = useStore(voice);
-  const [now, setNow] = useState(Date.now());
-  useEffect(() => { const t = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(t); }, []);
-  const secs = v.startedAt ? Math.max(0, Math.floor((now - v.startedAt) / 1000)) : 0;
-  const elapsed = `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, "0")}`;
-  const status = v.status in CALL_TEXT ? (v.status as keyof typeof CALL_TEXT) : "connecting";
+/** A walkthrough step control press (contract 11): a thin divider, not a user bubble. */
+function ControlDivider({ c }: { c: NonNullable<ChatMsg["control"]> }) {
+  const to = c.to;
+  const label = c.action === "exit" || to?.active === false ? "Walkthrough ended"
+    : to ? `${c.action === "prev" ? "←" : "→"} Step ${to.step}${to.title ? ` · ${to.title}` : ""}`
+    : c.action === "prev" ? "← Previous step" : "→ Next step";
   return (
-    <div id="call-bar" data-call-status={status} className="flex shrink-0 items-center gap-2 border-b border-stone-200 bg-stone-50 px-3 py-1.5 text-[13px]">
-      <span aria-hidden className={cn("size-2 shrink-0 rounded-full",
-        status === "connecting" ? "animate-pulse bg-stone-400" : status === "speaking" ? "animate-pulse bg-indigo-500" : status === "thinking" ? "animate-pulse bg-violet-400" : "bg-emerald-500")} />
-      <span className="min-w-0 truncate text-stone-700">
-        <span id="call-status" className="font-medium">{CALL_TEXT[status]}</span>
-        {chatTitle && <> · <button type="button" onClick={onShowChat} className="text-indigo-600 hover:underline" title="This call belongs to that chat: show it">in {trunc(chatTitle, 40)}</button></>}
-      </span>
-      {v.audioBlocked && <Button size="sm" variant="outline" onClick={resumeAudio}><Volume2 />Enable audio</Button>}
-      <div className="flex-1" />
-      {v.startedAt && <span className="shrink-0 tabular-nums text-stone-500" id="call-time">{elapsed}</span>}
-      <Tip label={v.muted ? "Unmute" : "Mute"}>
-        <Button size="icon-sm" id="call-mute" aria-pressed={v.muted} aria-label={v.muted ? "Unmute the microphone" : "Mute the microphone"} disabled={status === "connecting"}
-          onClick={() => void setMuted(!v.muted)} className={cn(v.muted && "bg-amber-100 text-amber-800 hover:bg-amber-200 hover:text-amber-900")}>
-          {v.muted ? <MicOff /> : <Mic />}
-        </Button>
-      </Tip>
-      <Tip label="Hang up">
-        <Button size="icon-sm" id="call-hangup" aria-label="Hang up" onClick={() => void hangUp()} className="bg-red-600 text-white hover:bg-red-700 hover:text-white"><PhoneOff /></Button>
-      </Tip>
+    <div data-role="control" data-action={c.action} className="flex items-center gap-2 py-0.5 text-[12px] text-stone-500">
+      <span className="h-px flex-1 bg-stone-200" />
+      <span className="min-w-0 truncate">{label}</span>
+      <span className="h-px flex-1 bg-stone-200" />
     </div>
   );
 }

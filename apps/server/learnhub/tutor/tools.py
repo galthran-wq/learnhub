@@ -64,10 +64,18 @@ class Deps:
     walkthrough: dict | None = None
     suggestions: list[str] | None = None
     step_marked: int | None = None  # the walkthrough step this turn marked (one step per turn)
+    # the step the learner's Next / Back moved to for this turn (set by the harness, not the model), or "end" (Next
+    # on the last step, or End walkthrough): the model's own `walkthrough_step` follows it
+    walk_forced: int | str | None = None
+    walk_action: str | None = None  # "next" | "prev" | "exit": the learner's step control (or typed "next") this turn
+    resp_tools_at: int = 0  # len(tools) when the latest model response arrived (that response's calls come after)
+    resp_taken: int = 0  # steers read when the latest model response arrived
+    ended: bool = False  # the turn ended after `suggest_replies` (harness.EndAfterReplies)
     text_offset: Any = None  # () -> int: length of the assistant text so far (where a tool call sits in it)
     steering: Any = None  # steering.Steering: messages the learner sends while this turn runs
     responses: list = field(default_factory=list)  # the turn's model responses so far (harness.RecordResponses)
     voice: bool = False  # a voice call turn (spike S9): the answer is spoken
+    raw_text: Any = None  # () -> str: the turn's text exactly as streamed in chat_delta (voice: where the speech is)
 
     @property
     def project(self) -> str:
@@ -108,6 +116,8 @@ def tool(fn):
         rec = {"name": fn.__name__, "args": args_shown, "status": "started"}
         if d.text_offset is not None:
             rec["offset"] = d.text_offset()
+        if d.voice and d.raw_text is not None:
+            rec["at"] = len(d.raw_text())  # its place in the streamed text (the voice worker's sentences)
         d.tools.append(rec)
         await d.emit("chat_tool", rec)
         try:
@@ -188,7 +198,18 @@ async def _verify(d: Deps, source: str, quote: str, page: int | None, occurrence
 async def _client(d: Deps, type_: str, payload: dict) -> Any:
     if not d.device:
         raise ToolError("no_reader", "no reader connected")
+    await _voice_gate(d, type_)
     return await d.tutor.st.hub.request(d.project, d.device, type_, payload, timeout=d.tutor.s.tutor_tool_timeout)
+
+
+async def _voice_gate(d: Deps, name: str) -> None:
+    """In a voice turn, a call that moves the screen waits until the speech reaches its sentence (server voice.py)."""
+    from ..voice import GATED
+
+    if not d.voice or d.raw_text is None or name not in GATED:
+        return
+    text = d.raw_text()
+    await d.tutor.st.voice.gate(d.project, d.chat.id, d.turn_id, name, len(text), text, d.emit)
 
 
 def _norm_path(path: str, top: str, ext: str) -> str:
@@ -1191,7 +1212,8 @@ async def end_skill(ctx: RunContext[Deps]) -> dict:
 @tool
 async def walkthrough_step(ctx: RunContext[Deps], step: int, total: int, title: str | None = None) -> dict:
     """Mark this turn as one step of a walkthrough; the UI shows "Step n of total" with Back/Next controls. One step
-    per turn: after it, end the message and wait for the learner.
+    per turn: after it, end the message and wait for the learner. When the learner pressed Next or Back, the server
+    has already moved to that step: pass its number (another number is corrected to it).
 
     Args:
         step: this step's number (1-based)
@@ -1199,16 +1221,31 @@ async def walkthrough_step(ctx: RunContext[Deps], step: int, total: int, title: 
         title: 2-5 word title of the step
     """
     d = ctx.deps
+    await _voice_gate(d, "walkthrough_step")
     step = max(1, step)
-    if d.step_marked is not None and step != d.step_marked:
+    note = None
+    if d.walk_forced == "end":
+        raise ToolFailure("the walkthrough is over (the learner finished or ended it): call `walkthrough_end`, no new "
+                          "step")  # fmt: skip
+    if isinstance(d.walk_forced, int):
+        if step != d.walk_forced:
+            note = f"this turn is step {d.walk_forced} (the learner's Next/Back moved there), not {step}"
+            step = d.walk_forced
+    elif d.step_marked is not None and step != d.step_marked:
         raise ToolFailure(f"step {d.step_marked} is this turn's step: one step per turn. Stop here and wait for the "
                           "learner's Next.")  # fmt: skip
     d.step_marked = step
-    d.walkthrough = {"active": True, "step": step, "total": max(step, total)}
+    prev = d.walkthrough or {}
+    d.walkthrough = {"active": True, "step": step, "total": max(step, total or prev.get("total") or step)}
     if title:
         d.walkthrough["title"] = title
+    elif prev.get("title") and prev.get("step") == step:
+        d.walkthrough["title"] = prev["title"]
     d.skill = d.skill or "walkthrough"
-    return Out({"ok": True}, f"step {step}/{total}")
+    out = {"ok": True, "step": step, "total": d.walkthrough["total"]}
+    if note:
+        out["note"] = note
+    return Out(out, f"step {step}/{d.walkthrough['total']}")
 
 
 @tool
@@ -1223,7 +1260,9 @@ async def walkthrough_end(ctx: RunContext[Deps]) -> dict:
 
 @tool
 async def suggest_replies(ctx: RunContext[Deps], replies: list[str]) -> dict:
-    """Offer up to 4 short replies the learner can tap (e.g. "Next", "Explain more").
+    """Offer up to 4 short replies the learner can tap (e.g. "Explain more", "Quiz me"). Call it last, after your
+    whole answer: once the answer is written, the turn ends with this call (nothing you write after it is shown). In
+    a walkthrough, don't offer "Next" or "Back": the step controls do that.
 
     Args:
         replies: short reply texts

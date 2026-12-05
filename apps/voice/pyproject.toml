@@ -9,6 +9,7 @@ dependencies = [
     "livekit-plugins-silero>=1.9.1,<1.10",
     "livekit-plugins-phonic>=1.9.1,<1.10",
     "livekit-plugins-turn-detector>=1.9.1,<1.10",
+    "livekit-plugins-elevenlabs>=1.9.1,<1.10",
     "livekit-api>=1.0",
     "httpx>=0.28",
     "websockets>=13",
@@ -21,7 +22,6 @@ dependencies = [
 extra-providers = [
     "livekit-plugins-deepgram>=1.9.1,<1.10",
     "livekit-plugins-cartesia>=1.9.1,<1.10",
-    "livekit-plugins-elevenlabs>=1.9.1,<1.10",
     "livekit-plugins-soniox>=1.9.1,<1.10",
 ]
 

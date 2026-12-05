@@ -13,11 +13,13 @@ import secrets
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Response, UploadFile, WebSocket
+import httpx
+from fastapi import Body, Depends, FastAPI, File, Form, HTTPException, Request, Response, UploadFile, WebSocket
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from . import sources as src
+from . import usersettings
 from .auth import AuthStore, Session, client_ip, token_from
 from .blobs import BlobStore, make_store
 from .config import Settings, get_settings
@@ -515,7 +517,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def new_chat(project: str, body: ChatIn | None = None, _: Session = auth):
         ws = ws_of(project)
         try:
-            chat = await st.tutor.create_chat(ws, (body.source if body else None) or None, body.model if body else None)
+            # not saved yet: the first chat_send writes it (no empty chats)
+            chat = await st.tutor.create_chat(
+                ws, (body.source if body else None) or None, body.model if body else None, save=False
+            )
         except LookupError as e:
             raise HTTPException(400, str(e)) from e
         return chat.summary()
@@ -533,10 +538,36 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(400, str(e)) from e
         return chat.summary()
 
+    # --- the learner's settings (usersettings.py) ---------------------------------------------------------------
+    def settings_out() -> dict:
+        return {"voice": st.voice.settings.voice(), "voice_defaults": st.voice.defaults(),
+                "voice_options": usersettings.options()}  # fmt: skip
+
+    @app.get("/api/settings")
+    def get_user_settings(_: Session = auth):
+        return settings_out()
+
+    @app.put("/api/settings/voice")
+    def put_voice_settings(body: dict = Body(...), _: Session = auth):
+        try:
+            st.voice.settings.update_voice(body, [m["id"] for m in st.tutor.models.list()])
+        except usersettings.SettingsError as e:
+            raise HTTPException(400, str(e)) from e
+        return settings_out()
+
     # --- voice (spike S9) ---------------------------------------------------------------------------------------
     @app.get("/api/voice")
     def voice_status(_: Session = auth):
         return st.voice.status()
+
+    @app.get("/api/voice/voices")
+    async def voice_voices(_: Session = auth):
+        try:
+            return {"voices": await st.voice.voices()}
+        except LookupError as e:
+            raise HTTPException(503, str(e)) from e
+        except httpx.HTTPError as e:
+            raise HTTPException(503, f"ElevenLabs is not reachable: {e}") from e
 
     @app.post("/api/p/{project}/voice/token")
     async def voice_token(project: str, body: VoiceTokenIn, _: Session = auth):

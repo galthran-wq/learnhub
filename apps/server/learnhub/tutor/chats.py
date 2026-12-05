@@ -1,8 +1,11 @@
 """Chats: `chats/<id>.jsonl` in the workspace, one JSON object per line (spec 02 §Thread, contract 11).
 
-Line 1 is the header `{type: "chat", v: 1, id, title, source?, model?, created}` (`model`: the OpenRouter id the
-chat runs on, see models.py). Then, in order:
-- `{type: "message", id, role: "user", turn_id, text, quotes?, source?, device?, view_state?, steer?, at}`
+Line 1 is the header `{type: "chat", v: 1, id, title, titled?, source?, model?, created}` (`model`: the OpenRouter id
+the chat runs on, see models.py; `titled`: the memory model wrote the title after the first exchange). Then, in order:
+- `{type: "message", id, role: "user", turn_id, text, quotes?, source?, device?, view_state?, walkthrough?, to?,
+   steer?, at}`
+  (`walkthrough`: a step control press, "next" | "prev" | "exit", shown as a divider; `to`: the walkthrough state
+  it led to)
   (`steer: true`: sent while the turn `turn_id` was running and read by it mid-run, see steering.py; that turn's
   assistant text is then split into one assistant message before and one after each steer, all with its turn_id)
 - `{type: "message", id, role: "assistant", turn_id, text, tools?: [{name, args, status, summary?}],
@@ -43,6 +46,7 @@ class Chat:
     title: str
     source: str | None = None
     model: str | None = None
+    titled: bool = False
     created: str = field(default_factory=now_iso)
     entries: list[dict] = field(default_factory=list)
 
@@ -57,6 +61,8 @@ class Chat:
 
     def header(self) -> dict:
         h = {"type": "chat", "v": 1, "id": self.id, "title": self.title, "created": self.created}
+        if self.titled:
+            h["titled"] = True
         if self.source:
             h["source"] = self.source
         if self.model:
@@ -107,6 +113,7 @@ def parse(chat_id: str, data: bytes) -> Chat:
         title=head.get("title") or "Chat",
         source=head.get("source"),
         model=head.get("model") if isinstance(head.get("model"), str) else None,
+        titled=head.get("titled") is True,
         created=head.get("created") or now_iso(),
         entries=[x for x in body if isinstance(x, dict)],
     )
@@ -123,12 +130,14 @@ def load(ws, chat_id: str) -> Chat | None:
 
 
 def list_chats(ws) -> list[dict]:
+    """The chats with at least one message, latest first (an empty one, e.g. made for a voice call nobody spoke in,
+    is not listed)."""
     d = ws.root / "chats"
     out = []
     if d.is_dir():
         for f in d.glob("*.jsonl"):
             c = load(ws, f.stem)
-            if c is not None:
+            if c is not None and c.messages:
                 out.append(c.summary())
     out.sort(key=lambda c: c["updated"], reverse=True)
     return out

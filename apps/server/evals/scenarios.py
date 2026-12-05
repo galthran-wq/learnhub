@@ -92,6 +92,7 @@ SCENARIOS: list[dict] = [
                 "one_step": True,
                 "need_highlight": True,
                 "hl_max_words": 45,
+                "step_advances": True,
             },
         },
     },

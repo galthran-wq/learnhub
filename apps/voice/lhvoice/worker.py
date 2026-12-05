@@ -2,15 +2,18 @@
 
 Run: `python -m lhvoice.worker start` (LiveKit's CLI; `download-files` fetches the VAD and turn-detector models).
 Environment: LIVEKIT_URL / LIVEKIT_API_KEY / LIVEKIT_API_SECRET (the self-hosted server), LEARNHUB_API_URL
-(http://api:8000), LEARNHUB_VOICE_WORKER_TOKEN, OPENROUTER_API_KEY, PHONIC_API_KEY, LEARNHUB_VOICE_CONFIG.
+(http://api:8000), LEARNHUB_VOICE_WORKER_TOKEN, ELEVEN_API_KEY, OPENROUTER_API_KEY, PHONIC_API_KEY,
+LEARNHUB_VOICE_CONFIG.
 
-Job metadata (set by the api's token, server voice.py): {project, chat_id, device, call_id}. voice.yaml is read for
-every call, so switching cascade <-> realtime or a provider applies from the next call.
+Job metadata (set by the api's token, server voice.py): {project, chat_id, device, call_id, voice?}. voice.yaml is read
+for every call and the learner's settings (`voice`) are laid over it, so a change applies from the next call.
+The agent participant publishes `lh.phase` (listening | thinking | speaking) for the call UI.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -32,51 +35,154 @@ server = AgentServer(num_idle_processes=int(os.environ.get("LEARNHUB_VOICE_IDLE_
 
 def prewarm(proc: JobProcess) -> None:
     proc.userdata["vad"] = silero.VAD.load()
+    # imported here, not on the first call (it blocked the event loop for ~0.7 s there)
+    from livekit.plugins.turn_detector import multilingual  # noqa: F401
+
+    from . import cascade, turn  # noqa: F401
 
 
 server.setup_fnc = prewarm
 
 
-def _stt_tts(call: Call):
+# USD estimates for ElevenLabs (it reports no prices; plan credits): Flash/Turbo TTS per character, Scribe realtime
+# per second of audio. The ledger marks them "estimate".
+EL_TTS_PER_CHAR = 0.05 / 1000
+EL_STT_PER_SEC = 0.40 / 3600
+
+
+def _one_stt(call: Call, spec: str, vad):
     c = call.cfg.cascade
-    sp, sm = c.stt_parts()
-    tp, tm, tv = c.tts_parts()
-    key = os.environ.get("OPENROUTER_API_KEY", "")
+    sp, sm = c.stt_parts(spec)
+    lang = None if c.language == "auto" else c.language
+    if sp == "elevenlabs":
+        from livekit.plugins import elevenlabs
+
+        # streaming (Scribe v2 realtime over a WebSocket); LiveKit's VAD commits the transcript at the end of speech
+        kw = {"api_key": os.environ.get("ELEVEN_API_KEY", ""), "model": sm or "scribe_v2_realtime"}
+        if lang:
+            kw["language_code"] = lang
+        return elevenlabs.STT(**kw)
     if sp == "openrouter":
+        from livekit.agents import stt as lkstt
+
         from .openrouter import STT
 
-        stt = STT(api_key=key, model=sm, language=c.language, on_usage=call.usage)
-    elif sp == "deepgram":  # untested: no key
+        batch = STT(api_key=os.environ.get("OPENROUTER_API_KEY", ""), model=sm, language=lang or "en",
+                    on_usage=call.usage)  # fmt: skip
+        return lkstt.StreamAdapter(stt=batch, vad=vad)
+    if sp == "deepgram":  # untested: no key
         from livekit.plugins import deepgram
 
-        stt = deepgram.STT(model=sm or "nova-3", language=c.language)
-    elif sp == "soniox":  # untested: no key
+        return deepgram.STT(model=sm or "nova-3", language=lang or "en")
+    if sp == "soniox":  # untested: no key
         from livekit.plugins import soniox
 
-        stt = soniox.STT()
-    else:
-        raise ValueError(f"unknown stt provider {sp!r}")
+        return soniox.STT()
+    raise ValueError(f"unknown stt provider {sp!r}")
+
+
+def _one_tts(call: Call, spec: str):
+    c = call.cfg.cascade
+    tp, tm, tv = c.tts_parts(spec)
+    if tp == "elevenlabs":
+        from livekit.plugins import elevenlabs
+
+        kw = {
+            "api_key": os.environ.get("ELEVEN_API_KEY", ""),
+            "model": tm or "eleven_flash_v2_5",
+            "auto_mode": True,
+            "voice_settings": elevenlabs.VoiceSettings(stability=0.5, similarity_boost=0.75, speed=c.speed),
+        }
+        if tv:
+            kw["voice_id"] = tv
+        if c.language and c.language not in ("auto", "en"):
+            kw["language"] = c.language
+        return elevenlabs.TTS(**kw)
     if tp == "openrouter":
         from .openrouter import TTS
 
-        tts = TTS(api_key=key, model=tm, voice=tv, on_usage=call.usage)
-    elif tp == "cartesia":  # untested: no key
+        return TTS(api_key=os.environ.get("OPENROUTER_API_KEY", ""), model=tm, voice=tv,
+                   speed=c.speed if c.speed != 1.0 else None, on_usage=call.usage)  # fmt: skip
+    if tp == "cartesia":  # untested: no key
         from livekit.plugins import cartesia
 
-        tts = cartesia.TTS(model=tm or "sonic-3", voice=tv or None)
-    elif tp == "elevenlabs":  # untested: no key
-        from livekit.plugins import elevenlabs
+        return cartesia.TTS(model=tm or "sonic-3", voice=tv or None)
+    raise ValueError(f"unknown tts provider {tp!r}")
 
-        tts = elevenlabs.TTS(model=tm or "eleven_flash_v2_5", voice_id=tv or None)
-    else:
-        raise ValueError(f"unknown tts provider {tp!r}")
+
+def _has_key(spec: str) -> bool:
+    env = {"elevenlabs": "ELEVEN_API_KEY", "openrouter": "OPENROUTER_API_KEY"}.get(spec.partition(":")[0])
+    return not env or bool(os.environ.get(env))
+
+
+_el_tts: tuple[float, bool] | None = None  # (checked at, allowed): the probe below, per worker process
+
+
+async def _el_tts_allowed(call: Call, spec: str) -> bool:
+    """Whether the ElevenLabs key may synthesize (an ElevenLabs key can be restricted to speech-to-text: then every
+    sentence would first fail and retry before the fallback took over). One tiny request, remembered 10 minutes."""
+    global _el_tts
+    if _el_tts and time.monotonic() - _el_tts[0] < 600:
+        return _el_tts[1]
+    import httpx
+
+    _, model, voice = call.cfg.cascade.tts_parts(spec)
+    ok = True
+    try:
+        async with httpx.AsyncClient(timeout=8) as c:
+            r = await c.post(f"https://api.elevenlabs.io/v1/text-to-speech/{voice or 'EXAVITQu4vr4xnSDxMaL'}",
+                             params={"output_format": "pcm_16000"}, json={"text": ".", "model_id": model},
+                             headers={"xi-api-key": os.environ.get("ELEVEN_API_KEY", "")})  # fmt: skip
+        ok = r.status_code == 200
+        if not ok:
+            call.log("tts_unavailable", provider="elevenlabs", status=r.status_code, detail=r.text[:200])
+    except httpx.HTTPError as e:  # unreachable now: let the FallbackAdapter decide per sentence
+        call.log("tts_probe_failed", error=str(e)[:200])
+        return True
+    _el_tts = (time.monotonic(), ok)
+    return ok
+
+
+async def _stt_tts(call: Call, vad):
+    """The configured STT (or its fallback when it has no key) and TTS with its fallback behind LiveKit's
+    FallbackAdapter (it switches on the first error, e.g. a used-up ElevenLabs quota)."""
+    from livekit.agents import tts as lktts
+
+    c = call.cfg.cascade
+    stts = [_one_stt(call, x, vad) for x in (c.stt, c.fallback_stt) if x and _has_key(x)][:1]
+    specs = [x for x in (c.tts, c.fallback_tts) if x and _has_key(x)]
+    if len(specs) > 1 and specs[0].startswith("elevenlabs:") and not await _el_tts_allowed(call, specs[0]):
+        specs = specs[1:]
+    ttss = [_one_tts(call, x) for x in specs]
+    if not stts or not ttss:
+        raise RuntimeError("no usable STT or TTS (missing keys?)")
+    # STT: the first usable one, not a FallbackAdapter: the adapter only flushes when every STT in it can, and
+    # ElevenLabs' realtime transcript is committed by that flush at the end of speech (manual commit)
+    stt = stts[0]
+    tts = ttss[0] if len(ttss) == 1 else lktts.FallbackAdapter(ttss, max_retry_per_tts=0)
+    call.log("pipeline", stt=f"{type(stts[0]).__module__}.{type(stts[0]).__name__}", tts=specs)
     return stt, tts
+
+
+def _el_usage(call: Call, m) -> None:
+    """Ledger lines for ElevenLabs from LiveKit's metrics (the OpenRouter adapters report their own)."""
+    md = getattr(m, "metadata", None)
+    prov = (getattr(md, "model_provider", None) or getattr(m, "label", "") or "").lower()
+    if "elevenlabs" not in prov:
+        return
+    model = getattr(md, "model_name", None) or "elevenlabs"
+    if type(m).__name__ == "TTSMetrics" and m.characters_count:
+        call.usage("tts", f"elevenlabs/{model}", round(m.characters_count * EL_TTS_PER_CHAR, 6), "estimate",
+                   chars=m.characters_count)  # fmt: skip
+    elif type(m).__name__ == "STTMetrics" and m.audio_duration:
+        call.usage("stt", f"elevenlabs/{model}", round(m.audio_duration * EL_STT_PER_SEC, 6), "estimate",
+                   seconds=round(m.audio_duration, 2))  # fmt: skip
 
 
 @server.rtc_session(agent_name=AGENT_NAME)
 async def entrypoint(ctx: JobContext) -> None:
     meta = json.loads(ctx.job.metadata or "{}")
-    cfg = cfgmod.load()
+    cfg = cfgmod.apply_prefs(cfgmod.load(), meta.get("voice"))
     project, chat_id, device = meta["project"], meta["chat_id"], meta["device"]
     call_id = meta.get("call_id") or f"call_{int(time.time())}"
     lh = Learnhub(os.environ.get("LEARNHUB_API_URL", "http://api:8000"),
@@ -84,9 +190,10 @@ async def entrypoint(ctx: JobContext) -> None:
     await lh.connect()
     call = Call(lh=lh, cfg=cfg, project=project, chat_id=chat_id, device=device, call_id=call_id)
     call.log("call_start", mode=cfg.mode, provider=cfg.provider, chat=chat_id, device=device, room=ctx.room.name,
-             tutor_model=call.tutor_model)  # fmt: skip
+             tutor_model=call.tutor_model, prefs=meta.get("voice"))  # fmt: skip
     await ctx.connect()
-    call.view.start()
+    if cfg.mode == "realtime":
+        call.view.start()  # the realtime layer is told the page silently; the cascade's tutor reads it per turn
 
     started = time.time()
     history: list[dict] = []  # realtime: the voice layer's lines from sessions that ended (restarts)
@@ -97,7 +204,8 @@ async def entrypoint(ctx: JobContext) -> None:
         session.on("user_state_changed", lambda ev: call.log("user_state", state=ev.new_state))
         session.on("user_input_transcribed",
                    lambda ev: call.log("transcript", final=ev.is_final, text=ev.transcript))  # fmt: skip
-        session.on("metrics_collected", lambda ev: call.log("metrics", **_metrics(ev.metrics)))
+        session.on("metrics_collected", lambda ev: (call.log("metrics", **_metrics(ev.metrics)),
+                                                    _el_usage(call, ev.metrics)))  # fmt: skip
         session.on("conversation_item_added", lambda ev: call.log(
             "item", role=getattr(ev.item, "role", None), text=(getattr(ev.item, "text_content", "") or "")[:300],
             interrupted=getattr(ev.item, "interrupted", None)))  # fmt: skip
@@ -137,13 +245,13 @@ async def entrypoint(ctx: JobContext) -> None:
         from .turn import turn_detector
 
         c = cfg.cascade
-        stt, tts = _stt_tts(call)
-        agent = CascadeAgent(call)
         vad = ctx.proc.userdata.get("vad") or silero.VAD.load()
         if c.vad:
             vad = silero.VAD.load(**{k: v for k, v in c.vad.items()})
+        stt, tts = await _stt_tts(call, vad)
+        agent = CascadeAgent(call)
         session = AgentSession(
-            stt=stt, vad=vad, tts=tts, llm=PlaceholderLLM(),
+            stt=stt, vad=vad, tts=tts, llm=PlaceholderLLM(), use_tts_aligned_transcript=False,
             turn_handling={
                 "turn_detection": turn_detector(c),
                 "endpointing": c.endpointing,
@@ -154,8 +262,26 @@ async def entrypoint(ctx: JobContext) -> None:
         )  # fmt: skip
         cur.update(session=session, agent=agent)
         session.on("conversation_item_added", lambda ev: agent.on_item(ev.item))
-        call.view.listeners.append(lambda old, new: agent.on_view(session, old, new))
         wire(session)
+
+        async def publish_phase() -> None:
+            """`lh.phase` for the call UI: thinking while the tutor works silently, speaking while audio plays."""
+            last = None
+            while True:
+                ph = agent.phase()
+                if ph != last:
+                    with contextlib.suppress(Exception):
+                        await ctx.room.local_participant.set_attributes({"lh.phase": ph})
+                        call.log("phase", phase=ph)
+                        last = ph
+                await asyncio.sleep(0.1)
+
+        phase_task = asyncio.create_task(publish_phase())
+
+        async def stop_phase() -> None:
+            phase_task.cancel()
+
+        ctx.add_shutdown_callback(stop_phase)
 
     def on_cap(msg: str) -> None:
         call.log("cost_cap", message=msg)

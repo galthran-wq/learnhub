@@ -4,8 +4,11 @@ import asyncio
 import json
 import subprocess
 
-from pydantic_ai.messages import BinaryContent, ModelRequest, UserPromptPart
+from pydantic_ai.messages import BinaryContent, ModelRequest, ModelResponse, TextPart, UserPromptPart
+from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 from tutor_util import Device, Script, done, tool_events, tool_returns, upload_book, use_model, user_texts
+
+from learnhub.tutor import chats as chatmod
 
 
 def git(client, project, *args) -> str:
@@ -70,18 +73,39 @@ def test_chat_turn_streams_and_stores(client, project):
     assert len(lines) == 2 and json.loads(lines[0])["kind"] == "turn"
 
 
-def test_rest_create_chat_and_several_chats(client, project):
+def test_rest_create_chat_is_saved_by_its_first_message(client, project):
+    """New chat hands out an id; nothing is written (or listed) until the first chat_send, which creates it."""
     upload_book(client, project)
     r = client.post(f"/api/p/{project}/chats", json={"source": "book"})
     assert r.status_code == 201
     c1 = r.json()
     assert c1["source"] == "book" and c1["title"].startswith("Chat: ")
     c2 = client.post(f"/api/p/{project}/chats", json={}).json()
-    ids = {c["id"] for c in client.get(f"/api/p/{project}/chats").json()}
-    assert ids == {c1["id"], c2["id"]}
-    assert client.get(f"/api/p/{project}/chats/{c1['id']}").json()["messages"] == []
+    assert c1["id"] != c2["id"]
+    assert client.get(f"/api/p/{project}/chats").json() == []
+    assert client.get(f"/api/p/{project}/chats/{c1['id']}").status_code == 404
+    assert not (client.app.state.lh.s.repos_dir / project / "chats" / f"{c1['id']}.jsonl").exists()
+    assert ai_commits(client, project) == []
     assert client.get(f"/api/p/{project}/chats/nope").status_code == 404
     assert client.post(f"/api/p/{project}/chats", json={"source": "missing"}).status_code == 400
+    # the picker on a chat not saved yet: the pick becomes the default, nothing is written
+    r = client.patch(f"/api/p/{project}/chats/{c2['id']}", json={"model": "deepseek/deepseek-v4.1-flash"})
+    assert r.status_code == 200 and r.json()["model"] == "deepseek/deepseek-v4.1-flash"
+    assert client.get("/api/tutor").json()["model"] == "deepseek/deepseek-v4.1-flash"
+    assert client.get(f"/api/p/{project}/chats").json() == []
+
+    # an empty chat file (older servers wrote one per New chat; a voice call nobody spoke in) is not listed
+    st = client.app.state.lh
+    empty = chatmod.Chat(id="c20261201-120000-abcd", title="Chat: Test Book", source="book")
+    client.portal.call(st.workspace(project).put, chatmod.chat_path(empty.id), empty.dumps(), None, "*")
+    assert client.get(f"/api/p/{project}/chats").json() == []
+
+    use_model(client, Script("Hello."))
+    with Device(client, project) as dev:
+        reply, events = dev.chat("hi", chat_id=c1["id"], source="book")
+    assert reply["result"]["chat_id"] == c1["id"] and done(events)["text"] == "Hello."
+    listed = client.get(f"/api/p/{project}/chats").json()
+    assert [c["id"] for c in listed] == [c1["id"]] and listed[0]["source"] == "book" and listed[0]["title"] == "hi"
 
 
 def test_client_tool_round_trip(client, project):
@@ -298,7 +322,7 @@ def test_walkthrough_skill(client, project):
         m1 = done(events)
         assert m1["skill"] == "walkthrough"
         assert m1["walkthrough"] == {"active": True, "step": 1, "total": 3, "title": "Calling itself"}
-        assert m1["suggestions"] == ["Next", "Explain more"]
+        assert m1["suggestions"] == ["Explain more"]  # the step controls offer Next
         chat_id = reply["result"]["chat_id"]
         _, events2 = dev.chat("Next", chat_id=chat_id, walkthrough="next")
         m2 = done(events2)
@@ -308,8 +332,10 @@ def test_walkthrough_skill(client, project):
         assert m3["walkthrough"]["active"] is False and "skill" not in m3
     # the active skill's rules are re-sent every turn; the step controls' action reaches the model
     instr2 = script.seen[3][1].instructions
-    assert "## Active skill: walkthrough" in instr2 and "Walkthrough state: step 1 of 3" in instr2
+    assert "## Active skill: walkthrough" in instr2 and "Walkthrough state: step 2 of 3" in instr2
+    assert "The learner pressed Next, so this turn is step 2" in instr2
     assert user_texts(script.seen[3][0])[-1].endswith("[walkthrough: next] Next")
+    assert "the learner ended the walkthrough at step 2 of 3" in script.seen[5][1].instructions
     assert "## Skills (teaching modes)" in script.seen[0][1].instructions
     assert "- low-energy:" in script.seen[0][1].instructions
 
@@ -329,6 +355,176 @@ def test_walkthrough_one_step_per_turn(client, project):
     assert m["walkthrough"]["step"] == 1
     second = next(t for t in m["tools"] if t["name"] == "walkthrough_step" and t["args"]["step"] == 2)
     assert second["status"] == "error" and "one step per turn" in second["summary"]
+
+
+def test_walkthrough_steps_follow_the_controls(client, project):
+    """Next / Back move the step on the server, whether or not the model calls walkthrough_step; a call with another
+    number is corrected; every step message carries the header; presses are stored as control events."""
+    upload_book(client, project)
+    script = Script(
+        [("walkthrough_step", {"step": 1, "total": 3, "title": "Calling itself"})],
+        "First passage.",
+        "Second passage.",  # Next: the model forgets walkthrough_step
+        [("walkthrough_step", {"step": 1, "total": 3, "title": "Base case"})],  # Next: a stale number
+        "Third passage.",
+        "Back to the second one.",  # typed "back"
+        "That's a good question.",  # a question: the step stays
+        [("walkthrough_step", {"step": 3, "total": 3})],  # Next on step 2 → 3
+        "Third again.",
+        [("walkthrough_step", {"step": 4, "total": 4})],  # Next on the last step finishes: no new step
+        [("walkthrough_end", {})],
+        "Done: recursion needs a base case.",
+    )
+    use_model(client, script)
+    with Device(client, project) as dev:
+        reply, events = dev.chat("/walkthrough this section")
+        chat_id = reply["result"]["chat_id"]
+        assert done(events)["walkthrough"] == {"active": True, "step": 1, "total": 3, "title": "Calling itself"}
+
+        _, ev = dev.chat("", chat_id=chat_id, walkthrough="next")  # a control press needs no text
+        assert done(ev)["walkthrough"] == {"active": True, "step": 2, "total": 3}
+        _, ev = dev.chat("Next", chat_id=chat_id, walkthrough="next")
+        m = done(ev)
+        assert m["walkthrough"] == {"active": True, "step": 3, "total": 3, "title": "Base case"}
+        call = next(t for t in m["tools"] if t["name"] == "walkthrough_step")
+        assert call["status"] == "done" and call["summary"] == "step 3/3"
+        _, ev = dev.chat("back", chat_id=chat_id)  # typed, not pressed: also moves the step
+        assert done(ev)["walkthrough"]["step"] == 2
+        _, ev = dev.chat("why does it need a base case?", chat_id=chat_id)
+        assert done(ev)["walkthrough"]["step"] == 2
+        _, ev = dev.chat("Next", chat_id=chat_id, walkthrough="next")
+        assert done(ev)["walkthrough"] == {"active": True, "step": 3, "total": 3}
+        _, ev = dev.chat("Next", chat_id=chat_id, walkthrough="next")
+        m = done(ev)
+        assert m["walkthrough"]["active"] is False and m["text"] == "Done: recursion needs a base case."
+        refused = next(t for t in m["tools"] if t["name"] == "walkthrough_step")
+        assert refused["status"] == "error" and "walkthrough is over" in refused["summary"]
+
+    full = client.get(f"/api/p/{project}/chats/{chat_id}").json()["messages"]
+    users = [x for x in full if x["role"] == "user"]
+    assert [u.get("walkthrough") for u in users] == [None, "next", "next", None, None, "next", "next"]
+    assert users[1]["text"] == "Next" and users[1]["to"] == {"active": True, "step": 2, "total": 3}
+    assert users[2]["to"]["title"] == "Base case"
+    assert users[6]["to"]["active"] is False
+    steps = [x.get("walkthrough", {}).get("step") for x in full if x["role"] == "assistant"]
+    assert steps == [1, 2, 3, 2, 2, 3, 3]  # every step message has its step
+    # the model is told the step the press moved to, and earlier presses replay as control events
+    assert "this turn is step 2" in script.seen[2][1].instructions
+    assert "[walkthrough: next → step 2] Next" in user_texts(script.seen[3][0])
+    assert "pressed Next on the last step" in script.seen[9][1].instructions
+
+
+def test_suggest_replies_ends_the_turn(client, project):
+    """Text, then suggest_replies: the turn ends there (the model isn't asked again, so it can't write it twice)."""
+    calls: list[int] = []
+
+    async def stream(messages, info):
+        calls.append(1)
+        if len(calls) == 1:
+            yield "A function that calls itself is recursive. "
+            yield "Each call works on a smaller problem."
+            yield {0: DeltaToolCall(name="suggest_replies", json_args=json.dumps({"replies": ["Why?", "Quiz me"]}),
+                                    tool_call_id="call_s")}  # fmt: skip
+        else:
+            yield "A function that calls itself is recursive. Each call works on a smaller problem."
+
+    client.app.state.lh.tutor.model_override = FunctionModel(stream_function=stream)
+    with Device(client, project) as dev:
+        _, events = dev.chat("what is recursion?")
+    m = done(events)
+    assert len(calls) == 1
+    assert m["text"] == "A function that calls itself is recursive. Each call works on a smaller problem."
+    assert m["suggestions"] == ["Why?", "Quiz me"] and m["cost"] >= 0
+    streamed = "".join(e["payload"]["text"] for e in events if e["type"] == "chat_delta")
+    assert streamed.strip() == m["text"]
+
+
+def test_suggest_replies_first_does_not_end_the_turn(client, project):
+    """Replies offered before any text, or with a failed call beside them: the model still writes its answer."""
+    use_model(client, Script([("suggest_replies", {"replies": ["Why?"]})], "The answer."))
+    with Device(client, project) as dev:
+        _, events = dev.chat("hi")
+    assert done(events)["text"] == "The answer." and done(events)["suggestions"] == ["Why?"]
+
+    async def stream(messages, info):
+        if len(seen) == 0:
+            seen.append(1)
+            yield "Let me check. "
+            yield {
+                0: DeltaToolCall(name="suggest_replies", json_args='{"replies": ["Why?"]}', tool_call_id="a"),
+                1: DeltaToolCall(name="read_file", json_args='{"path": "notes/missing.md"}', tool_call_id="b"),
+            }
+        else:
+            seen.append(2)
+            yield "It isn't there."
+
+    seen: list[int] = []
+    client.app.state.lh.tutor.model_override = FunctionModel(stream_function=stream)
+    with Device(client, project) as dev:
+        _, events = dev.chat("open my note")
+    text = done(events)["text"]
+    assert seen == [1, 2] and text.startswith("Let me check.") and text.endswith("It isn't there.")
+
+
+def test_drop_repeat_after_a_tool_call():
+    from learnhub.tutor.harness import drop_repeat
+
+    step = "**Calling itself.** A function may call itself; that is recursion. What happens when n is 0?"
+    again = "**Calling itself.**  A function may call itself, that is recursion.\n\nWhat happens when n is 0?"
+    text = step + "\n\n" + again
+    tools = [{"name": "suggest_replies", "offset": len(step)}]
+    assert drop_repeat(text, tools) == step
+    # new text after a call stays, also when it shares a few words
+    other = step + "\n\nWhen n is 0 the function returns without calling itself again: that is the base case."
+    assert drop_repeat(other, [{"name": "read_pages", "offset": len(step)}]) == other
+    assert drop_repeat("Short.\n\nShort.", [{"name": "x", "offset": 6}]) == "Short."  # the paragraph rule
+
+
+def test_typed_walk():
+    from learnhub.tutor.harness import typed_walk
+
+    assert typed_walk("Next") == "next" and typed_walk(" next step. ") == "next" and typed_walk("Back") == "prev"
+    assert typed_walk("End walkthrough") == "exit"
+    assert typed_walk("Next, explain the base case") is None and typed_walk("Explain more") is None
+
+
+def test_chat_title_from_the_memory_model(client, project):
+    """After the first exchange the memory model names the chat (3-6 words), in its own commit, broadcast."""
+    prompts: list[str] = []
+
+    def title(messages, info):
+        prompts.append(user_texts(messages)[-1])
+        return ModelResponse(parts=[TextPart(content='"Recursion and the base case."')])
+
+    st = client.app.state.lh
+    st.tutor.memory_model_override = FunctionModel(title)
+    use_model(client, Script("Recursion is a function calling itself.", "More."))
+    with Device(client, project) as dev:
+        reply, _ = dev.chat("What does it mean when a function calls itself? Keep it short.")
+        chat_id = reply["result"]["chat_id"]
+        ev = dev.ws.receive_json()
+        while ev.get("type") != "chat_title":
+            ev = dev.ws.receive_json()
+        assert ev["payload"] == {"chat_id": chat_id, "title": "Recursion and the base case"}
+        _, events = dev.chat("and?", chat_id=chat_id)
+        assert done(events)["text"] == "More."
+    assert len(prompts) == 1 and "Keep it short." in prompts[0] and "calling itself" in prompts[0]
+    listed = client.get(f"/api/p/{project}/chats").json()
+    assert listed[0]["title"] == "Recursion and the base case"
+    head = json.loads(client.get(f"/api/p/{project}/file/chats/{chat_id}.jsonl").text.splitlines()[0])
+    assert head["titled"] is True
+    msgs = [c["message"] for c in ai_commits(client, project)]
+    assert "ai: chat title: Recursion and the base case" in msgs
+    lines = [json.loads(x) for x in (st.s.data_dir / "costs.jsonl").read_text().splitlines()]
+    assert [x["kind"] for x in lines].count("title") == 1
+
+
+def test_clean_title():
+    from learnhub.tutor.harness import clean_title
+
+    assert clean_title("Title: “Big O notation.”\nmore") == "Big O notation"
+    assert clean_title("  ") == ""
+    assert clean_title("one two three four five six seven eight nine ten") == "one two three four five six seven eight"
 
 
 def test_one_turn_skill_does_not_stay_active(client, project):

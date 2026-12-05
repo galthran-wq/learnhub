@@ -1,5 +1,5 @@
 // The tutor chat: docked (default), floating, minimised pill, or a bottom sheet in iPad portrait.
-import { $, $$, h, esc, icon, kbd, keys, menu, closeMenu, toast, prompt, clamp, sleep, bus } from "./util.js";
+import { $, $$, h, esc, icon, kbd, keys, menu, closeMenu, toast, prompt, clamp, sleep, bus, accent, hexA } from "./util.js";
 import { CHATS, MODELS, REPLIES, WALK_STEPS, WALK_TEXT, NOTES, MAPS, book, label } from "./data.js";
 
 let ctx, el;
@@ -410,10 +410,11 @@ function drawOrb(cv, t, v) {
   let R = S * .3 * (1 + lvl * (st === "user" ? .22 : .16));
   if (st === "thinking") R = S * .27 * (1 + .04 * Math.sin(t * 3));
   if (st === "connecting") R = S * .22 * (1 + .06 * Math.sin(t * 6));
-  const pal = v.muted ? ["#f5f5f4", "#d6d3d1", "#a8a29e"] : st === "tutor" ? ["#ffffff", "#93c5fd", "#4f46e5"] : st === "thinking" ? ["#ffffff", "#c7d2fe", "#6366f1"] : ["#ffffff", "#a5b4fc", "#4338ca"];
+  const A = accent();
+  const pal = v.muted ? ["#f5f5f4", "#d6d3d1", "#a8a29e"] : st === "tutor" ? ["#ffffff", A.line, A.a] : st === "thinking" ? ["#ffffff", A.soft, A.a] : ["#ffffff", A.line, A.a2];
   // soft glow
   const glow = g.createRadialGradient(c, c, R * .6, c, c, R * 1.6);
-  glow.addColorStop(0, v.muted ? "rgba(168,162,158,.18)" : `rgba(99,102,241,${.16 + lvl * .25})`); glow.addColorStop(1, "rgba(99,102,241,0)");
+  glow.addColorStop(0, v.muted ? "rgba(168,162,158,.18)" : hexA(A.a, .16 + lvl * .25)); glow.addColorStop(1, hexA(A.a, 0));
   g.fillStyle = glow; g.fillRect(0, 0, S, S);
   // wobbling blob
   g.beginPath();

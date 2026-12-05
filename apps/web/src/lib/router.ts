@@ -4,6 +4,7 @@ import { useSyncExternalStore } from "react";
 export type Route =
   | { name: "login" }
   | { name: "projects" }
+  | { name: "settings" }
   | { name: "project"; project: string }
   | { name: "read"; project: string; source: string; page?: number }
   | { name: "note"; project: string; path: string }
@@ -17,6 +18,7 @@ const enc = (s: string) => s.split("/").map(encodeURIComponent).join("/");
 export function parse(pathname: string, search = ""): Route {
   const q = new URLSearchParams(search);
   if (pathname === "/login") return { name: "login" };
+  if (/^\/settings\/?$/.test(pathname)) return { name: "settings" };
   const m = /^\/p\/([^/]+)(?:\/(read|notes|maps|collections|chat)(?:\/(.*))?)?\/?$/.exec(pathname);
   if (!m) return { name: "projects" };
   const project = decodeURIComponent(m[1]);
@@ -46,6 +48,7 @@ export function href(r: Route): string {
   switch (r.name) {
     case "login": return "/login";
     case "projects": return "/";
+    case "settings": return "/settings";
     case "project": return p;
     case "read": return `${p}/read/${encodeURIComponent(r.source)}${r.page ? `?page=${r.page}` : ""}`;
     case "note": return `${p}/notes/${enc(r.path.replace(/^notes\//, ""))}`;

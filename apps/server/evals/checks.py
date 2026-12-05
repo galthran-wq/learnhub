@@ -4,12 +4,13 @@ Per turn, `metrics()` measures the answer and the tool use; `score()` applies th
 the scenario's rubric. Rubric keys (see scenarios.py):
 
     max_words, max_pages_read, need_links, link_pages (all), link_pages_any, mentions_any, grounded_page,
-    tools_all, tools_any (list of any-of groups), forbid_tools, skill, one_step,
+    tools_all, tools_any (list of any-of groups), forbid_tools, skill, one_step, step_advances,
     need_highlight, hl_any, hl_max_words, max_highlights, artifact_any, note_links, vocab_items [lo, hi],
     max_questions
 
 Generic checks on every turn with text: links resolve to their page (`links_valid`), no bare page numbers
-(`no_bare_pages`), one ending (`one_ending`), no wall of text (`no_wall`), and the turn finished without error.
+(`no_bare_pages`), one ending (`one_ending`), no wall of text (`no_wall`), nothing said twice (`no_repeat`), and the
+turn finished without error.
 """
 
 from __future__ import annotations
@@ -91,6 +92,28 @@ def bare_pages(text: str) -> list[str]:
     t = ANY_MD_LINK.sub(" ", text)
     t = re.sub(r"`[^`]*`", " ", t)
     return BARE_PAGE.findall(t)
+
+
+def repeats(text: str) -> list[str]:
+    """Text the answer says twice: a paragraph of 8+ words that occurs again, or a second half that is mostly the
+    first half again (the model wrote its answer, called a tool such as `suggest_replies`, then wrote it again)."""
+    from learnhub.tutor.harness import repeat_share
+
+    out = []
+    seen = set()
+    for p in paragraphs(text):
+        n = norm(ANY_MD_LINK.sub(lambda m: m.group(1), p))
+        if len(n.split()) >= 8:
+            if n in seen:
+                out.append(p[:80])
+            seen.add(n)
+    if not out and len(text) >= 160:
+        for cut in (m.end() for m in re.finditer(r"\n\s*\n|(?<=[.?!])\s+", text)):
+            head, tail = text[:cut], text[cut:]
+            if 0.35 <= len(tail) / len(text) <= 0.65 and repeat_share(tail, head) >= 0.7:
+                out.append(tail.strip()[:80])
+                break
+    return out
 
 
 def ending(text: str, suggestions: list | None) -> dict:
@@ -227,6 +250,8 @@ def metrics(turn: dict, trace: dict | None, pages_dir: str, files: list[str]) ->
         "links_invalid": [x["url"][:160] for x in invalid],
         "other_links": [x["url"] for x in lk if x["kind"] != "source"],
         "bare_pages": bare_pages(raw),
+        "repeats": repeats(text),  # in the stored answer (what the learner sees)
+        "raw_repeats": repeats(raw),  # in the model's own text, before the harness kept one copy (info)
         "mentions_physical_printed": bool(re.search(r"\b(physical|printed)\b", text, re.I)),
         "ending": end,
         "tools": names,
@@ -248,6 +273,7 @@ def metrics(turn: dict, trace: dict | None, pages_dir: str, files: list[str]) ->
         "artifacts": sorted(arts),
         "vocab_items": vocab,
         "walkthrough_steps": wt,
+        "wt_state": msg.get("walkthrough"),  # the stored {active, step, total, title?}: what the step pill shows
         "skill": (trace or {}).get("skill_after") or msg.get("skill"),
         "suggestions": msg.get("suggestions") or [],
         "t_first_text": round(turn["t_first_delta"] - t_send, 1) if turn.get("t_first_delta") else None,
@@ -272,6 +298,7 @@ def score(m: dict, rub: dict, prev: dict | None = None) -> dict[str, bool]:
         c["no_bare_pages"] = not m["bare_pages"]
         c["one_ending"] = m["ending"]["ok"]
         c["no_wall"] = m["max_para_words"] <= WALL_WORDS and m["headings"] <= 2
+        c["no_repeat"] = not m["repeats"]
     low = m["text"].lower()
     for k, v in rub.items():
         if k == "max_words":
@@ -305,6 +332,15 @@ def score(m: dict, rub: dict, prev: dict | None = None) -> dict[str, bool]:
                 except (TypeError, ValueError):
                     ok = False
             c[k] = ok
+        elif k == "step_advances":
+            # the stored step (the pill): 1 on the first turn, one more after each Next, ended after the last step
+            w, pw = m.get("wt_state") or {}, (prev or {}).get("wt_state") or {}
+            if not prev:
+                c[k] = w.get("active") is True and w.get("step") == 1
+            elif pw.get("active") and pw.get("step", 0) >= pw.get("total", 0):
+                c[k] = w.get("active") is False
+            else:
+                c[k] = w.get("active") is True and w.get("step") == pw.get("step", 0) + 1
         elif k == "need_highlight":
             c[k] = any(h["ok"] for h in m["highlights"])
         elif k == "hl_any":

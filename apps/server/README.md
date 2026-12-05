@@ -93,15 +93,15 @@ Server → client events: `file_changed {path, sha (null if deleted), by: you|ai
 Server → client requests (client tools, used from M5): `{id: "srv_…", type, payload}`; the client must reply `{id, ok, result}` / `{id, ok: false, error}`. Server code calls `hub.request(project, device, type, payload, timeout)`; new client → server types are added with `hub.on(type, handler)`. A request addressed to a device name goes to exactly one of its connections: a non-panel one (`kind` not ending in `-panel`, e.g. the iPad's native app) before a panel, then the most recent.
 
 ## Tutor (`learnhub/tutor/`)
-A pydantic-ai agent ([0007](../../docs/decisions/0007-harness-pydantic-ai.md)) streamed over the live channel. The wire format is in [11 §Chat](../../docs/spec/11-mvp-contracts.md): `chat_send` / `chat_stop` in, and `chat_delta`, `chat_tool`, `chat_steer`, `chat_done` and `chat_error` broadcast to the project. REST:
+A pydantic-ai agent ([0007](../../docs/decisions/0007-harness-pydantic-ai.md)) streamed over the live channel. The wire format is in [11 §Chat](../../docs/spec/11-mvp-contracts.md): `chat_send` / `chat_stop` in, and `chat_delta`, `chat_tool`, `chat_steer`, `chat_done`, `chat_error` and `chat_title` broadcast to the project. REST:
 
 | | | |
 |---|---|---|
 | `GET /api/tutor` | | `{configured, model, models: [{id, name, price_in, price_out, vision, tools}], memory_model, costs: {today, month, daily_cap, monthly_cap}, message}` |
-| `GET /api/p/{p}/chats` | | `[{id, title, source?, model?, updated}]`, newest first |
+| `GET /api/p/{p}/chats` | | `[{id, title, source?, model?, updated}]`, newest first; chats without a message are not listed |
 | `GET /api/p/{p}/chats/{id}` | | `{id, title, source?, model?, created, messages}` |
-| `POST /api/p/{p}/chats` | `{source?, model?}` | 201 `{id, title, source?, model, updated}` |
-| `PATCH /api/p/{p}/chats/{id}` | `{model}` | `{id, title, source?, model, updated}`; 400 for a model not in the list |
+| `POST /api/p/{p}/chats` | `{source?, model?}` | 201 `{id, title, source?, model, updated}`; nothing is saved until the first `chat_send` with that id |
+| `PATCH /api/p/{p}/chats/{id}` | `{model}` | `{id, title, source?, model, updated}`; 400 for a model not in the list. On a chat not saved yet it only sets the default for new chats |
 
 - **Not configured** (`OPENROUTER_API_KEY` empty): `chat_send` replies `{chat_id, turn_id}`, then `chat_error {code: "not_configured", message: "Tutor not configured: add OPENROUTER_API_KEY"}`. Nothing is stored.
 - **Models** (`tutor/models.py`): each chat has its own model, in the chat file's header, and the chat panel header has a picker for it.
@@ -110,7 +110,7 @@ A pydantic-ai agent ([0007](../../docs/decisions/0007-harness-pydantic-ai.md)) s
   - New chats take the last model picked (`<data_dir>/tutor.json`), else `LEARNHUB_TUTOR_MODEL` (default `moonshotai/kimi-k3.1-pro`).
   - Prompt caching and OpenRouter's usage accounting are on. `LEARNHUB_TUTOR_BASE_URL` switches to any OpenAI-compatible endpoint.
   - `LEARNHUB_TUTOR_MAX_TOKENS` (default 16000) caps each model request, reasoning included. `LEARNHUB_TUTOR_REASONING` sets OpenRouter's reasoning effort: one effort for every model (`low`), or per model (`<id>=low,<id>=medium`); the default is `moonshotai/kimi-k3.1-pro=low`, and an empty value keeps every provider's default. Evals: [2026-12-04-tutor-evals](../../docs/research/2026-12-04-tutor-evals.md).
-  - `LEARNHUB_TUTOR_MEMORY_MODEL` (default `deepseek/deepseek-v4.1-flash`, the same for every chat) consolidates memory.
+  - `LEARNHUB_TUTOR_MEMORY_MODEL` (default `deepseek/deepseek-v4.1-flash`, the same for every chat) consolidates memory and names chats: after a chat's first exchange it writes a 3–6 word title (until then the title is the first message, cut short), as one `ai: chat title: …` commit, broadcast as `chat_title {chat_id, title}`. The chat header gets `titled: true`.
 - **Steering** (`tutor/steering.py`): a `chat_send` while the chat's turn is running steers it instead of stopping it.
   - The message waits for the turn's next model request. A pydantic-ai history processor appends it there, after the tool results, and the server broadcasts `chat_steer`.
   - The chat file stores the turn split at each steer: assistant text, steer (`steer: true`), the rest of the answer.
@@ -147,7 +147,9 @@ A pydantic-ai agent ([0007](../../docs/decisions/0007-harness-pydantic-ai.md)) s
 - Modes stay active until they end: `walkthrough`, `low-energy`, `quiz` (one question per message, feedback with a link, then the next question).
 - Playbooks have `scope: turn` and apply to the turn that loaded them only (the assistant message gets `skill_once: true`): `summarize-chapter` (outline plus the opening and summary pages, one linked bullet per section), `explain-section` (overview first, then drill down), `find-in-book` (search the stem, read the hit's page, navigate and highlight the definition), `diagram` (annotate the page, a Mermaid diagram on a map, Mermaid in a note, map boxes, or a plot; one artifact).
 - A walkthrough does one passage per turn: navigate, highlight or annotate, a short explanation, `walkthrough_step` (shown as step controls), and a closing prompt. `walkthrough_step` refuses a second step in the same turn.
-- An answer whose last paragraphs repeat the ones before them word for word keeps one copy.
+- The step moves on the server, not when the model remembers to: Next / Back (`chat_send` with `walkthrough`, or a message that is just "next", "back", "end walkthrough") set this turn's step before the model runs, every step message carries `walkthrough {active, step, total, title?}`, and a `walkthrough_step` call with another number is corrected. Next on the last step, or End, finishes it (`walkthrough_step` is refused then). "Next" and "Back" are dropped from the suggested replies while a walkthrough runs.
+- `suggest_replies` ends the turn: once the model has written text and calls it, the next model request is skipped (`EndAfterReplies`), unless a call beside it failed or a steer is waiting. Some models wrote their whole answer again after it.
+- Text after a tool call that mostly repeats the text before it (≥ 70 % found again, in runs of 12+ characters) is dropped, and trailing paragraphs that repeat the ones before them word for word keep one copy.
 
 **Evals:** `apps/server/evals/` runs scripted scenarios against a local server and the real web app in headless Chromium, with traces, screenshots and checks (not shipped in the image). Method and results: [2026-12-04-tutor-evals](../../docs/research/2026-12-04-tutor-evals.md).
 

@@ -1,22 +1,28 @@
-# Voice calls (spike S9): which pipeline a call uses. The voice worker reads it for every call (no restart needed);
-# the api reads `mode` and the provider only to show them. Format and options: apps/voice/lhvoice/config.py.
-# Values: the S9 recommendation (spikes/s9-voice/RESULTS.md).
+# Voice calls: the server's defaults for every call. The voice worker reads it for every call (no restart needed);
+# the learner's own choices (Settings page: mode, voice, speed, language, voice model) are laid over it per call.
+# Format and options: apps/voice/lhvoice/config.py. Values: the voice rework after the first real call
+# (spikes/s9-voice/RESULTS.md, "Voice rework").
 mode: cascade # cascade | realtime
 
 cascade:
-  # OpenRouter /audio/transcriptions; models joined by | run in parallel and the first transcript wins
-  # (untested options without keys: deepgram:nova-3, soniox:)
-  stt: openrouter:deepgram/nova-3|x-ai/grok-stt-2.0
-  # OpenRouter /audio/speech <model>:<voice> (untested options: cartesia:sonic-3:<voice>, elevenlabs:<model>:<voice>)
-  tts: openrouter:x-ai/grok-voice-tts-1.0:eve
+  # streaming ASR: ElevenLabs Scribe v2 realtime over a WebSocket (ELEVEN_API_KEY); LiveKit's VAD commits at the end
+  # of speech. Fallback when it fails or has no key: OpenRouter batch ASR (models joined by | race, first wins).
+  stt: elevenlabs:scribe_v2_realtime
+  fallback_stt: openrouter:deepgram/nova-3|x-ai/grok-stt-2.0
+  # streaming TTS: ElevenLabs Flash v2.5 over the multi-stream WebSocket, <model>:<voice id> (default voice: Sarah).
+  # Fallback (also when the ElevenLabs quota is used up): OpenRouter's Grok Voice TTS.
+  tts: elevenlabs:eleven_flash_v2_5:EXAVITQu4vr4xnSDxMaL
+  fallback_tts: openrouter:x-ai/grok-voice-tts-1.0:eve
   # voice profile: the chat's default (Kimi, low reasoning) takes ~8 s to its first token; reasoning off ~2 s
   tutor_model: moonshotai/kimi-k3.1-pro
   tutor_reasoning: "off"
   language: en
+  speed: 1.0
   endpointing: { min_delay: 0.4, max_delay: 2.5 }
   interruption: { min_duration: 0.2 }
   vad: { min_silence_duration: 0.35, activation_threshold: 0.5 }
-  narration_after: 3.0
+  max_spoken_sentences: 4 # spoken answers are short; the rest (after a --- line) is shown in the chat
+  progress_after: 8.0 # one spoken line from the tool activity after this much quiet in a turn (no fillers)
   detector: model # model (LiveKit turn detector, local) | vad
 
 realtime:

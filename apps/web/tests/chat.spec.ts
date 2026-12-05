@@ -85,7 +85,11 @@ test("chat: send with quotes, streamed reply with page chips, walkthrough pill, 
   t.emit("chat_tool", { ...base, ...tHl, status: "error", summary: "quote not found on p.2" });
   await expect(live.locator("[data-tool-group]")).toHaveCount(2);
   const text = `${part1} It stops at the base case, see [p. 2](lh://source/${source}?page=2&q=${encodeURIComponent(q2)}) and $T(n)=n$.`;
-  const tools = [{ ...tRead, status: "done", summary: "p.1–2" }, { ...tSearch, status: "done", summary: "4 matches" }, { ...tNav, status: "done", summary: `${source} p.2` }, { ...tHl, status: "error", summary: "quote not found on p.2" }];
+  // the tutor's bookkeeping (mode switch, step mark, quick replies) is never shown as a tool line
+  const tUse = { name: "use_skill", args: { name: "walkthrough" }, offset: 0, status: "done", summary: "walkthrough" };
+  const tStep = { name: "walkthrough_step", args: { step: 1, total: 3 }, offset: text.length, status: "done", summary: "step 1/3" };
+  const tSuggest = { name: "suggest_replies", args: { replies: ["Quiz me"] }, offset: text.length, status: "done" };
+  const tools = [tUse, { ...tRead, status: "done", summary: "p.1–2" }, { ...tSearch, status: "done", summary: "4 matches" }, { ...tNav, status: "done", summary: `${source} p.2` }, { ...tHl, status: "error", summary: "quote not found on p.2" }, tStep, tSuggest];
   t.emit("chat_done", { ...base, message: { id: "m1", role: "assistant", turn_id: "t1", text, tools, walkthrough: { active: true, step: 1, total: 3, title: "A function can call itself" }, suggestions: ["Why reverse order?", "Quiz me"] } });
   const msg = page.locator('[data-role="assistant"]').last();
   await expect(msg.locator("a.lh-chip")).toHaveText("p. 2");
@@ -98,7 +102,8 @@ test("chat: send with quotes, streamed reply with page chips, walkthrough pill, 
   expect(order).toEqual(["tools", "A function m", "tools", "It stops at "]);
   // collapsed by default; a click expands one specific line per call; errors in red with the reason
   await expect(groups.nth(0).locator("[data-tool-summary]")).toHaveText("Read pages 1–2, searched");
-  await expect(groups.nth(1).locator("[data-tool-summary]")).toHaveText("Moved the book, highlighted (1 failed)");
+  await expect(groups.nth(1).locator("[data-tool-summary]")).toHaveText("Showed p. 2, tried to highlight (1 failed)");
+  await expect(msg.locator('[data-step="1"]')).toContainText("Step 1 of 3"); // the step header
   await expect(msg.locator("[data-tool]")).toHaveCount(0);
   await groups.nth(0).locator("[data-tool-summary]").click();
   await expect(groups.nth(0).locator('[data-tool="read_pages"]')).toHaveText("Read pages 1–2 of Recursion for testers");
@@ -122,8 +127,15 @@ test("chat: send with quotes, streamed reply with page chips, walkthrough pill, 
   await page.click("#walk-next");
   await expect.poll(() => t.sent.length).toBe(2);
   expect(t.sent[1].payload).toMatchObject({ chat_id: "c1", text: "Next", walkthrough: "next" });
-  t.emit("chat_done", { chat_id: "c1", turn_id: "t2", message: { role: "assistant", text: "Step two.", walkthrough: { active: true, step: 2, total: 3 }, suggestions: ["Quiz me"] } });
+  // a control press is a thin divider with the step it moves to, not a user bubble
+  await expect(page.locator('[data-role="user"]')).toHaveCount(1);
+  const divider = page.locator('[data-role="control"]');
+  await expect(divider).toHaveText("→ Step 2");
+  t.emit("chat_done", { chat_id: "c1", turn_id: "t2", message: { role: "assistant", turn_id: "t2", text: "Step two.", walkthrough: { active: true, step: 2, total: 3, title: "The base case" }, suggestions: ["Quiz me"] } });
   await expect(page.locator("#walk-pill")).toContainText("Step 2 of 3");
+  await expect(divider).toHaveText("→ Step 2 · The base case");
+  await expect(page.locator('[data-role="assistant"]').last().locator('[data-step="2"]')).toContainText("Step 2 of 3");
+  await page.locator("#tutor").screenshot({ path: `${SCREENS}/chat-step-divider-${info.project.name}.png` });
   // arrow keys work too (focus outside inputs)
   await page.locator("[data-viewer]").click({ position: { x: 5, y: 5 } });
   await page.keyboard.press("ArrowRight");
@@ -173,7 +185,9 @@ test("chat: send with quotes, streamed reply with page chips, walkthrough pill, 
   await page.click("#walk-end");
   await expect(page.locator("#walk-pill")).toHaveCount(0);
   await expect.poll(() => t.sent.length).toBe(4);
-  expect(t.sent[3].payload).toMatchObject({ text: "Stop", walkthrough: "exit" });
+  expect(t.sent[3].payload).toMatchObject({ text: "End walkthrough", walkthrough: "exit" });
+  await expect(divider.last()).toHaveText("Walkthrough ended");
+  await expect(page.locator('[data-role="user"]')).toHaveCount(1);
 
   // errors: chat_error then chat_done for the same turn
   t.emit("chat_error", { chat_id: "c1", turn_id: "t4", code: "cost_cap", message: "Daily cap reached" });
@@ -237,6 +251,36 @@ test("walkthrough: a step's passage at the foot of the page stays clear of the s
   await page.locator("[data-page-input]").fill("2");
   await page.keyboard.press("Enter");
   await expect(page.locator("[data-walk-pos]")).toHaveAttribute("data-walk-pos", "bottom");
+});
+
+test("stored chats: step presses as dividers (older chats too), no header on the ending message, chat_title renames", async ({ page }) => {
+  const t = await fakeTutor(page);
+  const stored = [
+    { id: "u1", role: "user", text: "Walk me through this", turn_id: "t1" },
+    { id: "a1", role: "assistant", turn_id: "t1", text: "Step one.", walkthrough: { active: true, step: 1, total: 2, title: "Calling itself" }, tools: [{ name: "use_skill", args: { name: "walkthrough" }, status: "done", offset: 0 }, { name: "suggest_replies", args: { replies: ["Why?"] }, status: "done", offset: 9 }] },
+    { id: "u2", role: "user", text: "Next", turn_id: "t2", walkthrough: "next", to: { active: true, step: 2, total: 2, title: "Base case" } },
+    { id: "a2", role: "assistant", turn_id: "t2", text: "Step two.", walkthrough: { active: true, step: 2, total: 2, title: "Base case" } },
+    { id: "u3", role: "user", text: "Stop", turn_id: "t3", walkthrough: "exit" }, // stored by an older server: no `to`
+    { id: "a3", role: "assistant", turn_id: "t3", text: "We stopped at step 2.", walkthrough: { active: false, step: 2, total: 2 } },
+  ];
+  let title = "Walk me through this";
+  await page.route(new RegExp(`/api/p/${project}/chats(\\?.*)?$`), (r) => r.fulfill({ json: [{ id: "c1", title, source, updated: "2026-12-05T10:00:00Z" }] }));
+  await page.route(new RegExp(`/api/p/${project}/chats/c1$`), (r) => r.fulfill({ json: { id: "c1", title, messages: stored } }));
+  await page.goto(`/p/${project}/read/${source}`);
+  await page.click("#chat-history");
+  await page.click('[data-chat="c1"]');
+  await expect(page.locator("#chat-title")).toHaveText("Walk me through this");
+  await expect(page.locator('[data-role="user"]')).toHaveCount(1);
+  await expect(page.locator('[data-role="control"]')).toHaveText(["→ Step 2 · Base case", "Walkthrough ended"]);
+  const answers = page.locator('[data-role="assistant"]');
+  await expect(answers.nth(0).locator("[data-step]")).toContainText("Step 1 of 2");
+  await expect(answers.nth(1).locator("[data-step]")).toContainText("Step 2 of 2");
+  await expect(answers.nth(2).locator("[data-step]")).toHaveCount(0); // the message that ends it has no step header
+  await expect(page.locator("[data-tool-group]")).toHaveCount(0); // use_skill and suggest_replies are not shown
+  // the memory model named the chat
+  title = "Recursion step by step";
+  t.emit("chat_title", { chat_id: "c1", title });
+  await expect(page.locator("#chat-title")).toHaveText("Recursion step by step");
 });
 
 test("long reference chips wrap inside the panel and clamp their text", async ({ page }) => {

@@ -9,6 +9,7 @@ import { TooltipProvider, Spinner } from "@/components/ui";
 import { Login } from "@/components/Login";
 import { Projects } from "@/components/Projects";
 import { Workspace } from "@/components/Workspace";
+import { Settings } from "@/components/Settings";
 
 export function App() {
   const route = useRoute();
@@ -31,6 +32,7 @@ export function App() {
   if (authed === null) body = <div className="flex h-full items-center justify-center"><Spinner /></div>;
   else if (route.name === "login" || !authed) body = <Login onDone={() => { setAuthed(true); go("/", { replace: true }); }} />;
   else if (route.name === "projects") body = <Projects />;
+  else if (route.name === "settings") body = <Settings />;
   else body = <Workspace route={route} />;
 
   return (
