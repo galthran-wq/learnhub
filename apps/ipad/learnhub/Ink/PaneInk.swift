@@ -351,14 +351,21 @@ final class PaneInk: NSObject, PKCanvasViewDelegate {
         refreshRender()
     }
 
-    /// S1: a drawing set while zoomed may not be drawn until the canvas re-renders; a zoom nudge forces it.
+    /// S1: a drawing set while zoomed may not be drawn until the canvas re-renders (seen in CI right after the
+    /// first assembly); a zoom and offset nudge forces it. Twice, since the first can land before PencilKit's own
+    /// layout pass.
     func refreshRender() {
-        DispatchQueue.main.async { [weak self] in
-            guard let self, !self.isDrawing else { return }
-            let z = self.canvas.zoomScale
-            self.canvas.zoomScale = z * 1.001
-            self.canvas.zoomScale = z
-            self.sync()
+        for delay in [0.0, 0.08, 0.35] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                guard let self, !self.isDrawing, self.container.window != nil else { return }
+                let z = self.canvas.zoomScale, o = self.canvas.contentOffset
+                self.canvas.zoomScale = z * 1.001
+                self.canvas.contentOffset = CGPoint(x: o.x, y: o.y + 0.5)
+                self.canvas.zoomScale = z
+                self.canvas.setNeedsLayout()
+                self.canvas.layoutIfNeeded()
+                self.sync()
+            }
         }
     }
 

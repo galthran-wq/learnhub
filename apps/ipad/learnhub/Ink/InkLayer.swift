@@ -20,7 +20,9 @@ final class InkLayer {
     let store: InkStore
     private(set) var drawing = PKDrawing()
     /// Book page size in pt (from the layout); the PNG covers [0, 0, w, h].
-    var pageSize: CGSize?
+    var pageSize: CGSize? {
+        didSet { if let p = pageSize { let r = CGSize(width: (p.width * 100).rounded() / 100, height: (p.height * 100).rounded() / 100); if r != p { pageSize = r } } }
+    }
     private(set) var dirty = false
     private var uploadWork: DispatchWorkItem?
     private var observers: [ObjectIdentifier: (InkLayer) -> Void] = [:]
