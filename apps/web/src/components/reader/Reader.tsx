@@ -55,6 +55,7 @@ export function Reader({ pane, project, source, active = true }: Props) {
   const [doc, setDoc] = useState<SourceDoc | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [zoom, setZoomState] = useState(1);
+  const [span, setSpan] = useState(1); // a zoom-out gesture's smallest scale so far (bucketed): widens the window
   const [fit, setFit] = useState<FitKind | null>("width");
   const [scroll, setScroll] = useState({ top: 0, height: 800, width: 900 });
   const [side, setSide] = useState<null | "toc" | "highlights">(null);
@@ -227,6 +228,9 @@ export function Reader({ pane, project, source, active = true }: Props) {
   // bitmap stays stretched until the sharp one is ready) and the anchor point is put back under the pointer.
   const zg = useRef<{ f: number; a: Anchor; fit?: FitKind; timer?: ReturnType<typeof setTimeout> } | null>(null);
   const commitAnchor = useRef<(Anchor & { zoom: number }) | null>(null);
+  // fingers still on the glass (a touch pinch, Safari's gesture events, the shell's pinch): no commit until they lift,
+  // even when they hold still (a commit mid-gesture re-renders every page and re-lays the ink out under the fingers)
+  const held = useRef({ on: false, at: 0 });
   const anchorAt = useCallback((cx?: number, cy?: number): Anchor | null => {
     const el = scroller.current, g = gRef.current, dd = docRef.current;
     if (!el || !g || !dd || !g.rows.length) return null;
@@ -242,6 +246,8 @@ export function Reader({ pane, project, source, active = true }: Props) {
   const previewZoom = useCallback((f: number, a: Anchor, animate: boolean) => {
     const cur = zg.current ?? (zg.current = { f: 1, a });
     cur.f = Math.min(4, Math.max(0.3, zoomRef.current * f)) / zoomRef.current;
+    // zooming out: mount the pages coming into view before they show (buckets, so a gesture re-renders a few times)
+    if (cur.f < 0.95) { const b = Math.pow(0.8, Math.ceil(Math.log(cur.f) / Math.log(0.8))); setSpan((s) => (b < s ? b : s)); }
     const L = layer.current?.style;
     if (L) {
       L.transition = animate ? "transform .16s cubic-bezier(.2,.7,.3,1)" : "none";
@@ -253,11 +259,15 @@ export function Reader({ pane, project, source, active = true }: Props) {
   }, []);
   const commitZoom = useCallback(() => {
     const g = zg.current, el = scroller.current;
+    // held: wait for the lift (a lost end event gives up after 4 s without a gesture step)
+    if (g && held.current.on && performance.now() - held.current.at < 4000) { g.timer = setTimeout(commitZoom, 150); return; }
+    held.current.on = false;
     zg.current = null;
     if (!g || !el) { clearTransform(); return; }
     const f = fitRef.current;
     const z = Math.round(Math.min(4, Math.max(0.3, g.fit ? f.fitFor(el.clientWidth, el.clientHeight, f.twoFor(f.autoTwo), g.fit) : zoomRef.current * g.f)) * 1000) / 1000;
     setFit(g.fit ?? null);
+    setSpan(1);
     if (Math.abs(z - zoomRef.current) < 0.002) { clearTransform(); return; }
     commitAnchor.current = { ...g.a, zoom: z };
     zoomRef.current = z;
@@ -269,9 +279,16 @@ export function Reader({ pane, project, source, active = true }: Props) {
     const a = zg.current?.a ?? anchorAt(cx, cy);
     if (!a) return;
     previewZoom((zg.current?.f ?? 1) * f, a, false);
+    held.current.at = performance.now();
     clearTimeout(zg.current!.timer);
     zg.current!.timer = setTimeout(commitZoom, 150);
   }, [anchorAt, previewZoom, commitZoom]);
+  /** A pinch's fingers went down (true) or lifted (false). */
+  const holdZoom = useCallback((on: boolean) => {
+    held.current = { on, at: performance.now() };
+    const g = zg.current;
+    if (!on && g) { clearTimeout(g.timer); g.timer = setTimeout(commitZoom, 100); }
+  }, [commitZoom]);
   /** A zoom step (⌘±, the View menu): animated, then committed; `fit` zooms to fit width or page. */
   const stepZoom = useCallback((f: number, fitKind?: FitKind) => {
     const el = scroller.current;
@@ -305,12 +322,12 @@ export function Reader({ pane, project, source, active = true }: Props) {
       gestureZoom(Math.exp(-d * 0.006), e.clientX, e.clientY);
     };
     let gBase = 1;
-    const gStart = (e: Event) => { e.preventDefault(); gBase = 1; };
+    const gStart = (e: Event) => { e.preventDefault(); gBase = 1; holdZoom(true); };
     const gChange = (e: Event) => { e.preventDefault(); const sc = (e as unknown as { scale: number; clientX: number; clientY: number }); gestureZoom(sc.scale / gBase, sc.clientX, sc.clientY); gBase = sc.scale; };
-    const gEnd = (e: Event) => e.preventDefault();
+    const gEnd = (e: Event) => { e.preventDefault(); holdZoom(false); };
     let pinch: { d: number } | null = null;
     const dist = (t: TouchList) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
-    const tStart = (e: TouchEvent) => { if (e.touches.length === 2) pinch = { d: dist(e.touches) }; };
+    const tStart = (e: TouchEvent) => { if (e.touches.length === 2) { pinch = { d: dist(e.touches) }; holdZoom(true); } };
     const tMove = (e: TouchEvent) => {
       if (!pinch || e.touches.length !== 2) return;
       e.preventDefault();
@@ -318,7 +335,7 @@ export function Reader({ pane, project, source, active = true }: Props) {
       gestureZoom(d / pinch.d, (e.touches[0].clientX + e.touches[1].clientX) / 2, (e.touches[0].clientY + e.touches[1].clientY) / 2);
       pinch.d = d;
     };
-    const tEnd = (e: TouchEvent) => { if (e.touches.length < 2) pinch = null; };
+    const tEnd = (e: TouchEvent) => { if (e.touches.length < 2 && pinch) { pinch = null; holdZoom(false); } };
     el.addEventListener("wheel", wheel, { passive: false });
     el.addEventListener("gesturestart", gStart as EventListener);
     el.addEventListener("gesturechange", gChange as EventListener);
@@ -326,11 +343,12 @@ export function Reader({ pane, project, source, active = true }: Props) {
     el.addEventListener("touchstart", tStart, { passive: true });
     el.addEventListener("touchmove", tMove, { passive: false });
     el.addEventListener("touchend", tEnd, { passive: true });
+    el.addEventListener("touchcancel", tEnd, { passive: true });
     return () => {
       el.removeEventListener("wheel", wheel); el.removeEventListener("gesturestart", gStart as EventListener); el.removeEventListener("gesturechange", gChange as EventListener);
-      el.removeEventListener("gestureend", gEnd as EventListener); el.removeEventListener("touchstart", tStart); el.removeEventListener("touchmove", tMove); el.removeEventListener("touchend", tEnd);
+      el.removeEventListener("gestureend", gEnd as EventListener); el.removeEventListener("touchstart", tStart); el.removeEventListener("touchmove", tMove); el.removeEventListener("touchend", tEnd); el.removeEventListener("touchcancel", tEnd);
     };
-  }, [doc, gestureZoom]);
+  }, [doc, gestureZoom, holdZoom]);
 
   // ---------------------------------------------------------------- the capsule (shown on demand)
   const chromeT = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -402,13 +420,30 @@ export function Reader({ pane, project, source, active = true }: Props) {
     return () => clearTimeout(t);
   }, [active, doc, scroll.top, zoom, prow, prefs]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const curRow = !G ? 0 : pagesMode ? Math.min(prow, G.rows.length - 1) : rowAt(G, scroll.top + scroll.height / 3);
-  const visible = useMemo(() => {
-    if (!G) return [] as number[];
-    if (pagesMode) return G.rows[curRow] ?? [];
-    const first = rowAt(G, Math.max(0, scroll.top - scroll.height)), last = rowAt(G, scroll.top + 2 * scroll.height);
-    return G.rows.slice(first, last + 1).flat();
-  }, [G, pagesMode, curRow, scroll]);
+  // The scroll position this render will show. Right after a zoom commit or a re-layout with a position to restore,
+  // `scroll` still holds the old offset (the layout effect moves the scroller after this render): computing the
+  // virtual window from it would unmount the pages on screen and mount others, and the remounted pages would blank
+  // until pdf.js renders them again (the zoom-out "blink").
+  const viewTop = (() => {
+    if (!G || !doc || pagesMode) return scroll.top;
+    const clampTop = (v: number) => Math.max(0, Math.min(v, G.height - scroll.height));
+    const ca = commitAnchor.current;
+    if (ca && Math.abs(ca.zoom - zoom) <= 0.0005) return clampTop(G.tops[ca.n - 1] + ca.fy * doc.sizes[ca.n - 1].h * zoom - ca.y);
+    const p = pending.current;
+    if (p && p.page >= 1 && p.page <= doc.numPages) return clampTop(p.y !== undefined ? G.tops[p.page - 1] + p.y * zoom - scroll.height / 3 : G.tops[p.page - 1] - 8);
+    return scroll.top;
+  })();
+  const curRow = !G ? 0 : pagesMode ? Math.min(prow, G.rows.length - 1) : rowAt(G, viewTop + scroll.height / 3);
+  // the virtual window: a viewport above, two below. While a zoom-out gesture shrinks the page layer (a transform,
+  // `span` < 1), it widens so every page the shrunken layer brings into view is there (as a thumbnail: `lowRes`).
+  const { visible, settled } = useMemo(() => {
+    if (!G) return { visible: [] as number[], settled: new Set<number>() };
+    if (pagesMode) { const r = G.rows[curRow] ?? []; return { visible: r, settled: new Set(r) }; }
+    const rows = (a: number, b: number) => G.rows.slice(rowAt(G, Math.max(0, a)), rowAt(G, b) + 1).flat();
+    const core = rows(viewTop - scroll.height, viewTop + 2 * scroll.height);
+    const m = scroll.height / Math.min(1, span);
+    return { visible: span < 1 ? rows(viewTop - m, viewTop + scroll.height + m) : core, settled: new Set(core) };
+  }, [G, pagesMode, curRow, viewTop, scroll.height, span]);
   const curPage = G?.rows[curRow]?.[0] ?? 1;
   const curPageRef = useRef(curPage); curPageRef.current = curPage;
 
@@ -932,12 +967,31 @@ export function Reader({ pane, project, source, active = true }: Props) {
     for (let n = first; n <= last; n++) rects.push(round(ox + g.lefts[n - 1] * k), round(oy + g.tops[n - 1] * k), round(dd.sizes[n - 1].w * z * k), round(dd.sizes[n - 1].h * z * k));
     return { id: inkId, project, ...port, scale: round(z * k * 1e4) / 1e4, zoomable: true, pages: { prefix: `ink/${id}/`, first, rects }, surfaces: [], shas: inkShas };
   }, [G, zoom, active, prow, prefs.nav, inkShas, doc]);
+  // tests (lib/probe): every page's rect in viewport px, laid out or not, through a zoom gesture's transform
+  useEffect(() => {
+    const el = scroller.current as (HTMLDivElement & { lhLayout?: () => { n: number; rect: number[] }[] }) | null;
+    if (!el) return;
+    el.lhLayout = () => {
+      const g = gRef.current, dd = docRef.current, L = el.querySelector<HTMLElement>("[data-page-layer]");
+      if (!g || !dd || !L) return [];
+      const lr = L.getBoundingClientRect(), k = L.offsetWidth ? lr.width / L.offsetWidth : 1, z = zoomRef.current;
+      const shown = navRef.current === "pages" ? g.rows[Math.min(prowRef.current, g.rows.length - 1)] ?? [] : null;
+      const out: { n: number; rect: number[] }[] = [];
+      for (let n = 1; n <= dd.numPages; n++) {
+        if (shown && !shown.includes(n)) continue;
+        out.push({ n, rect: [lr.left + g.lefts[n - 1] * k, lr.top + g.tops[n - 1] * k, dd.sizes[n - 1].w * z * k, dd.sizes[n - 1].h * z * k] });
+      }
+      return out;
+    };
+    return () => { delete el.lhLayout; };
+  }, [doc]);
   // the shell's ink_pinch goes through the same smooth zoom as a touch pinch
   const pinchLast = useRef(1);
   usePinch(inkId, (phase, scale, x, y) => {
-    if (phase === "begin") pinchLast.current = 1;
+    if (phase === "begin") { pinchLast.current = 1; holdZoom(true); }
     gestureZoom(scale / pinchLast.current, x, y);
     pinchLast.current = scale;
+    if (phase === "end") holdZoom(false);
   });
   // ---------------------------------------------------------------- keys (the focused reader): G C V B T / Alt+← ⌘± ⌘0
   const keyRef = useRef<(e: KeyboardEvent) => void>(() => {});
@@ -1117,7 +1171,7 @@ export function Reader({ pane, project, source, active = true }: Props) {
           {error ? <div className="p-8 text-center text-ui text-red-700">Could not open the PDF: {error}</div> : !doc ? <div className="flex h-full items-center justify-center"><Spinner /></div> : (
             <div ref={layer} data-page-layer className="relative will-change-transform" style={{ height: total, width: contentW }} onMouseMove={onGutterMove} onMouseLeave={() => setGhost(null)}>
               {visible.map((n) => (
-                <PageView key={n} doc={doc} n={n} zoom={zoom} top={tops[n - 1]} left={pageLeft(n)} inkUrl={inkByPage.get(n)}
+                <PageView key={n} doc={doc} n={n} zoom={zoom} top={tops[n - 1]} left={pageLeft(n)} inkUrl={inkByPage.get(n)} lowRes={!settled.has(n)}
                   onClick={onPageClick} onMove={onPageMove} onLeave={() => setHover(null)}>
                   {bookmarks.includes(n) && <Bookmark data-ribbon={n} className="pointer-events-none absolute -top-0.5 right-[22px] z-[6] size-[22px] fill-accent text-accent" />}
                   <PageOverlay n={n} zoom={zoom} w={doc.sizes[n - 1].w * zoom} h={doc.sizes[n - 1].h * zoom} narrow={narrow} side={G?.sides[n - 1] ?? "right"} room={roomOf(n)}

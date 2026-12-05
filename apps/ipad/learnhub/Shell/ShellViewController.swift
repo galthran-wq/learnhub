@@ -40,6 +40,7 @@ final class ShellViewController: UIViewController, WKNavigationDelegate, WKUIDel
     let inkStatus = UILabel()
     let dbgField = UITextField()
     var tracker: FrameTracker?
+    var pixelWatch: PixelWatch?
 
     init(api: API, outbox: Outbox, transport: APIOutboxTransport) {
         self.api = api

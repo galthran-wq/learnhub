@@ -84,6 +84,15 @@ final class PaneInk: NSObject, PKCanvasViewDelegate {
     let container = PaneInkView()
     let canvas = PKCanvasView()
     private(set) var report: InkScrollerReport
+    /// The report the canvas's drawing was assembled for: each layer's strokes sit at its surface's origin in it
+    /// (content px / scale). Every drawing <-> layer conversion goes through it.
+    private(set) var asm: InkScrollerReport
+    /// A report that is `asm` scaled about a point (a zoom gesture's CSS transform on the page layer, or any zoom of
+    /// a lone page) moves the canvas instead of re-assembling it: zoomScale is the new scale and the canvas content is
+    /// shifted by this many px. Setting a new drawing makes PencilKit drop its rendered tiles and draw them again;
+    /// doing that on every step of a zoom-out gesture left the ink blank while the gesture ran.
+    private(set) var shift: CGPoint = .zero
+    private(set) var rescaleCount = 0
     private var pending: InkScrollerReport?
     private var pendingTicks = 0
     private var pendingSince = Date()
@@ -104,6 +113,7 @@ final class PaneInk: NSObject, PKCanvasViewDelegate {
         self.controller = controller
         id = report.id
         self.report = report
+        asm = report
         super.init()
         container.clipsToBounds = true
         container.backgroundColor = .clear
@@ -210,9 +220,16 @@ final class PaneInk: NSObject, PKCanvasViewDelegate {
         report = r
         layoutFrame()
         let z = r.scale
+        var moved = force || old.scale != r.scale || old.surfaces != r.surfaces
+        if moved, !force, let t = uniformShift(r) {
+            shift = t   // the same layout, scaled and moved: zoom the canvas, keep its drawing and tiles
+            moved = false
+            rescaleCount += 1
+        } else if moved {
+            shift = .zero   // assembled below, at this report's origins
+        }
         if abs(canvas.zoomScale - z) > 1e-6 { canvas.zoomScale = z }
-        let size = CGSize(width: max(r.content.width, r.rect.width), height: max(r.content.height, r.rect.height))
-        if canvas.contentSize != size { canvas.contentSize = size }
+        updateContentSize()
         sync()
         // layers: observe the ones laid out here; make the ones with ink exist
         let layers = currentLayers(create: true)
@@ -227,10 +244,41 @@ final class PaneInk: NSObject, PKCanvasViewDelegate {
                 controller.layers.layer(r.project, s.layer).sync(remote: shas[s.layer])
             }
         }
-        let moved = force || old.scale != r.scale || old.surfaces != r.surfaces
         if moved { assemble() }
         appliedSeq += 1
         controller.paneApplied(self)
+    }
+
+    /// If `r` lays the surfaces of `asm` out scaled by r.scale / asm.scale and translated by one vector, that
+    /// vector (content px); nil when anything else changed.
+    func uniformShift(_ r: InkScrollerReport) -> CGPoint? {
+        guard !AppConfig.inkNoRescale, !r.surfaces.isEmpty, r.surfaces.count == asm.surfaces.count else { return nil }
+        let m = r.scale / asm.scale
+        var t: CGPoint?
+        for (a, b) in zip(asm.surfaces, r.surfaces) {
+            guard a.layer == b.layer, abs(b.rect.width - a.rect.width * m) < 0.75, abs(b.rect.height - a.rect.height * m) < 0.75 else { return nil }
+            let tt = CGPoint(x: b.rect.minX - a.rect.minX * m, y: b.rect.minY - a.rect.minY * m)
+            if let t0 = t {
+                if abs(t0.x - tt.x) > 0.5 || abs(t0.y - tt.y) > 0.5 { return nil }
+            } else {
+                t = tt
+            }
+        }
+        return t
+    }
+
+    /// The canvas content covers the scrollport, the scroller's content and every surface (zoomed canvas px).
+    private func updateContentSize() {
+        let r = report
+        var w = max(r.content.width - shift.x, r.rect.width), h = max(r.content.height - shift.y, r.rect.height)
+        for s in r.surfaces { w = max(w, s.rect.maxX - shift.x); h = max(h, s.rect.maxY - shift.y) }
+        let size = CGSize(width: ceil(w), height: ceil(h))
+        if canvas.contentSize != size { canvas.contentSize = size }
+    }
+
+    /// Where a layer's strokes start in canvas (drawing) coordinates.
+    func origin(_ layer: String) -> CGPoint? {
+        asm.surfaces.first { $0.layer == layer }.map { asm.origin($0) }
     }
 
     /// The container covers the scrollport, in the host view's coordinates.
@@ -291,7 +339,8 @@ final class PaneInk: NSObject, PKCanvasViewDelegate {
     /// Copies the scroller's offset onto the canvas. Called synchronously from KVO, in the same run-loop turn and
     /// Core Animation transaction as the scroll change itself.
     func sync() {
-        let off = scrollView?.contentOffset ?? report.scroll
+        let o = scrollView?.contentOffset ?? report.scroll
+        let off = CGPoint(x: o.x - shift.x, y: o.y - shift.y)
         if canvas.contentOffset != off { canvas.contentOffset = off }
         syncCount += 1
     }
@@ -328,9 +377,15 @@ final class PaneInk: NSObject, PKCanvasViewDelegate {
         var strokes: [PKStroke] = []
         assembled = [:]
         layerSigs = [:]
+        if asm != report || shift != .zero {
+            asm = report
+            shift = .zero
+            updateContentSize()
+            sync()
+        }
         for s in report.surfaces {
             guard let l = controller.layers.existing(report.project, s.layer), !l.isEmpty else { continue }
-            let o = report.origin(s)
+            let o = asm.origin(s)
             let t = CGAffineTransform(translationX: o.x, y: o.y)
             var sigs: [StrokeSig] = []
             for var st in l.drawing.strokes {
@@ -396,8 +451,7 @@ final class PaneInk: NSObject, PKCanvasViewDelegate {
         for name in Set(byLayer.keys).union(layerSigs.keys) {
             let new = sigs[name] ?? []
             guard new != (layerSigs[name] ?? []) else { continue }
-            guard let s = report.surfaces.first(where: { $0.layer == name }) else { continue }
-            let o = report.origin(s)
+            guard let s = report.surfaces.first(where: { $0.layer == name }), let o = origin(name) else { continue }
             let back = CGAffineTransform(translationX: -o.x, y: -o.y)
             let strokes = (byLayer[name] ?? []).map { st -> PKStroke in var c = st; c.transform = c.transform.concatenating(back); return c }
             let l = controller.layers.layer(report.project, name)
@@ -422,7 +476,7 @@ final class PaneInk: NSObject, PKCanvasViewDelegate {
         let c = CGPoint(x: b.midX, y: b.midY)
         var best: (InkScrollerReport.Surface, CGFloat)?
         for s in report.surfaces {
-            let o = report.origin(s)
+            guard let o = origin(s.layer) else { continue }
             let r = CGRect(origin: o, size: CGSize(width: s.rect.width / report.scale, height: s.rect.height / report.scale))
             if r.contains(c) { return s }
             let dx = max(r.minX - c.x, 0, c.x - r.maxX), dy = max(r.minY - c.y, 0, c.y - r.maxY)
@@ -439,8 +493,8 @@ final class PaneInk: NSObject, PKCanvasViewDelegate {
 
     /// A layer rect (layer pt) → window, through the ink canvas.
     func canvasToWindow(_ layer: String, _ r: CGRect) -> CGRect {
-        guard let s = report.surfaces.first(where: { $0.layer == layer }) else { return .null }
-        let o = report.origin(s), z = canvas.zoomScale
+        guard report.surfaces.contains(where: { $0.layer == layer }), let o = origin(layer) else { return .null }
+        let z = canvas.zoomScale
         // a scroll view's own coordinates are its content's (bounds.origin = contentOffset)
         return canvas.convert(CGRect(x: (o.x + r.minX) * z, y: (o.y + r.minY) * z, width: r.width * z, height: r.height * z), to: nil)
     }

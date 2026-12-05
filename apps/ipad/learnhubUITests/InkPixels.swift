@@ -59,6 +59,49 @@ struct Pixels {
                     centroid: CGPoint(x: sx / Double(n) / s, y: sy / Double(n) / s), n: n)
     }
 
+    /// Connected regions of pixels matching `pred` inside `region` (window pt), sampled every `step` px (4-neighbour),
+    /// with at least `minSamples` samples: bounding box and centroid in window pt.
+    func components(_ region: CGRect, step: Int = 2, minSamples: Int = 6, _ pred: (Int, Int, Int) -> Bool) -> [Blob] {
+        let s = scale
+        let x0 = max(0, Int(region.minX * s)), x1 = min(w, Int(region.maxX * s))
+        let y0 = max(0, Int(region.minY * s)), y1 = min(h, Int(region.maxY * s))
+        guard x0 < x1, y0 < y1 else { return [] }
+        let gw = (x1 - x0 + step - 1) / step, gh = (y1 - y0 + step - 1) / step
+        var mask = [Bool](repeating: false, count: gw * gh)
+        for gy in 0..<gh {
+            for gx in 0..<gw {
+                let i = ((y0 + gy * step) * w + (x0 + gx * step)) * 4
+                mask[gy * gw + gx] = pred(Int(data[i]), Int(data[i + 1]), Int(data[i + 2]))
+            }
+        }
+        var seen = [Bool](repeating: false, count: gw * gh)
+        var out: [Blob] = []
+        var stack: [Int] = []
+        for start in 0..<(gw * gh) where mask[start] && !seen[start] {
+            seen[start] = true
+            stack.append(start)
+            var n = 0, mnx = Int.max, mny = Int.max, mxx = -1, mxy = -1
+            var sx = 0.0, sy = 0.0
+            while let k = stack.popLast() {
+                let gx = k % gw, gy = k / gw
+                n += 1; sx += Double(gx); sy += Double(gy)
+                mnx = min(mnx, gx); mxx = max(mxx, gx); mny = min(mny, gy); mxy = max(mxy, gy)
+                for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                    let nx = gx + dx, ny = gy + dy
+                    guard nx >= 0, ny >= 0, nx < gw, ny < gh else { continue }
+                    let j = ny * gw + nx
+                    if mask[j] && !seen[j] { seen[j] = true; stack.append(j) }
+                }
+            }
+            guard n >= minSamples else { continue }
+            let st = CGFloat(step)
+            out.append(Blob(bbox: CGRect(x: (CGFloat(x0) + CGFloat(mnx) * st) / s, y: (CGFloat(y0) + CGFloat(mny) * st) / s,
+                                         width: CGFloat(mxx - mnx + 1) * st / s, height: CGFloat(mxy - mny + 1) * st / s),
+                            centroid: CGPoint(x: (CGFloat(x0) + CGFloat(sx / Double(n)) * st + 0.5) / s, y: (CGFloat(y0) + CGFloat(sy / Double(n)) * st + 0.5) / s), n: n))
+        }
+        return out
+    }
+
     /// Edge sharpness of a horizontal stroke: along the column at window x, from `y0` to `y1` (pt), the number of
     /// pixels on the top edge whose "magenta-ness" (255 − green) is between 10 % and 90 % of the peak.
     func edgeRamp(x: CGFloat, y0: CGFloat, y1: CGFloat) -> (ramp: Int, peak: Int)? {

@@ -278,6 +278,202 @@ final class InkTests: AppUITestCase {
         debug("split")
     }
 
+    // MARK: 4. zooming out: every page on screen painted, its ink there and on it, during and after the gesture
+
+    func test4_ZoomOutKeepsEveryPageAndItsInk() throws {
+        try zoomOutRun(strict: true)
+    }
+
+    /// The same run with the previous ink path (every zoom step re-assembled the canvas): measured, not asserted.
+    func test5_ZoomOutWithTheOldInkPathForComparison() throws {
+        try zoomOutRun(strict: false, extra: ["-inkNoRescale", "YES"], prefix: "5")
+    }
+
+    func zoomOutRun(strict: Bool, extra: [String] = [], prefix: String = "4") throws {
+        continueAfterFailure = true
+        strictChecks = strict
+        launch(reset: true, extra: extra)
+        open("/p/ci/read/markers")
+        waitPane("reader:", minSurfaces: 8)
+        ink("tool pen")
+        ink("clear 0")
+        ink("seed 0")
+        sleep(1)
+        debug("key 0 ctrl")   // fit
+        sleep(1)
+        ink("scroll 0 1400")
+        let fit = num(ink("dump 0")["scale"])
+        measurements["\(prefix)-fit"] = Double(fit)
+        zoomRest("\(prefix)a-fit")
+
+        // 1. a held pinch out to the minimum zoom (0.3), checked at every step while the fingers are down
+        let minF = 0.3 / fit
+        heldPinch("\(prefix)b-to-min", [0.8, 0.6, 0.45, minF])
+        let zMin = num(ink("dump 0")["scale"])
+        XCTAssertEqual(zMin, 0.3, accuracy: 0.01, "at the minimum zoom")
+        zoomRest("\(prefix)c-min", minBoxes: 8)
+
+        // 2. in to half of fit
+        let half = 0.5 * fit / zMin
+        heldPinch("\(prefix)d-to-half", [1 + (half - 1) / 2, half])
+        XCTAssertEqual(num(ink("dump 0")["scale"]), 0.5 * fit, accuracy: 0.02, "at half of fit")
+        zoomRest("\(prefix)e-half", minBoxes: 6)
+
+        // 3. out again from half (pages come into view), then back to fit with Ctrl+0
+        heldPinch("\(prefix)f-half-out", [0.85, 0.7])
+        zoomRest("\(prefix)g-half-out", minBoxes: 6)
+        ink("probe start")
+        ink("pixwatch start 0")
+        debug("key 0 ctrl")
+        settle("\(prefix)h-fit")
+        zoomRest("\(prefix)h-fit")
+        probe("\(prefix)h-fit")
+        XCTAssertEqual(num(ink("dump 0")["scale"]), fit, accuracy: 0.01)
+
+        // 4. two-up spreads, then Pages mode: zoom out in each
+        debug("key v")
+        el("Two-up").tap()
+        tapAway()
+        sleep(2)
+        zoomRest("\(prefix)i-two-up")
+        heldPinch("\(prefix)j-two-up-out", [0.75, 0.5])
+        zoomRest("\(prefix)k-two-up-out", minBoxes: 8)
+        debug("key 0 ctrl")
+        sleep(1)
+        debug("key v")
+        el("Pages").tap()
+        tapAway()
+        sleep(2)
+        zoomRest("\(prefix)l-pages")
+        heldPinch("\(prefix)m-pages-out", [0.75, 0.55])
+        zoomRest("\(prefix)n-pages-out", minBoxes: 8)
+        debug("key 0 ctrl")
+        sleep(1)
+        debug("key v")
+        el("Scroll").tap()
+        el("Auto").tap()
+        tapAway()
+        ink("clear 0")
+        ink("flush")
+    }
+
+    private var strictChecks = true
+
+    /// A pinch about the pane's centre held through `scales` (checked at each, fingers down), then lifted: the
+    /// commit's frames are sampled (screenshots, and the web's per-frame blank-page probe) until it settles.
+    func heldPinch(_ label: String, _ scales: [CGFloat]) {
+        paneFrame = checkedView(ink("dump 0"))
+        ink("probe start")
+        ink("pixwatch start 0")
+        ink("pinchstep 0 begin 1")
+        for (i, s) in scales.enumerated() {
+            ink("pinchstep 0 change \(s)")
+            sleep(1)   // held still: nothing may commit while the fingers are down
+            frameCheck("\(label)-held\(i)", during: true)
+        }
+        ink("pinchstep 0 end \(scales.last ?? 1)")
+        settle(label)
+        probe(label)
+    }
+
+    /// Screenshots right after a commit, as fast as XCUITest takes them, for 1.5 s: no blank page, ink on every box.
+    func settle(_ label: String) {
+        let end = Date().addingTimeInterval(1.5)
+        var i = 0
+        while Date() < end {
+            frameCheck("\(label)-settle\(i)", during: false)
+            i += 1
+        }
+    }
+
+    /// Per frame since `probe start` / `pixwatch start`: the web's probe (frames in which a page on screen had no
+    /// painted bitmap) and the shell's pixel watch (frames in which the ink vanished from the pane's snapshot).
+    func probe(_ label: String) {
+        let w = ink("pixwatch stop 0")
+        measurements["\(label)-pixwatch"] = w
+        let p = ink("probe stop")
+        measurements["\(label)-probe"] = p
+        if strictChecks {
+            XCTAssertGreaterThan(num(p["frames"]), 10, "\(label): frames probed: \(p)")
+            XCTAssertEqual(num(p["blankFrames"]), 0, "\(label): frames with a blank page on screen: \(p)")
+            if num(w["ratioMedian"]) > 0 {   // the snapshot shows the ink (else only the screenshots check it)
+                XCTAssertEqual(num(w["inkGoneFrames"]), 0, "\(label): frames without the ink: \(w["inkGoneAt"] ?? [])")
+            }
+        }
+    }
+
+    /// Geometry-free check of one screenshot: every teal box fully in the pane has its magenta stroke under it, at the
+    /// model offset (scaled by the box's own size on screen). Works mid-gesture and mid-settle, when no layout report
+    /// can be trusted.
+    @discardableResult
+    func frameCheck(_ label: String, during: Bool) -> [String: Any] {
+        let shot = screen("ink-\(label)")
+        guard let px = Pixels(shot), let frame = paneFrame else { return [:] }
+        let view = frame.insetBy(dx: 4, dy: 4)
+        var n = 0, missing = 0, worst: CGFloat = 0, worstScreen: CGFloat = 0, minS: CGFloat = 99
+        for c in px.components(view, Pixels.teal) {
+            guard c.bbox.width > 10, c.bbox.width / max(c.bbox.height, 1) > 2.8, c.bbox.width / max(c.bbox.height, 1) < 6,
+                  view.contains(c.bbox.insetBy(dx: -3, dy: -3)), let t = px.blob(c.bbox.insetBy(dx: -3, dy: -3), Pixels.teal) else { continue }
+            let s = t.bbox.width / 90
+            let below = CGRect(x: t.bbox.minX - 12 * s, y: t.bbox.maxY + 1 * s, width: 150 * s, height: 12 * s)
+            guard view.contains(below) else { continue }
+            n += 1
+            minS = min(minS, s)
+            guard let k = px.blob(below, Pixels.magenta) else { missing += 1; continue }
+            let off = CGPoint(x: (k.centroid.x - t.centroid.x) / s, y: (k.centroid.y - t.centroid.y) / s)
+            let e = hypot(off.x - Self.model.x, off.y - Self.model.y)
+            worst = max(worst, e)
+            worstScreen = max(worstScreen, e * s)
+        }
+        let res: [String: Any] = ["boxes": n, "inkMissing": missing, "driftMax": Double(worst), "driftMaxScreen": Double(worstScreen), "minScale": Double(minS)]
+        measurements[label] = res
+        if strictChecks {
+            XCTAssertGreaterThan(n, 0, "\(label): boxes on screen")
+            XCTAssertEqual(missing, 0, "\(label): boxes without their ink: \(res)")
+            // ≤ 0.5 page pt, or 1.5 screen px where a page pt is under 3 px (box edges are found to a pixel)
+            XCTAssertLessThanOrEqual(worst, max(Self.driftTol, 0.75 / max(minS, 0.01)), "\(label): ink off its box: \(res)")
+        }
+        return res
+    }
+
+    /// The ink pane's frame (window pt) less the debug labels at the bottom, from the last dump at rest.
+    private var paneFrame: CGRect?
+
+    /// At rest: the alignment checks against the DOM (restCheck), plus every page the layout puts on screen, laid
+    /// out or not, shows its boxes (not blank) with their ink.
+    func zoomRest(_ label: String, minBoxes: Int = 1) {
+        sleep(1)
+        let d = ink("dump 0")
+        paneFrame = checkedView(d)
+        let shot = screen("ink-\(label)-rest")
+        guard let px = Pixels(shot) else { return }
+        let view = checkedView(d).insetBy(dx: 2, dy: 2)
+        var onScreen = 0, blank: [Int] = [], boxes = 0
+        for p in d["layout"] as? [[String: Any]] ?? [] {
+            let f = rect(p["win"])
+            guard !f.isNull, f.intersection(view).height > 20 else { continue }
+            onScreen += 1
+            let s = f.width / 612
+            var seen = 0, want = 0
+            for b in Self.boxes {
+                let r = CGRect(x: f.minX + b.minX * s, y: f.minY + b.minY * s, width: b.width * s, height: b.height * s)
+                guard view.contains(r.insetBy(dx: -3, dy: -3)) else { continue }
+                want += 1
+                if px.blob(r.insetBy(dx: -3, dy: -3), Pixels.teal) != nil { seen += 1 }
+            }
+            boxes += want
+            if want > 0 && seen == 0 { blank.append(p["n"] as? Int ?? 0) }
+        }
+        measurements["\(label)-pages"] = ["onScreen": onScreen, "blank": blank, "boxes": boxes, "scale": d["scale"] ?? 0, "shift": d["shift"] ?? [], "assembles": d["assembles"] ?? 0, "rescales": d["rescales"] ?? 0] as [String: Any]
+        if strictChecks {
+            XCTAssertTrue(blank.isEmpty, "\(label): blank pages on screen: \(blank)")
+            restCheck(label, minPages: minBoxes)
+        } else {
+            check(shot, d, label: label, atRest: true, minPairs: 0)
+        }
+        frameCheck("\(label)-frame", during: false)
+    }
+
     // MARK: checks
 
     /// The DOM page rects (window pt) and the strokes of a dump.
@@ -340,6 +536,7 @@ final class InkTests: AppUITestCase {
         measurements[label] = res
         let sc = pages(d).first?.s ?? 1
         let driftTol = max(Self.driftTol, 0.75 / sc), absTol = max(Self.absTol, 1.25 / sc)   // ≤ 1.5 / 2.5 screen px
+        guard strictChecks else { return res }
         XCTAssertGreaterThanOrEqual(n, minPairs, "\(label): box/ink pairs found", file: file, line: line)
         XCTAssertLessThanOrEqual(worst, driftTol, "\(label): ink drifted from the page by \(worst) pt", file: file, line: line)
         if atRest {

@@ -246,6 +246,9 @@ function dom(id: string) {
     });
     note = { rect: r4v(wrap), zoom: round(wrap.width / 720 * 1e4) / 1e4, markers: loaded ? markers : [] };
   }
-  return { pages, note, scroll: [el.scrollLeft, el.scrollTop], viewport: r4v(el.getBoundingClientRect()) };
+  // every page of a reader, laid out or not (a zoom gesture brings unmounted pages into view): the blank-page checks
+  const lay = (el as HTMLElement & { lhLayout?: () => { n: number; rect: number[] }[] }).lhLayout?.() ?? [];
+  const layout = lay.map((p) => ({ n: p.n, rect: p.rect.map(round) }));
+  return { pages, layout, note, scroll: [el.scrollLeft, el.scrollTop], viewport: r4v(el.getBoundingClientRect()) };
 }
 if (inkHost) window.lhInk = { report: () => collect(), reportNow: () => reportInkLayout(true), selectTo, clickAt, dom, ui: () => inkUi.get(), split: () => toggleSplit() };

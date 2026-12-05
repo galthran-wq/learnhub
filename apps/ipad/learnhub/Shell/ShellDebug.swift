@@ -154,7 +154,7 @@ extension ShellViewController: UITextFieldDelegate {
                 js("return window.lhInk.dom(id)", ["id": pane.id]) { v in
                     let markers = ((v as? [String: Any])?["note"] as? [String: Any])?["markers"] as? [[String: Any]] ?? []
                     guard let s = pane.report.surfaces.first else { return done(["error": "no note surface"]) }
-                    let o = pane.report.origin(s)
+                    guard let o = pane.origin(s.layer) else { return done(["error": "no note origin"]) }
                     var d = pane.canvas.drawing
                     for m in markers {
                         guard let r = m["rect"] as? [Double], r.count == 4 else { continue }
@@ -170,7 +170,7 @@ extension ShellViewController: UITextFieldDelegate {
             }
             var d = pane.canvas.drawing
             for s in pane.report.surfaces {
-                let o = pane.report.origin(s)
+                guard let o = pane.origin(s.layer) else { continue }
                 for b in MarkerLayout.boxes {
                     let (a, z) = MarkerLayout.stroke(under: b)
                     d.strokes.append(Self.line(from: CGPoint(x: a.x + o.x, y: a.y + o.y), to: CGPoint(x: z.x + o.x, y: z.y + o.y), width: w))
@@ -214,6 +214,30 @@ extension ShellViewController: UITextFieldDelegate {
             for i in 1...steps { after(Double(i) * 0.05) { e("change", 1 + (scale - 1) * Double(i) / Double(steps)) } }
             after(Double(steps + 1) * 0.05) { e("end", scale) }
             after(2.0) { done(["scale": Double(pane.report.scale)]) }
+        case "pinchstep":
+            // one step of a held pinch about the pane's centre: `pinchstep 0 begin`, `… change 0.6`, `… end 0.6`
+            guard let pane = findPane(arg(1)) else { return done(["error": "no pane"]) }
+            let phase = arg(2) ?? "change", scale = Double(arg(3) ?? "1") ?? 1
+            let c = CGPoint(x: pane.report.rect.midX, y: pane.report.rect.midY)
+            bridge.emit("ink_pinch", ["scroller": pane.id, "phase": phase, "scale": scale, "x": Double(c.x), "y": Double(c.y)])
+            after(phase == "end" ? 0.05 : 0.4) { done(["scale": Double(pane.report.scale), "shift": [Double(pane.shift.x), Double(pane.shift.y)]]) }
+        case "pixwatch":
+            // per frame, what the pane shows (a window snapshot): teal (marker boxes) and magenta (seeded ink) pixels
+            guard let pane = findPane(arg(2)) else { return done(["error": "no pane"]) }
+            if arg(1) == "stop" {
+                let r = pixelWatch?.stop() ?? ["error": "not watching"]
+                pixelWatch = nil
+                return done(r)
+            }
+            pixelWatch?.stop()
+            let rect = pane.container.convert(pane.container.bounds, to: nil)
+            pixelWatch = PixelWatch(window: view.window, rect: CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: max(0, rect.height - 40)))
+            pixelWatch?.start()
+            done(["watching": true])
+        case "probe":
+            // the web's blank-page probe (lib/probe): `probe start`, `probe stop`, `probe now`
+            let f = arg(1) == "stop" ? "stop()" : arg(1) == "now" ? "blankPages()" : "start()"
+            js("return window.lhProbe ? window.lhProbe.\(f) : {error: 'no probe'}") { v in done((v as? [String: Any]) ?? ["result": v ?? NSNull()]) }
         case "tool":
             let name = arg(1) ?? "pen"
             ink.setTool(["tool": name])
@@ -298,7 +322,8 @@ extension ShellViewController: UITextFieldDelegate {
                                     "tapTypes": ink.pencilTap.allowedTouchTypes.map(\.intValue), "selectTypes": ink.pencilSelect.allowedTouchTypes.map(\.intValue),
                                     "pinchTypes": ink.pinch.allowedTouchTypes.map(\.intValue),
                                     "pencilFiltered": ink.pencilFilteredCount, "scribbleOff": ink.scribbleOff, "lasso": pane.lassoOwns,
-                                    "syncCount": pane.syncCount, "assembles": pane.assembleCount, "lastApplyDelay": pane.lastApplyDelay,
+                                    "syncCount": pane.syncCount, "assembles": pane.assembleCount, "rescales": pane.rescaleCount, "lastApplyDelay": pane.lastApplyDelay,
+                                    "shift": [Double(pane.shift.x), Double(pane.shift.y)],
                                     "occluders": ink.occluders.count]
             // the DOM's pages and note in window pt, next to where the ink canvas puts the same layer rects
             var pages: [[String: Any]] = []
@@ -318,6 +343,10 @@ extension ShellViewController: UITextFieldDelegate {
                 pages.append(e)
             }
             d["pages"] = pages
+            d["layout"] = (dom["layout"] as? [[String: Any]] ?? []).compactMap { p -> [String: Any]? in
+                guard let n = p["n"] as? Int, let rect = p["rect"] as? [Double] else { return nil }
+                return ["n": n, "win": self.r(self.viewportToWindow(rect))]
+            }
             if let note = dom["note"] as? [String: Any], let rect = note["rect"] as? [Double], let s = pane.report.surfaces.first {
                 let domWin = viewportToWindow(rect)
                 let z = pane.report.scale
@@ -398,5 +427,71 @@ final class FrameTracker: NSObject {
         link?.invalidate()
         link = nil
         return ["frames": frames, "moving": moving, "maxDiff": Double(maxDiff), "maxSpeed": Double(maxSpeed)]
+    }
+}
+
+/// Samples what a rect of the window shows on every display frame (a snapshot of what was last on screen, 1 px per
+/// pt): the teal pixels of the marker boxes and the magenta pixels of the seeded ink. A frame where the pages blank
+/// loses its teal; a frame where the ink is gone loses its magenta while the teal stays.
+@MainActor
+final class PixelWatch: NSObject {
+    weak var window: UIWindow?
+    let rect: CGRect
+    private var link: CADisplayLink?
+    private var t0: CFTimeInterval = 0
+    private var samples: [(t: Double, teal: Int, magenta: Int)] = []
+
+    init(window: UIWindow?, rect: CGRect) {
+        self.window = window
+        self.rect = rect
+    }
+
+    func start() {
+        let l = CADisplayLink(target: self, selector: #selector(step(_:)))
+        l.add(to: .main, forMode: .common)
+        link = l
+    }
+
+    @objc private func step(_ l: CADisplayLink) {
+        guard let window, rect.width >= 1, rect.height >= 1 else { return }
+        if t0 == 0 { t0 = l.timestamp }
+        let w = Int(rect.width), h = Int(rect.height)
+        var buf = [UInt8](repeating: 0, count: w * h * 4)
+        let ok: Bool = buf.withUnsafeMutableBytes { p in
+            guard let ctx = CGContext(data: p.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                      space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+            ctx.translateBy(x: 0, y: CGFloat(h))
+            ctx.scaleBy(x: 1, y: -1)
+            UIGraphicsPushContext(ctx)
+            window.drawHierarchy(in: CGRect(x: -rect.minX, y: -rect.minY, width: window.bounds.width, height: window.bounds.height), afterScreenUpdates: false)
+            UIGraphicsPopContext()
+            return true
+        }
+        guard ok else { return }
+        var teal = 0, magenta = 0
+        var i = 0
+        while i < buf.count {
+            let r = Int(buf[i]), g = Int(buf[i + 1]), b = Int(buf[i + 2])
+            if r < 90 && g > 100 && b > 100 && abs(g - b) < 40 { teal += 1 } else if r > 190 && b > 190 && g < r - 50 { magenta += 1 }
+            i += 4
+        }
+        samples.append((t: l.timestamp - t0, teal: teal, magenta: magenta))
+    }
+
+    /// Per frame: teal and magenta counts; the frames whose magenta-to-teal ratio fell under half the median (ink
+    /// gone) or whose teal fell under half the median (pages gone).
+    func stop() -> [String: Any] {
+        link?.invalidate()
+        link = nil
+        let ratios = samples.filter { $0.teal > 0 }.map { Double($0.magenta) / Double($0.teal) }.sorted()
+        let tealMed = samples.map(\.teal).sorted().dropFirst(samples.count / 2).first ?? 0
+        let rMed = ratios.isEmpty ? 0 : ratios[ratios.count / 2]
+        let inkGone = samples.filter { $0.teal > tealMed / 4 && Double($0.magenta) < Double($0.teal) * rMed * 0.5 }
+        let pagesGone = samples.filter { $0.teal < tealMed / 2 }
+        return ["frames": samples.count, "tealMedian": tealMed, "ratioMedian": rMed,
+                "inkGoneFrames": inkGone.count, "pagesGoneFrames": pagesGone.count,
+                "inkGoneAt": inkGone.prefix(12).map { [($0.t * 1000).rounded(), Double($0.teal), Double($0.magenta)] },
+                "pagesGoneAt": pagesGone.prefix(12).map { [($0.t * 1000).rounded(), Double($0.teal), Double($0.magenta)] },
+                "series": samples.enumerated().filter { $0.offset % max(1, samples.count / 60) == 0 }.map { [($0.element.t * 1000).rounded(), Double($0.element.teal), Double($0.element.magenta)] }]
     }
 }

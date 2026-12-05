@@ -15,6 +15,11 @@ on:
       - "apps/web/src/**"
       - ".github/workflows/ipad.yml"
   workflow_dispatch:
+    inputs:
+      only:
+        description: "Run only these tests (xcodebuild -only-testing, comma-separated, e.g. learnhubUITests/InkTests/test4_ZoomOutKeepsEveryPageAndItsInk)"
+        required: false
+        default: ""
 
 concurrency:
   group: ipad-${{ github.ref }}
@@ -101,13 +106,18 @@ jobs:
             | xcbeautify --renderer github-actions
 
       - name: Run tests
+        env:
+          ONLY_TESTS: ${{ inputs.only }}
         run: |
           set -o pipefail
+          ONLY=""
+          IFS=, read -ra T <<< "${ONLY_TESTS:-}"
+          for t in "${T[@]}"; do [ -n "$t" ] && ONLY="$ONLY -only-testing:$t"; done
           xcodebuild test-without-building \
             -project learnhub.xcodeproj -scheme learnhub \
             -destination "id=${{ steps.sim.outputs.udid }}" \
             -derivedDataPath build/DerivedData \
-            -resultBundlePath build/TestResults.xcresult \
+            -resultBundlePath build/TestResults.xcresult $ONLY \
             | xcbeautify --renderer github-actions
 
       - name: Export screenshots and the test server's files

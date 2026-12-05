@@ -24,12 +24,13 @@ class AppUITestCase: XCTestCase {
         super.tearDown()
     }
 
-    func launch(reset: Bool = false, anyInput: Bool = false) {
+    func launch(reset: Bool = false, anyInput: Bool = false, extra: [String] = []) {
         app = XCUIApplication()
         app.launchArguments = ["-uiTest", "-serverURL", TestServer.base.absoluteString, "-deviceName", TestServer.device,
                                "-inkUploadDelay", "0.5", "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
         if reset { app.launchArguments += ["-resetState", "YES"] }
         if anyInput { app.launchArguments += ["-uiTestAnyInput", "YES"] }
+        app.launchArguments += extra
         app.launch()
     }
 

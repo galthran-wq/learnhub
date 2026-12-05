@@ -30,6 +30,8 @@ enum AppConfig {
 
     static var resetState: Bool { defaults.bool(forKey: "resetState") }
     static var anyInput: Bool { defaults.bool(forKey: "uiTestAnyInput") }
+    /// UI tests: the old behaviour (every zoom step re-assembles the ink canvas), to compare against.
+    static var inkNoRescale: Bool { defaults.bool(forKey: "inkNoRescale") }
     static var isUITest: Bool { ProcessInfo.processInfo.arguments.contains("-uiTest") }
     static var inkUploadDelay: TimeInterval {
         let v = defaults.double(forKey: "inkUploadDelay")
