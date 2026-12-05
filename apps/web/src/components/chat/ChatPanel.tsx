@@ -265,12 +265,12 @@ export function ChatPanel({ project, variant = "side", floating = false }: { pro
             {(s.tutor?.models?.length ?? 0) > 1 && <ModelPicker models={s.tutor!.models!} value={chatModel(s, id)} onChange={(m) => void setModel(m)} costs={s.tutor?.costs} />}
             <div className="flex-1" />
             {/* the voice slot (voice v2 puts its mic here) */}
-            <div data-voice-slot className="contents">
-              {v.config && !inCall && <Tip label="Voice" keys="Alt+V"><Button type="button" size="icon-sm" id="voice-call" onClick={() => void call()} aria-label="Start a voice call" className="rounded-full"><AudioLines /></Button></Tip>}
-            </div>
             {turn && <Tip label="Stop"><Button type="button" size="icon-sm" variant="outline" aria-label="Stop" id="chat-stop" onClick={() => void stop()} className="rounded-full"><Square className="!size-3 fill-current" /></Button></Tip>}
-            {/* while the tutor answers, sending adds to the question: the turn reads it at its next step */}
-            {(!turn || text.trim()) && <Button type="submit" size="icon-sm" variant={text.trim() || s.tray.length ? "default" : "subtle"} aria-label={turn ? "Add to your question" : "Send"} id="chat-send" className="rounded-full"><ArrowUp /></Button>}
+            {/* the voice slot: an empty composer shows the voice button where send would be (typing brings send back);
+                while the tutor answers, sending adds to the question: the turn reads it at its next step */}
+            {v.config && !inCall && !text.trim() && !s.tray.length
+              ? <div data-voice-slot className="contents"><Tip label="Talk with the tutor" keys="Alt+V"><Button type="button" size="icon-sm" variant="outline" id="voice-call" onClick={() => void call()} aria-label="Start a voice call" className="rounded-full"><AudioLines /></Button></Tip></div>
+              : (!turn || text.trim()) && <Button type="submit" size="icon-sm" variant={text.trim() || s.tray.length ? "default" : "subtle"} aria-label={turn ? "Add to your question" : "Send"} id="chat-send" className="rounded-full"><ArrowUp /></Button>}
           </div>
         </div>
       </form>)}

@@ -211,7 +211,7 @@ function WorkspaceInner({ route, project }: { route: Route; project: string }) {
               {/* the split's own controls, on the divider: shown on hover (always with touch) */}
               <div onPointerDown={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}
                 className={cn("absolute left-1/2 top-1/2 flex -translate-x-1/2 -translate-y-1/2 cursor-default flex-col gap-0.5 rounded-full border border-stone-200 bg-white p-0.5 shadow-md transition-opacity",
-                  handle ? "opacity-100" : coarse ? "pointer-events-none opacity-0" : "pointer-events-none opacity-0 focus-within:pointer-events-auto focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100")}>
+                  handle ? "opacity-100" : coarse ? "pointer-events-none opacity-0" : "opacity-0 focus-within:opacity-100 group-hover:opacity-100")}>
                 <Tip label="Swap sides" side="right"><button data-swap aria-label="Swap sides" onClick={swapPanes} className={cn("flex items-center justify-center rounded-full text-stone-500 hover:bg-stone-100 hover:text-stone-900", coarse ? "size-10" : "size-7")}><ArrowLeftRight className="size-3.5" /></button></Tip>
                 <Tip label={`Close split  ${keyLabel("Alt+\\")}`} side="right"><button data-close-pane aria-label="Close split" onClick={() => closePane(1 - layout.focus)} className={cn("flex items-center justify-center rounded-full text-stone-500 hover:bg-stone-100 hover:text-stone-900", coarse ? "size-10" : "size-7")}><X className="size-3.5" /></button></Tip>
               </div>

@@ -87,11 +87,11 @@ test("tutor panel: drag its left edge to resize, clamped, remembered, double-cli
   };
   await drag(-200);
   await expect.poll(async () => Math.abs((await width()) - 580)).toBeLessThan(4);
-  // the reader (fit width) reflows
-  await expect.poll(() => zoomOf(page)).not.toBe(zoom0);
   // max 60% of the window, min 320 px
   await drag(-2000);
   await expect.poll(width).toBe(Math.round(page.viewportSize()!.width * 0.6));
+  // the reader (fit width, capped at a reading measure) reflows once the pane is narrower than that
+  await expect.poll(() => zoomOf(page)).not.toBe(zoom0);
   await drag(3000);
   await expect.poll(width).toBe(320);
   await drag(-130);

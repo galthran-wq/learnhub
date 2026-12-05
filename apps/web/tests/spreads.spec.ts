@@ -312,8 +312,8 @@ test("annotation labels stay on screen and off the other page: braces and margin
     }
   };
 
-  // single page, the page against the viewer's left edge: a long brace label has ~100 px on the left
-  await open(page, 1200, 1000, `/p/${project}/read/${source}?page=1`);
+  // single page, the page against the viewer's left edge: a long brace label has ~30 px on the left
+  await open(page, 840, 1000, `/p/${project}/read/${source}?page=1`);
   await setLayout(page, { layout: "single", nav: "scroll" });
   await expect(reader(page)).toHaveAttribute("data-spread", "single");
   expect((await call("annotate", { source, items: [
@@ -332,6 +332,7 @@ test("annotation labels stay on screen and off the other page: braces and margin
   expect((await call("clear_annotations", { source })).result.ok).toBe(true);
 
   // two-up with narrow outer margins: the left page's labels stay on screen, the right page's off the left page
+  await page.setViewportSize({ width: 1200, height: 1000 });
   await setLayout(page, { layout: "two", cover: false, nav: "pages" });
   await page.locator("[data-page-input]").fill("3");
   await page.keyboard.press("Enter");

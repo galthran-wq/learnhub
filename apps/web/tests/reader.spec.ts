@@ -86,10 +86,10 @@ test("selection is a soft tint on the text only (no dark highlight over the canv
   await expect(pg.locator(".textLayer[data-ready='1']")).toBeVisible();
   // drag across several lines
   const b = (await pg.boundingBox())!;
-  await page.mouse.move(b.x + 90, b.y + 115);
+  await page.mouse.move(b.x + b.width * 0.14, b.y + b.height * 0.15);
   await page.mouse.down();
-  await page.mouse.move(b.x + 300, b.y + 200, { steps: 5 });
-  await page.mouse.move(b.x + 500, b.y + 260, { steps: 5 });
+  await page.mouse.move(b.x + b.width * 0.4, b.y + b.height * 0.25, { steps: 5 });
+  await page.mouse.move(b.x + b.width * 0.65, b.y + b.height * 0.32, { steps: 5 });
   await page.mouse.up();
   await expect(page.locator("#sel-menu")).toBeVisible();
   const look = await page.evaluate(() => {
@@ -108,6 +108,9 @@ test("selection is a soft tint on the text only (no dark highlight over the canv
 test("margin: 'Note here' creates a pinned note shown as a margin card", async ({ page }, info) => {
   await page.goto(`/p/${project}/read/${source}?page=2`);
   await page.click("[aria-label='Close tutor']"); // the margin column has room for cards when the tutor is closed
+  await openView(page);
+  await page.click("[data-view-menu] [data-layout=single]"); // the full width would make Auto go two-up
+  await page.keyboard.press("Escape");
   const pg = page.locator('.page[data-page="2"]');
   await expect(pg.locator(".textLayer[data-ready='1']")).toBeVisible();
   const b = (await pg.boundingBox())!;

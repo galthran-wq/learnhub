@@ -409,12 +409,12 @@ export default function MapView({ pane, project, path }: { pane?: Pane; project:
     ]);
   }, [api_, pane?.id, path, d.notes, d.maps, d.mapTitles]);
 
-  const tools = (
+  const renderTools = useCallback(() => (
     <div className="flex items-center gap-1" data-map-tools>
       <Tip label="Insert a diagram (Mermaid)"><Button size="icon" variant="outline" aria-label="Insert a diagram (Mermaid)" data-mermaid-btn onClick={() => setMermaidOpen(true)} className="rounded-lg shadow-none"><Workflow /></Button></Tip>
       <Tip label="Insert math (TeX)"><Button size="icon" variant="outline" aria-label="Insert math" data-math-btn onClick={() => setEditing({ id: "", tex: "$x^2$" })} className="rounded-lg shadow-none"><Sigma /></Button></Tip>
     </div>
-  );
+  ), []);
   const empty = !!scene && !hasEls;
 
   return (
@@ -423,7 +423,7 @@ export default function MapView({ pane, project, path }: { pane?: Pane; project:
       {error === "gone" && pane ? <Gone pane={pane} /> : error ? <Empty>{error}</Empty> : !initialData ? <Empty><Spinner /></Empty> : (
         <div className="excalidraw-host relative min-h-0 flex-1" ref={wrap} data-map-canvas={path} onDragOver={onDragOver} onDragLeave={() => setDropOn(false)} onDrop={onDrop} onDragEnter={onDragOver}>
           <Excalidraw key={key} initialData={initialData as any} excalidrawAPI={setApi} onChange={onChange as any} onLinkOpen={onLinkOpen as any}
-            UIOptions={{ canvasActions: { loadScene: false, export: false, saveAsImage: true, toggleTheme: false } }} renderTopRightUI={() => tools} />
+            UIOptions={{ canvasActions: { loadScene: false, export: false, saveAsImage: true, toggleTheme: false } }} renderTopRightUI={renderTools} />
           {dropOn && <div data-map-drop className="pointer-events-none absolute inset-2.5 z-[6] grid place-items-center rounded-[14px] border-2 border-dashed border-accent bg-accent/5"><span className="flex items-center gap-2 rounded-full bg-white px-3.5 py-2 font-medium text-accent-strong shadow-[var(--sh)]"><BookOpen className="size-4" />Drop to add a box linked to this passage</span></div>}
           {empty && !dropOn && <div data-map-hint className="pointer-events-none absolute left-1/2 top-1/2 z-[5] w-[min(380px,80%)] -translate-x-1/2 -translate-y-1/2 text-center text-ui leading-relaxed text-stone-500">Open a book beside this map and drag a passage onto it: you get a box linked to that passage. Or select a box and use ⌘K → Link to current page.</div>}
           {badges.map((b) => (
