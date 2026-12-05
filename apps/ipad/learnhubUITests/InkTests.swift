@@ -391,7 +391,7 @@ final class InkTests: AppUITestCase {
         let end = Date().addingTimeInterval(1.5)
         var i = 0
         while Date() < end {
-            frameCheck("\(label)-settle\(i)", during: false)
+            frameCheck("\(label)-settle\(i)", during: false, settling: true)
             i += 1
         }
     }
@@ -412,7 +412,7 @@ final class InkTests: AppUITestCase {
     /// model offset (scaled by the box's own size on screen). Works mid-gesture and mid-settle, when no layout report
     /// can be trusted.
     @discardableResult
-    func frameCheck(_ label: String, during: Bool) -> [String: Any] {
+    func frameCheck(_ label: String, during: Bool, settling: Bool = false) -> [String: Any] {
         let shot = screen("ink-\(label)")
         guard let px = Pixels(shot), let frame = paneFrame else { return [:] }
         let view = frame.insetBy(dx: 4, dy: 4)
@@ -436,7 +436,10 @@ final class InkTests: AppUITestCase {
         if strictChecks {
             XCTAssertGreaterThan(n, 0, "\(label): boxes on screen")
             XCTAssertEqual(missing, 0, "\(label): boxes without their ink: \(res)")
-            XCTAssertLessThanOrEqual(worst, Self.driftTolerance(minS), "\(label): ink off its box: \(res)")
+            // settling: the page may still be its stretched low-res bitmap, whose blurred box edges move the measured
+            // centre by a pixel or two; the rest checks that follow are strict
+            let tol = settling ? max(Self.driftTolerance(minS), 2.0 / max(minS, 0.01)) : Self.driftTolerance(minS)
+            XCTAssertLessThanOrEqual(worst, tol, "\(label): ink off its box: \(res)")
         }
         return res
     }
