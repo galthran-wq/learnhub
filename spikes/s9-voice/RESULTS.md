@@ -31,7 +31,7 @@ Date: 2026-12-05 · Plan: [research note §9](../../docs/research/2026-12-04-voi
 - **Test book:** Think Python 2e from the S3 corpus (CC BY-NC 3.0), uploaded to a preview project; never committed.
 
 ## Providers checked (2026-12-05)
-- **OpenRouter audio endpoints exist** and work with our key. `GET /api/v1/audio/transcriptions/models` lists 31 ASR models, `/audio/speech/models` 48 TTS models; non-streaming (one request per utterance / sentence). Avoiding `openai/` and `google/`:
+- **OpenRouter audio endpoints exist** and work with our key. `GET /api/v1/audio/transcriptions/models` lists 32 ASR models, `/audio/speech/models` 44 TTS models; non-streaming (one request per utterance / sentence). Avoiding `openai/` and `google/`:
   - ASR, warm latency for a 2 s clip from the VPS: Deepgram Nova-3 0.61 s, AssemblyAI Universal-3.6 0.68 s, xAI Grok STT 2.0 0.71 s, ElevenLabs Scribe v2 0.80 s, Parakeet 0.81 s, Qwen3-ASR 1.17 s. Cost $0.0001–0.0005 per 6 s (Nova-3 $0.0044/min). In the pipeline the spread was 0.4–2 s, so the worker **hedges**: Nova-3 and Grok STT in parallel, first transcript wins.
   - TTS (94 characters, time to first byte from the VPS incl. TLS): Grok Voice TTS 0.88 s / $0.0014, Kokoro 0.91 s / $0.0001, ElevenLabs Flash v2.5 1.04 s / $0.0038, Deepgram Aura-2 1.08 s / $0.0028, Voxtral TTS 2.1 s, MiniMax 3.6 s. Chosen: **Grok Voice TTS** (`eve`), measured TTFB in the pipeline 0.24–0.33 s per sentence on a warm connection.
 - **Phonic-1.1** works with our key (LiveKit plugin `livekit-plugins-phonic` 1.9.1).
