@@ -83,7 +83,7 @@ test("iPad: tap to open and switch tabs, long-press menu, touch-sized bar, float
   await page.locator('[data-palette] [data-command="view.fullscreen"]').tap();
   await expect(page.locator("#tabbar")).toHaveCount(0);
   await expect(card).toHaveCount(0);
-  await page.locator("[data-viewer]").tap({ position: { x: 30, y: 400 } });
+  await page.locator(`[data-pane="0"]`).tap({ position: { x: 30, y: 400 } });
   await expect(page.locator("[data-fs-controls]")).toHaveAttribute("data-shown", "");
   await page.locator("#fs-exit").tap();
   await expect(page.locator("#tabbar")).toBeVisible();
