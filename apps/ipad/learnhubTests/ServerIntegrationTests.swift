@@ -1,7 +1,7 @@
 import XCTest
 @testable import learnhub
 
-/// Runs the API client, outbox and live channel against the CI test server (apps/server on localhost:8000,
+/// Runs the API client and the outbox against the CI test server (apps/server on localhost:8000,
 /// seeded by testserver/seed.py). Skipped when no server is running.
 @MainActor
 final class ServerIntegrationTests: XCTestCase {
@@ -37,16 +37,6 @@ final class ServerIntegrationTests: XCTestCase {
             _ = try await wrong.deviceLogin(password: "nope", totp: "", name: "x")
             XCTFail("wrong password must fail")
         } catch let e as APIError { XCTAssertEqual(e.status, 401) }
-    }
-
-    func testPDFCacheByHash() async throws {
-        let book = try await api.source("ci", "book")
-        let sha = try XCTUnwrap(book.sha256)
-        try? FileManager.default.removeItem(at: BlobCache.shared.localURL(sha))
-        let url = try await BlobCache.shared.pdf(sha: sha, api: api)
-        XCTAssertEqual(try BlobCache.sha256(of: url), sha)
-        let again = try await BlobCache.shared.pdf(sha: sha, api: api)
-        XCTAssertEqual(url, again)
     }
 
     func testUploadSameBookAgainReturnsExisting() async throws {
@@ -90,43 +80,5 @@ final class ServerIntegrationTests: XCTestCase {
         XCTAssertEqual(recs.count, 1)
         XCTAssertEqual(recs[0]["color"] as? String, "green")
         XCTAssertEqual(o.dropped.count, 0)
-    }
-
-    func testLiveChannelHelloEventsAndClientToolReplies() async throws {
-        let me = LiveChannel(api: api, project: "ci", device: "ipad-unit-live")
-        var events: [(String, [String: Any])] = []
-        me.onEvent = { t, p in events.append((t, p)) }
-        me.onRequest = { type, payload in
-            if type == "get_view_state" { return ["source": "book", "page": 4, "visible_pages": [4]] }
-            throw BridgeFailure(code: "unknown_type", message: type)
-        }
-        var connected = false
-        me.onConnected = { connected = true }
-        me.connect()
-        await waitUntil { connected }
-        XCTAssertTrue(me.connected)
-        XCTAssertNotNil(me.connection)
-
-        // a write from someone else arrives as file_changed
-        let file = "annotations/live-\(UUID().uuidString.prefix(6)).jsonl"
-        _ = try await api.records("ci", file, ops: [["op": "add", "id": "x", "record": ["kind": "highlight"]]])
-        await waitUntil { events.contains { $0.0 == "file_changed" && ($0.1["path"] as? String) == file } }
-        XCTAssertTrue(events.contains { $0.0 == "file_changed" && ($0.1["path"] as? String) == file })
-
-        // another client routes a client tool to us by device name; our handler's result comes back
-        let other = API(base: Self.base, token: api.token, device: "tester")
-        let peer = LiveChannel(api: other, project: "ci", device: "tester")
-        var peerUp = false
-        peer.onConnected = { peerUp = true }
-        peer.connect()
-        await waitUntil { peerUp }
-        let r = try await peer.request("route", ["to": "ipad-unit-live", "type": "get_view_state", "payload": [:]]) as? [String: Any]
-        XCTAssertEqual(r?["page"] as? Int, 4)
-        do {
-            _ = try await peer.request("route", ["to": "ipad-unit-live", "type": "bogus", "payload": [:]])
-            XCTFail("unknown tool must fail")
-        } catch {}
-        me.disconnect()
-        peer.disconnect()
     }
 }

@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ArrowUp, ChevronDown, ChevronLeft, ChevronRight, History, Mic, MicOff, Phone, PhoneOff, Square, SquarePen, Volume2, X } from "lucide-react";
 import { chat, chatModel, errorText, loadChats, newChat, openChat, removeQuote, send, setChatOpen, setModel, showChat, stop, takeRestore, walkStep, type ChatMsg, type ChatQuote, type ToolLine, type TutorModel } from "@/lib/chat";
-import { device, isIpad } from "@/lib/host";
+import { device, shell } from "@/lib/host";
 import { openTarget, openUrl } from "@/lib/open";
 import { useProject } from "@/lib/project";
 import { useStore } from "@/lib/store";
@@ -147,7 +147,7 @@ export function ChatPanel({ project, variant = "side" }: { project: string; vari
             onChange={(e) => { setText(e.target.value); e.target.style.height = "auto"; e.target.style.height = e.target.scrollHeight + "px"; }}
             onKeyDown={(e) => { e.stopPropagation(); if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); } }}
             placeholder={turn ? "Add to your question…" : s.tray.length ? "What do you want to know?" : "Message the tutor"}
-            className={cn("max-h-36 min-h-9 flex-1 resize-none rounded-lg border border-stone-200 px-3 py-2 text-[14px] focus:border-indigo-400 focus:outline-none", isIpad && "min-h-11 text-[16px]")} />
+            className={cn("max-h-36 min-h-9 flex-1 resize-none rounded-lg border border-stone-200 px-3 py-2 text-[14px] focus:border-indigo-400 focus:outline-none", shell && "text-[16px]")} />
           {turn && <Button type="button" size="icon" variant="outline" aria-label="Stop" id="chat-stop" onClick={() => void stop()} className="rounded-lg"><Square className="!size-3.5 fill-current" /></Button>}
           {/* while the tutor answers, sending adds to the question: the turn reads it at its next step */}
           {(!turn || text.trim()) && <Button type="submit" size="icon" variant="default" aria-label={turn ? "Add to your question" : "Send"} id="chat-send" className="rounded-lg"><ArrowUp /></Button>}
@@ -247,7 +247,7 @@ function ModelPicker({ models, value, onChange }: { models: TutorModel[]; value?
   // a compact label over an invisible native select: the system picker (also on the iPad) lists names and prices
   return (
     <label title={cur ? `Tutor model for this chat: ${cur.id}${price(cur)}` : "Tutor model for this chat"}
-      className={cn("relative flex h-7 min-w-0 max-w-[8.5rem] shrink-0 cursor-pointer items-center gap-0.5 rounded-md px-1.5 text-[12.5px] text-stone-600 hover:bg-stone-100 focus-within:ring-2 focus-within:ring-indigo-300", isIpad && "h-9 text-[14px]")}>
+      className={cn("relative flex h-7 min-w-0 max-w-[8.5rem] shrink-0 cursor-pointer items-center gap-0.5 rounded-md px-1.5 text-[12.5px] text-stone-600 hover:bg-stone-100 focus-within:ring-2 focus-within:ring-indigo-300")}>
       <span className="truncate" id="chat-model-name">{cur?.name ?? value ?? "Model"}</span>
       <ChevronDown className="size-3.5 shrink-0 text-stone-400" />
       <select id="chat-model" aria-label="Tutor model" value={cur ? value : ""} onChange={(e) => onChange(e.target.value)} className="absolute inset-0 cursor-pointer opacity-0">

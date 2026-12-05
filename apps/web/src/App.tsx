@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, setUnauthorizedHandler } from "@/lib/api";
-import { isIpad } from "@/lib/host";
+import { shell } from "@/lib/host";
+import { native } from "@/lib/nativeBridge";
 import { go, useRoute } from "@/lib/router";
 import { useStore } from "@/lib/store";
 import { toastStore } from "@/lib/toast";
@@ -8,15 +9,16 @@ import { TooltipProvider, Spinner } from "@/components/ui";
 import { Login } from "@/components/Login";
 import { Projects } from "@/components/Projects";
 import { Workspace } from "@/components/Workspace";
-import { Panel } from "@/components/Panel";
 
 export function App() {
   const route = useRoute();
   const [authed, setAuthed] = useState<boolean | null>(null);
 
   useEffect(() => {
-    setUnauthorizedHandler(() => setAuthed(false));
-    api.me().then((m) => setAuthed(!!m)).catch(() => setAuthed(false));
+    // in the iPad app the shell owns the login (its device token is the session): it shows its own login screen
+    const lost = () => { if (shell && native.available) native.send("auth_required", {}); setAuthed(false); };
+    setUnauthorizedHandler(lost);
+    api.me().then((m) => (m ? setAuthed(true) : lost())).catch(lost);
   }, []);
 
   useEffect(() => {
@@ -29,7 +31,7 @@ export function App() {
   if (authed === null) body = <div className="flex h-full items-center justify-center"><Spinner /></div>;
   else if (route.name === "login" || !authed) body = <Login onDone={() => { setAuthed(true); go("/", { replace: true }); }} />;
   else if (route.name === "projects") body = <Projects />;
-  else body = isIpad ? <Panel route={route} /> : <Workspace route={route} />;
+  else body = <Workspace route={route} />;
 
   return (
     <TooltipProvider>

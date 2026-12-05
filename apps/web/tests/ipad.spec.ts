@@ -1,104 +1,256 @@
-// iPad panel mode (`?host=ipad`, contract §iPad bridge) at iPad size with touch: the shell is mocked by an init
-// script (window.lhHost + window.webkit.messageHandlers.lh); the tutor by a routed WebSocket.
-import { expect, test, type WebSocketRoute } from "@playwright/test";
-import { newProject, putFile, SCREENS, uploadBook } from "./env";
+// The iPad app (decision 0023, contract 11 §iPad bridge) at iPad size with touch: the full workspace, the same as on
+// the PC, in the shell's WKWebView. The shell is mocked by an init script (window.lhHost with `ink: true` and
+// window.webkit.messageHandlers.lh). The shell draws Pencil ink natively, so the web app reports where every ink
+// layer is (`ink_layout`), shows the Pencil tools and answers the shell's pinch, Pencil taps and Pencil selection.
+import { expect, test, type Page } from "@playwright/test";
+import { newProject, putFile, redDotPng, SCREENS, selectText, uploadBook } from "./env";
 
 let project = "";
 let source = "";
+let inkSha = "";
 test.beforeAll(async () => {
   project = await newProject();
   source = (await uploadBook(project)).id;
-  await putFile(project, "notes/ipad-note.md", "---\ntitle: On the iPad\n---\n\nFirst line.\n", "text/markdown");
+  // ink written by the iPad earlier (0006 files): the app must not show the PNG (the shell draws the live ink)
+  inkSha = await putFile(project, `ink/${source}/0002.pkdrawing`, Buffer.from("not really a drawing"), "application/octet-stream");
+  await putFile(project, `ink/${source}/0002.ink.png`, redDotPng(612 * 3, 792 * 3), "image/png");
+  await putFile(project, `ink/${source}/0002.ink.json`, JSON.stringify({ v: 1, w: 612, h: 792, scale: 3, page: 2 }), "application/json");
+  const body = Array.from({ length: 40 }, (_, i) => `Paragraph ${i + 1} of a long note.`).join("\n\n");
+  await putFile(project, "notes/inked.md", `---\ntitle: Inked\n---\n\n${body}\n`, "text/markdown");
+  await putFile(project, "notes/inked.ink.json", JSON.stringify({ v: 1, w: 720, h: 400, scale: 3 }), "application/json");
 });
 
 const DEVICE = "ipad-0000test";
+type Env = { id: string; type: string; payload: any };
 
 test.beforeEach(async ({ page }) => {
   await page.addInitScript((device) => {
-    (window as any).lhHost = { host: "ipad", device, project: "" };
+    (window as any).lhHost = { host: "ipad", device, ink: true, version: 2 };
     const log: any[] = [];
     (window as any).__bridge = log;
-    (window as any).webkit = { messageHandlers: { lh: { postMessage: async (env: any) => {
-      log.push(env);
-      if (env.type === "get_view_state") return { id: env.id, ok: true, result: { source: "book", page: 2, visible_pages: [2] } };
-      if (env.type === "highlight") return { id: env.id, ok: true, result: { ok: true, annotation_id: "ann_native" } };
-      return { id: env.id, ok: true, result: { ok: true } };
-    } } } };
+    (window as any).webkit = { messageHandlers: { lh: { postMessage: async (env: any) => { log.push(JSON.parse(JSON.stringify(env))); return { id: env.id, ok: true, result: { ok: true } }; } } } };
   }, DEVICE);
 });
 
-test("iPad panels: chat over the bridge, client tools forwarded, notes, no pdf.js reader", async ({ page }, info) => {
-  const sent: any[] = [];
-  const replies = new Map<string, any>();
-  let route: WebSocketRoute | null = null;
-  await page.routeWebSocket(/\/api\/p\/[^/]+\/ws$/, (ws) => {
-    const server = ws.connectToServer();
-    route = ws;
-    ws.onMessage((raw) => {
-      const m = JSON.parse(String(raw));
-      if (m.type === "hello" || m.type === "chat_send") sent.push(m);
-      if (m.type === "chat_send") { ws.send(JSON.stringify({ id: m.id, ok: true, result: { chat_id: "c1", turn_id: `t${sent.length}` } })); return; }
-      if (m.id?.startsWith("fake_") && m.ok !== undefined) { replies.set(m.id, m); return; }
-      server.send(raw);
-    });
+const bridge = (page: Page) => page.evaluate(() => (window as any).__bridge as Env[]);
+const last = async (page: Page, type: string) => (await bridge(page)).filter((e) => e.type === type).pop()?.payload;
+const emit = (page: Page, type: string, payload: unknown) => page.evaluate(([type, payload]) => (window as any).lhBridge.receive({ id: "", type, payload }), [type, payload] as const);
+const layoutOf = async (page: Page, kind: "reader" | "note") => ((await last(page, "ink_layout"))?.scrollers ?? []).find((s: any) => s.id.startsWith(kind + ":"));
+
+/** Where the DOM puts each page of a reader pane, in the scroller's content coordinates (what ink_layout reports). */
+const domPages = (page: Page) => page.evaluate(() => {
+  const el = document.querySelector<HTMLElement>("[data-viewer]")!;
+  const b = el.getBoundingClientRect();
+  const pages = [...el.querySelectorAll<HTMLElement>(".page")].map((p) => {
+    const r = p.getBoundingClientRect();
+    return { n: Number(p.dataset.page), x: r.left - b.left - el.clientLeft + el.scrollLeft, y: r.top - b.top - el.clientTop + el.scrollTop, w: r.width, h: r.height };
   });
-  await page.route(new RegExp(`/api/p/${project}/chats(\\?.*)?$`), (r) => r.fulfill({ json: [] }));
-  const emit = (type: string, payload: unknown) => route!.send(JSON.stringify({ id: "", type, payload }));
-  const bridge = () => page.evaluate(() => (window as any).__bridge as any[]);
+  return { pages, rect: [b.left + el.clientLeft, b.top + el.clientTop, el.clientWidth, el.clientHeight], content: [el.scrollWidth, el.scrollHeight] };
+});
 
-  await page.goto(`/p/${project}/chat?host=ipad`);
-  await expect(page.locator("[data-chat-panel]")).toBeVisible();
-  await expect(page.locator(".page")).toHaveCount(0);
-  await expect.poll(() => sent.find((m) => m.type === "hello")?.payload).toMatchObject({ device: DEVICE, kind: "ipad-panel" });
+/** Every page on screen is where the last ink_layout says (within 0.5 px), and so is the scroller. */
+async function expectLayoutMatchesDom(page: Page) {
+  await expect.poll(async () => {
+    const l = await layoutOf(page, "reader");
+    const d = await domPages(page);
+    if (!l || !d.pages.length) return "no layout";
+    const bad: string[] = [];
+    for (const p of d.pages) {
+      const i = p.n - l.pages.first;
+      if (i < 0 || i * 4 >= l.pages.rects.length) { bad.push(`page ${p.n} missing`); continue; }
+      const [x, y, w, h] = l.pages.rects.slice(i * 4, i * 4 + 4);
+      if (Math.max(Math.abs(x - p.x), Math.abs(y - p.y), Math.abs(w - p.w), Math.abs(h - p.h)) > 0.5) bad.push(`page ${p.n}: ${[x, y, w, h]} vs ${[p.x, p.y, p.w, p.h]}`);
+    }
+    if (l.rect.some((v: number, k: number) => Math.abs(v - d.rect[k]) > 0.5)) bad.push(`rect ${l.rect} vs ${d.rect}`);
+    if (Math.abs(l.content[1] - d.content[1]) > 1) bad.push(`content ${l.content} vs ${d.content}`);
+    return bad.join("; ") || "ok";
+  }, { timeout: 5000 }).toBe("ok");
+}
 
-  // the native reader asks the tutor about a selection: quote cards in the composer
-  await page.evaluate((source) => (window as any).lhBridge.receive({ id: "n1", type: "ask_tutor", payload: { quotes: [{ source, page: 1, quote: "magical things a program can do" }] } }), source);
+test("iPad app: the PC workspace with the pdf.js reader; ink layers reported to the shell through zoom, pinch, spreads and Pages", async ({ page }) => {
+  await page.goto(`/p/${project}/read/${source}`);
+  await expect(page.locator('.page[data-page="1"] canvas[data-rendered]')).toHaveCount(1);
+  await expect(page.locator("[data-pane-bar]")).toBeVisible();
+  // no ink PNG in the app: the shell draws the live ink
+  await expect(page.locator(".page img.ink")).toHaveCount(0);
+
+  // the Pencil tools sit in the pane's bar; the tool goes to the shell
+  await expect(page.locator("[data-ink-tools] [data-ink-tool]")).toHaveCount(5);
+  await expect.poll(() => last(page, "ink_tool")).toMatchObject({ tool: "pen" });
+
+  // the layout: the scroller, every page in content px, the zoom, the ink files' versions
+  await expectLayoutMatchesDom(page);
+  let l = await layoutOf(page, "reader");
+  expect(l).toMatchObject({ project, zoomable: true, pages: { prefix: `ink/${source}/`, first: 1 } });
+  expect(l.pages.rects.length).toBe(4 * 3);
+  expect(l.shas).toEqual({ [`ink/${source}/0002`]: inkSha });
+  const z0 = l.scale;
+  expect(l.pages.rects[2]).toBeCloseTo(612 * z0, 1);
+  await page.screenshot({ path: `${SCREENS}/ipad-app-reader.png` });
+
+  // scrolling alone sends no new layout (the shell follows the native scroll view itself)
+  const seq0 = (await last(page, "ink_layout")).seq;
+  await page.locator("[data-viewer]").evaluate((el) => { el.scrollTop = 300; });
+  await page.waitForTimeout(900);
+  expect((await last(page, "ink_layout")).seq).toBe(seq0);
+
+  // zoom: a new layout in the same frame as the DOM change
+  await page.getByRole("button", { name: "Zoom in" }).click();
+  await expect.poll(async () => (await layoutOf(page, "reader"))?.scale).toBeCloseTo(z0 * 1.2, 2);
+  await expectLayoutMatchesDom(page);
+
+  // the shell's pinch: zoom about the fingers; the page point under them stays put
+  const viewer = (await page.locator("[data-viewer]").boundingBox())!;
+  const fx = viewer.x + viewer.width * 0.4, fy = viewer.y + viewer.height * 0.5;
+  const under = () => page.evaluate(([x, y]) => {
+    const p = document.elementsFromPoint(x, y).find((e) => e.classList.contains("page")) as HTMLElement;
+    const r = p.getBoundingClientRect();
+    return { n: Number(p.dataset.page), u: (x - r.left) / r.width, v: (y - r.top) / r.height };
+  }, [fx, fy]);
+  const before = await under();
+  const id = (await layoutOf(page, "reader")).id;
+  const zBefore = (await layoutOf(page, "reader")).scale;
+  await emit(page, "ink_pinch", { scroller: id, phase: "begin", scale: 1, x: fx, y: fy });
+  for (const s of [1.1, 1.25, 1.4, 1.5]) { await emit(page, "ink_pinch", { scroller: id, phase: "change", scale: s, x: fx, y: fy }); await page.waitForTimeout(40); }
+  await emit(page, "ink_pinch", { scroller: id, phase: "end", scale: 1.5, x: fx, y: fy });
+  await expect.poll(async () => (await layoutOf(page, "reader"))?.scale).toBeCloseTo(zBefore * 1.5, 1);
+  const after = await under();
+  expect(after.n).toBe(before.n);
+  const pw = (await layoutOf(page, "reader")).pages.rects[2];
+  expect(Math.abs(after.u - before.u) * pw).toBeLessThan(2);
+  expect(Math.abs(after.v - before.v) * pw * 792 / 612).toBeLessThan(2);
+  await expectLayoutMatchesDom(page);
+
+  // two-up spreads: pages side by side
+  await page.locator("[data-zoom-label]").click(); // back to fit
+  await page.locator("[data-layout-btn]").click();
+  await page.locator('[data-layout="two"]').click();
+  // the open menu floats over the pages: the shell hides ink under it
+  await expect.poll(async () => ((await last(page, "ink_layout"))?.occluders ?? []).length).toBeGreaterThan(1); // + the undo capsule
+  await expect.poll(async () => { const r = (await layoutOf(page, "reader"))?.pages.rects ?? []; return r.length >= 8 && r[1] === r[5] && r[4] > r[0]; }).toBe(true);
+  await expectLayoutMatchesDom(page);
+
+  // Pages mode: only the row on screen is laid out
+  await page.locator('[data-nav-mode="pages"]').click();
+  await page.keyboard.press("Escape");
+  await expect.poll(async () => (await layoutOf(page, "reader"))?.pages.rects.length).toBeLessThanOrEqual(8);
+  await expectLayoutMatchesDom(page);
+  await page.locator("[data-next-page]").click();
+  await expect.poll(async () => (await layoutOf(page, "reader"))?.pages.first).toBeGreaterThan(1);
+  await expectLayoutMatchesDom(page);
+  await expect.poll(async () => ((await last(page, "ink_layout"))?.occluders ?? []).length).toBe(1); // only the undo capsule
+  await page.screenshot({ path: `${SCREENS}/ipad-app-pages.png` });
+  await page.locator('[data-layout-btn]').click();
+  await page.locator('[data-nav-mode="scroll"]').click();
+  await page.locator('[data-layout="auto"]').click();
+  await page.keyboard.press("Escape");
+});
+
+test("iPad app: the Pencil tool strip, Pencil taps and selection, pointer selection", async ({ page }) => {
+  await page.goto(`/p/${project}/read/${source}`);
+  await expect(page.locator('.textLayer[data-page="1"][data-ready="1"]')).toHaveCount(1);
+  const tool = (t: string) => page.locator(`[data-ink-tool="${t}"]`);
+
+  // the selected tool again: its options float under the bar (Goodnotes style), reported as an occluder
+  await tool("pen").click();
+  await expect(page.locator('[data-ink-options="pen"]')).toBeVisible();
+  await expect.poll(async () => ((await last(page, "ink_layout"))?.occluders ?? []).length).toBeGreaterThanOrEqual(2); // options + undo
+  await page.locator('[data-ink-options] [data-ink-color="#dc2626"]').click();
+  await page.locator('[data-ink-options] [data-ink-width="3.5"]').click();
+  await expect.poll(() => last(page, "ink_tool")).toEqual({ tool: "pen", color: "#dc2626", width: 3.5, eraser: "stroke" });
+  await page.screenshot({ path: `${SCREENS}/ipad-app-pen-options.png` });
+  await tool("highlighter").click();
+  await expect(page.locator("[data-ink-options]")).toHaveCount(0);
+  await expect.poll(() => last(page, "ink_tool")).toMatchObject({ tool: "highlighter", color: "#fde047" });
+  await tool("eraser").click();
+  await tool("eraser").click();
+  await page.locator('[data-eraser="pixel"]').click();
+  await expect.poll(() => last(page, "ink_tool")).toMatchObject({ tool: "eraser", eraser: "pixel" });
+  await tool("lasso").click();
+  await expect.poll(() => last(page, "ink_tool")).toMatchObject({ tool: "lasso" });
+
+  // ⌘⇧D: the Pencil selects text, and back to the previous tool
+  await page.keyboard.press("Meta+Shift+D");
+  await expect(tool("select")).toHaveAttribute("aria-pressed", "true");
+  await expect.poll(() => last(page, "ink_tool")).toMatchObject({ tool: "select" });
+  await page.keyboard.press("Meta+Shift+D");
+  await expect(tool("lasso")).toHaveAttribute("aria-pressed", "true");
+
+  // Pencil double-tap (the shell): the tool changes here too; squeeze/double-tap palette opens the options
+  await emit(page, "ink_tool_changed", { tool: "eraser" });
+  await expect(tool("eraser")).toHaveAttribute("aria-pressed", "true");
+  await emit(page, "ink_palette", {});
+  await expect(page.locator('[data-ink-options="pen"]')).toBeVisible();
+  await tool("pen").click(); // closes the options
+
+  // undo / redo: enabled by the shell, sent to it
+  await expect(page.locator("[data-ink-undo-btn]")).toBeDisabled();
+  await emit(page, "ink_state", { canUndo: true, canRedo: false });
+  await page.locator("[data-ink-undo-btn]").click();
+  await expect.poll(() => last(page, "ink_undo")).toEqual({ action: "undo" });
+
+  // a Pencil tap where nothing is drawn (WebKit ignores the Pencil): the shell asks for a click there
+  const zoomIn = (await page.getByRole("button", { name: "Zoom in" }).boundingBox())!;
+  const label = await page.locator("[data-zoom-label]").textContent();
+  await emit(page, "ink_tap", { x: zoomIn.x + zoomIn.width / 2, y: zoomIn.y + zoomIn.height / 2 });
+  await expect(page.locator("[data-zoom-label]")).not.toHaveText(label!);
+  await page.locator("[data-zoom-label]").click();
+
+  // Pencil "Select text": a drag selects as a mouse would, and the selection menu comes up
+  const span = (text: string) => page.locator('.textLayer[data-page="1"] span', { hasText: text }).first();
+  await expect(span("magical things")).toBeVisible();
+  const a = (await span("It is legal").boundingBox())!, b = (await span("magical things").boundingBox())!;
+  await emit(page, "ink_select", { phase: "begin", x: a.x + 2, y: a.y + a.height / 2 });
+  await emit(page, "ink_select", { phase: "change", x: b.x + 40, y: b.y + b.height / 2 });
+  await emit(page, "ink_select", { phase: "end", x: b.x + 80, y: b.y + b.height / 2 });
+  await expect(page.locator("#sel-menu")).toBeVisible();
+  expect(await page.evaluate(() => getSelection()!.toString())).toContain("legal for one function");
+  await page.screenshot({ path: `${SCREENS}/ipad-app-pencil-select.png` });
+  await page.locator("#sel-ask").click();
   await expect(page.locator("#quote-tray [data-quote-card]")).toHaveCount(1);
-  await page.fill("#tutor-input", "Explain");
-  await page.click("#chat-send");
-  await expect.poll(() => sent.filter((m) => m.type === "chat_send").length).toBe(1);
-  expect(sent.find((m) => m.type === "chat_send").payload).toMatchObject({ device: DEVICE, text: "Explain", quotes: [{ source, page: 1 }] });
 
-  // the answer's page chip goes to the shell (the panel doesn't navigate itself)
-  emit("chat_done", { chat_id: "c1", turn_id: "t2", message: { role: "assistant", text: `See [p. 2](lh://source/${source}?page=2&q=base%20case).`, walkthrough: { active: true, step: 1, total: 4, title: "Start" } } });
-  await page.locator("a.lh-chip").tap();
-  await expect.poll(async () => (await bridge()).find((e) => e.type === "open")?.payload.url).toBe(`lh://source/${source}?page=2&q=base%20case`);
-  // walkthrough state goes to the shell, and its step buttons come back as walkthrough_step
-  await expect.poll(async () => (await bridge()).filter((e) => e.type === "walkthrough").pop()?.payload).toMatchObject({ active: true, step: 1, total: 4 });
-  await page.evaluate(() => (window as any).lhBridge.receive({ id: "n2", type: "walkthrough_step", payload: { action: "next" } }));
-  await expect.poll(() => sent.filter((m) => m.type === "chat_send").length).toBe(2);
-  expect(sent.filter((m) => m.type === "chat_send")[1].payload).toMatchObject({ walkthrough: "next", device: DEVICE });
-  emit("chat_done", { chat_id: "c1", turn_id: "t3", message: { role: "assistant", text: "Step two.", walkthrough: { active: true, step: 2, total: 4 } } });
-  await expect.poll(async () => (await bridge()).filter((e) => e.type === "walkthrough").pop()?.payload).toMatchObject({ active: true, step: 2 });
+  // trackpad / mouse pointer: a click-drag over the text selects it, as on the PC
+  const c = (await span("For example").boundingBox())!;
+  await page.mouse.move(c.x + 2, c.y + c.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(c.x + c.width - 2, c.y + c.height / 2, { steps: 8 });
+  await page.mouse.up();
+  await expect(page.locator("#sel-menu")).toBeVisible();
+  expect(await page.evaluate(() => getSelection()!.toString())).toContain("For example");
+  // (finger long-press selection is WebKit's own; checked on the device)
+  await selectText(page, 2, "is called the base case");
+  await expect(page.locator("#sel-menu")).toBeVisible();
+});
 
-  // client tools that reach the panel's connection are forwarded unchanged to the native reader
-  route!.send(JSON.stringify({ id: "fake_1", type: "navigate", payload: { source, page: 3, quote: "Draw a stack diagram" } }));
-  await expect.poll(() => replies.get("fake_1")).toMatchObject({ ok: true, result: { ok: true } });
-  expect((await bridge()).find((e) => e.type === "navigate").payload).toMatchObject({ source, page: 3 });
-  route!.send(JSON.stringify({ id: "fake_2", type: "get_view_state", payload: {} }));
-  await expect.poll(() => replies.get("fake_2")?.result).toMatchObject({ source: "book", page: 2 });
+test("iPad app: a note reports its column to the shell and keeps writing room below the shell's ink", async ({ page }) => {
+  await page.goto(`/p/${project}/notes/inked.md`);
+  await expect(page.locator("[data-note-editor]")).toContainText("Paragraph 40");
+  await expect(page.locator("#note-ink")).toHaveCount(0);
+  await expect(page.locator("[data-ink-tools]")).toBeVisible();
 
-  // touch-sized controls
-  const sendBox = (await page.locator("#chat-send").boundingBox())!;
-  expect(sendBox.height).toBeGreaterThanOrEqual(36);
-  await page.screenshot({ path: `${SCREENS}/ipad-chat-${info.project.name}.png` });
+  const dom = () => page.evaluate(() => {
+    const el = document.getElementById("note-view")!, col = document.getElementById("note")!;
+    const b = el.getBoundingClientRect(), a = col.getBoundingClientRect();
+    return { x: a.left - b.left - el.clientLeft + el.scrollLeft, y: a.top - b.top - el.clientTop + el.scrollTop, w: a.width, h: a.height };
+  });
+  await expect.poll(async () => {
+    const l = await layoutOf(page, "note"), d = await dom();
+    if (!l) return "none";
+    const s = l.surfaces[0];
+    if (s.layer !== "notes/inked" || s.kind !== "note") return JSON.stringify(s);
+    const off = Math.max(Math.abs(s.rect[0] - d.x), Math.abs(s.rect[1] - d.y), Math.abs(s.rect[2] - d.w), Math.abs(s.rect[3] - d.h));
+    return off <= 0.5 && Math.abs(l.scale - d.w / 720) < 1e-3 ? "ok" : `${s.rect} vs ${JSON.stringify(d)}`;
+  }).toBe("ok");
+  expect((await layoutOf(page, "note")).shas).toEqual({});
 
-  // the note panel: editable, and insert_quote from the native reader lands at the cursor
-  await page.goto(`/p/${project}/notes/ipad-note.md?host=ipad`);
-  await expect(page.locator("#note-title")).toHaveValue("On the iPad");
-  await page.locator("[data-note-editor]").tap();
-  await page.evaluate((source) => (window as any).lhBridge.receive({ id: "n3", type: "insert_quote", payload: { source, page: 2, quote: "is called the base case" } }), source);
-  await expect(page.locator("[data-note-editor] blockquote")).toContainText("is called the base case");
-  await expect(page.locator('[data-note-editor] a[href^="lh://source"]')).toHaveText("p. 2");
-  await page.screenshot({ path: `${SCREENS}/ipad-note-${info.project.name}.png` });
+  // the shell's ink reaches below the text: the note grows to hold it plus writing room
+  const z = (await layoutOf(page, "note")).scale;
+  await emit(page, "ink_extent", { layer: "notes/inked", h: 4000 });
+  await expect.poll(async () => (await dom()).h).toBeGreaterThanOrEqual((4000 + 480) * z - 1);
+  await expect.poll(async () => (await layoutOf(page, "note"))?.surfaces[0].rect[3]).toBeGreaterThanOrEqual((4000 + 480) * z - 1);
+  await page.screenshot({ path: `${SCREENS}/ipad-app-note.png` });
 
-  // no pdf.js reader in panel mode
-  await page.goto(`/p/${project}/read/${source}?host=ipad`);
-  await expect(page.getByText("The book opens in the reader.")).toBeVisible();
-  await expect(page.locator(".page")).toHaveCount(0);
-
-  // project home works as a panel too
-  await page.goto(`/p/${project}?host=ipad`);
-  await expect(page.locator('[data-open-note="notes/ipad-note.md"]')).toBeVisible();
-  await page.screenshot({ path: `${SCREENS}/ipad-home-${info.project.name}.png` });
+  // a second pane: the book next to the note, each with its own scroller in the layout
+  await page.locator("[data-split]").click();
+  await expect.poll(async () => ((await last(page, "ink_layout"))?.scrollers ?? []).length).toBeGreaterThanOrEqual(1);
 });

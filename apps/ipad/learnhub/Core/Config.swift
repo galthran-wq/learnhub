@@ -4,9 +4,9 @@ import Security
 /// App-wide settings. Launch arguments (`-name value`) override stored values, which is how the UI tests
 /// point the app at the CI test server.
 ///   -serverURL URL        server base URL (default: the VPS)
-///   -deviceName NAME      device name for the live channel (default: ipad-<uuid>)
-///   -resetState YES       forget the login, local caches and the outbox at launch
-///   -uiTestAnyInput YES   fingers draw on pages (XCUITest can't send Pencil touches)
+///   -deviceName NAME      the web app's device name on the project WebSocket (default: ipad-<uuid>)
+///   -resetState YES       forget the login, local caches, web data and the outbox at launch
+///   -uiTestAnyInput YES   fingers draw and the Pencil's tap/select paths take fingers (XCUITest has no Pencil)
 ///   -inkUploadDelay SEC   how long ink waits after the last stroke before it is queued for upload (default 2)
 enum AppConfig {
     static let defaultServer = "https://learnhub.5.9.39.154.sslip.io"
@@ -35,13 +35,7 @@ enum AppConfig {
         let v = defaults.double(forKey: "inkUploadDelay")
         return v > 0 ? v : 2
     }
-    /// S1 device A/B: re-rasterise ink at the on-screen magnification ("Sharp zoom ink"). Off by default.
-    static var sharpZoomInk: Bool {
-        get { defaults.bool(forKey: "inkScaleFix") }
-        set { defaults.set(newValue, forKey: "inkScaleFix") }
-    }
-
-    /// Application Support/learnhub: PDFs by hash, local ink, the outbox.
+    /// Application Support/learnhub: local ink, the outbox.
     static var dataDir: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         let d = base.appendingPathComponent("learnhub", isDirectory: true)

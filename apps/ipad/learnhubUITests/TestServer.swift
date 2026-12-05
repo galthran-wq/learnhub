@@ -51,6 +51,32 @@ final class TestServer {
         return s.split(separator: "\n").compactMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] }
     }
 
+    /// The server's version of a file (nil: not there).
+    func sha(_ path: String) -> String? {
+        guard let r = try? call("GET", "api/p/\(Self.project)/tree", query: "?prefix=\(path)"),
+              let a = r.json as? [[String: Any]] else { return nil }
+        return a.first { $0["path"] as? String == path }?["sha"] as? String
+    }
+
+    /// Writes a file whatever is there (as another device would).
+    func putOrReplace(_ path: String, _ data: Data) {
+        var h = ["Content-Type": "application/octet-stream"]
+        if let s = sha(path) { h["If-Match"] = "\"\(s)\"" } else { h["If-None-Match"] = "*" }
+        var r = URLRequest(url: URL(string: Self.base.absoluteString + "/api/p/\(Self.project)/file/\(path)")!)
+        r.httpMethod = "PUT"
+        r.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        for (k, v) in h { r.setValue(v, forHTTPHeaderField: k) }
+        r.httpBody = data
+        let sem = DispatchSemaphore(value: 0)
+        session.dataTask(with: r) { _, _, _ in sem.signal() }.resume()
+        _ = sem.wait(timeout: .now() + 30)
+    }
+
+    func delete(_ path: String) {
+        guard let s = sha(path) else { return }
+        _ = try? call("DELETE", "api/p/\(Self.project)/file/\(path)", headers: ["If-Match": "\"\(s)\""])
+    }
+
     func tree(_ prefix: String) -> [String] {
         guard let r = try? call("GET", "api/p/\(Self.project)/tree", query: "?prefix=\(prefix)"),
               let a = r.json as? [[String: Any]] else { return [] }

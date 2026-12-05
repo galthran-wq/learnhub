@@ -2,7 +2,7 @@ import * as React from "react";
 import { Slot } from "@radix-ui/react-slot";
 import * as TooltipPrimitive from "@radix-ui/react-tooltip";
 import { cva, type VariantProps } from "class-variance-authority";
-import { isIpad } from "@/lib/host";
+import { shell } from "@/lib/host";
 import { cn } from "@/lib/utils";
 
 const buttonVariants = cva(
@@ -25,14 +25,13 @@ const buttonVariants = cva(
 export interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement>, VariantProps<typeof buttonVariants> { asChild?: boolean }
 export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(({ className, variant, size, asChild = false, ...props }, ref) => {
   const Comp = asChild ? Slot : "button";
-  const touch = isIpad && (size === "icon-sm" || size === "icon") ? "size-10" : isIpad && size === "sm" ? "h-9 px-3" : "";
-  return <Comp className={cn(buttonVariants({ variant, size }), touch, className)} ref={ref} {...props} />;
+  return <Comp className={cn(buttonVariants({ variant, size }), className)} ref={ref} {...props} />;
 });
 Button.displayName = "Button";
 
 export const TooltipProvider = TooltipPrimitive.Provider;
 export function Tip({ label, children, side = "bottom" }: { label: string; children: React.ReactNode; side?: "top" | "bottom" | "left" | "right" }) {
-  if (isIpad) return <>{children}</>;
+  if (shell) return <>{children}</>; // no hover on a touch screen
   return (
     <TooltipPrimitive.Root delayDuration={400}>
       <TooltipPrimitive.Trigger asChild>{children}</TooltipPrimitive.Trigger>

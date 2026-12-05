@@ -1,15 +1,15 @@
 // A note (0017, contract §Notes): Markdown + frontmatter in notes/…/<slug>.md, edited in TipTap on a fixed
 // 720 px column scaled to fit; the iPad's ink PNG is shown on top (view-only on the PC). Saves are versioned
 // PUTs with If-Match; on 412 we reload and reapply a title-only edit, or show a small conflict notice.
-// In the iPad shell with native note ink (`lhHost.noteInk`) the note is the whole document instead: a 720 px
-// viewport that WebKit scales to fit, the column at the document origin and no PNG (the shell draws the ink).
+// In the iPad app (`lhHost.ink`, 0023) the shell draws the live ink over the column itself: the note reports where
+// its column is and keeps writing room below the ink, and shows no PNG.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { BookOpen, Folder as FolderIcon } from "lucide-react";
 import { api, Conflict, fileUrl } from "@/lib/api";
-import { useFile, useLive } from "@/lib/data";
-import { isIpad, noteInkHost } from "@/lib/host";
-import { lhSource } from "@/lib/lhlink";
-import { native } from "@/lib/nativeBridge";
+import { useFile, useLive, useTree } from "@/lib/data";
+import { inkHost } from "@/lib/host";
+import { inkExtents, round, scrollport, useInkScroller } from "@/lib/ink";
+import { useStore } from "@/lib/store";
 import { assetsDir, inkPaths, noteTitleFromPath, parseNote, serializeNote, type NoteDoc } from "@/lib/notes";
 import { moveNote } from "@/lib/noteOps";
 import { openTarget, openUrl } from "@/lib/open";
@@ -18,12 +18,13 @@ import { toast } from "@/lib/toast";
 import { nowIso, slugify } from "@/lib/utils";
 import { showIn, paneIndex, type Pane } from "@/lib/workspace";
 import { PaneBar } from "../PaneBar";
+import { InkFloating, InkToolButtons } from "../InkTools";
 import { Empty, Spinner } from "../ui";
 import { folderLabel, folderOf, MoveMenu } from "./Folders";
 import { NoteEditor, type NoteEditorHandle } from "./NoteEditor";
 
 export const COLUMN = 720;
-/** Blank room the iPad keeps below the last text or ink, so there is always space to write (spike S8). */
+/** Blank room the iPad keeps below the last ink, so there is always space to write (spike S8). */
 export const WRITING_ROOM = 480;
 const ABS = /^(?:[a-z]+:|\/)/i;
 
@@ -162,46 +163,43 @@ export function NoteView({ pane, project, path, bare }: { pane?: Pane; project: 
   // the 720 px column, scaled to fit the pane (never above 1.25)
   useLayoutEffect(() => {
     const el = outer.current;
-    if (!el || noteInkHost) return;
+    if (!el) return;
     const ro = new ResizeObserver(() => { const w = el.clientWidth; if (w > 0) setZoom(Math.min(1.25, (w - (w > COLUMN + 48 ? 48 : 0)) / COLUMN)); });
     ro.observe(el);
     return () => ro.disconnect();
   }, [doc === null]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // iPad: insert a quote from the native reader at the cursor
-  useEffect(() => {
-    if (!isIpad) return;
-    return native.on("insert_quote", (q) => { editor.current?.insertQuote({ page: q.page, quote: q.quote, href: lhSource(q.source, q.page, q.quote) }); return { ok: true }; });
-  }, []);
+  // iPad app: the shell's ink layer over the column (0023)
+  const article = useRef<HTMLElement>(null);
+  const inkLayer = path.replace(/\.md$/, "");
+  const { entries: inkTree } = useTree(inkHost ? project : undefined, `${inkLayer}.pkdrawing`);
+  const inkExtent = useStore(inkExtents, (m) => m[inkLayer] ?? 0);
+  const inkId = `note:${pane?.id ?? "bare"}:${path}`;
+  useInkScroller(inkId, outer, () => {
+    const el = outer.current, col = article.current;
+    if (!el || !col || !el.isConnected || el.clientWidth < 100) return null;
+    const b = el.getBoundingClientRect(), a = col.getBoundingClientRect();
+    const x = a.left - b.left - el.clientLeft + el.scrollLeft, y = a.top - b.top - el.clientTop + el.scrollTop;
+    const shas: Record<string, string> | null = inkTree ? {} : null;
+    const e = inkTree?.find((t) => t.path === `${inkLayer}.pkdrawing`);
+    if (shas && e) shas[inkLayer] = e.sha;
+    return { id: inkId, project, ...scrollport(el), scale: round(a.width / COLUMN * 1e4) / 1e4, zoomable: false, pages: null,
+      surfaces: [{ layer: inkLayer, kind: "note" as const, rect: [round(x), round(y), round(a.width), round(a.height)] as [number, number, number, number] }], shas };
+  }, [zoom, doc === null, editorKey, inkTree, inkExtent]);
 
-  // iPad with native ink: the note is the document (720 px viewport, column at the origin); tell the shell which
-  // note is on screen so it can put its ink layer over it, and grow the note to hold the shell's ink.
-  const [inkExtent, setInkExtent] = useState(0);
-  useNoteInkHost();
-  useEffect(() => {
-    if (!noteInkHost) return;
-    return native.on("ink_extent", (p) => { setInkExtent(Math.max(0, Number(p?.h) || 0)); return { ok: true }; });
-  }, []);
-  useEffect(() => {
-    if (!noteInkHost || !doc) return;
-    native.send("note_view", { path, column: COLUMN });
-  }, [path, doc === null]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  const ink = useInk(project, noteInkHost ? null : path);
+  const ink = useInk(project, inkHost ? null : path);
   const anchor = doc?.meta.anchor;
   const anchorSource = anchor ? d.sources?.find((s) => s.id === anchor.source) : undefined;
   const folder = folderOf(path);
 
   const meta = doc && (
     <div className="mb-6 mt-1 flex h-7 items-center gap-x-1.5 overflow-hidden whitespace-nowrap text-[13px] text-stone-500" data-note-meta>
-      {!isIpad && (
-        <MoveMenu folders={d.folders} current={folder} align="start" onMove={async (f) => {
-          await save();
-          try { const np = await moveNote(project, path, f, d.notePaths); if (pane) showIn(paneIndex(pane.id), { kind: "note", path: np }); toast(`Moved to ${folderLabel(f)}`); }
-          catch (e) { toast(`Could not move: ${(e as Error).message}`); }
-        }} trigger={<button id="note-folder" className="flex items-center gap-1 rounded px-1 hover:bg-stone-100 hover:text-stone-800"><FolderIcon className="size-3.5" />{folderLabel(folder)}</button>} />
-      )}
-      {!isIpad && <span className="text-stone-300">·</span>}
+      <MoveMenu folders={d.folders} current={folder} align="start" onMove={async (f) => {
+        await save();
+        try { const np = await moveNote(project, path, f, d.notePaths); if (pane) showIn(paneIndex(pane.id), { kind: "note", path: np }); toast(`Moved to ${folderLabel(f)}`); }
+        catch (e) { toast(`Could not move: ${(e as Error).message}`); }
+      }} trigger={<button id="note-folder" className="flex items-center gap-1 rounded px-1 hover:bg-stone-100 hover:text-stone-800"><FolderIcon className="size-3.5" />{folderLabel(folder)}</button>} />
+      <span className="text-stone-300">·</span>
       {anchor
         ? <button id="note-anchor" onClick={() => openTarget({ kind: "source", source: anchor.source, page: anchor.page, quote: anchor.quote }, pane?.id)} className="flex min-w-0 items-center gap-1 truncate rounded px-1 text-indigo-600 hover:bg-stone-100">
             <BookOpen className="size-3.5" />Pinned to p. {anchor.page}{anchorSource ? ` in ${anchorSource.title}` : ""}
@@ -217,10 +215,10 @@ export function NoteView({ pane, project, path, bare }: { pane?: Pane; project: 
   );
 
   const body = missing ? <Empty>This note no longer exists.</Empty> : !doc ? <Empty><Spinner /></Empty> : (
-    <div ref={outer} className={noteInkHost ? "bg-white" : "min-h-0 flex-1 overflow-y-auto overflow-x-hidden bg-white"} id="note-view" data-note={path} data-ink-host={noteInkHost ? "" : undefined}>
+    <div ref={outer} className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden bg-white" id="note-view" data-note={path} data-ink-host={inkHost ? "" : undefined}>
       {/* a zero-height holder: the notice never pushes the column (and so the ink) down */}
       {conflict && (
-        <div className={noteInkHost ? "fixed inset-x-0 top-0 z-20" : "sticky top-0 z-20 h-0 overflow-visible"}>
+        <div className="sticky top-0 z-20 h-0 overflow-visible">
         <div className="flex items-center gap-3 border-b border-amber-200 bg-amber-50 px-4 py-2 text-[13px] text-amber-900" id="note-conflict">
           This note was changed elsewhere while you were editing.
           <div className="flex-1" />
@@ -229,8 +227,8 @@ export function NoteView({ pane, project, path, bare }: { pane?: Pane; project: 
         </div>
         </div>
       )}
-      <div style={noteInkHost ? undefined : { width: COLUMN * zoom, margin: "0 auto" }}>
-        <article id="note" data-note-column style={noteInkHost ? { minHeight: inkExtent + WRITING_ROOM } : { zoom, minHeight: ink ? ink.h + 160 : undefined }}>
+      <div style={{ width: COLUMN * zoom, margin: "0 auto" }}>
+        <article id="note" ref={article} data-note-column style={{ zoom, minHeight: inkHost ? inkExtent + WRITING_ROOM : ink ? ink.h + 160 : undefined }}>
           <input id="note-title" defaultValue={doc.meta.title} key={`t${editorKey}`} aria-label="Title" readOnly={false}
             onChange={(e) => { titleRef.current = e.target.value; changed(); }}
             onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); editor.current?.editor?.commands.focus("start"); } }}
@@ -243,9 +241,9 @@ export function NoteView({ pane, project, path, bare }: { pane?: Pane; project: 
     </div>
   );
 
-  if (noteInkHost) return body;
-  if (bare || !pane) return <div className="flex h-full min-h-0 flex-col">{body}</div>;
-  return <div className="flex min-h-0 flex-1 flex-col"><PaneBar pane={pane} />{body}</div>;
+  const content = inkHost ? <div className="relative flex min-h-0 flex-1 flex-col"><InkFloating />{body}</div> : body;
+  if (bare || !pane) return <div className="flex h-full min-h-0 flex-col">{content}</div>;
+  return <div className="flex min-h-0 flex-1 flex-col"><PaneBar pane={pane} center={<InkToolButtons />} />{content}</div>;
 }
 
 /** The note's ink layer from the iPad: <slug>.ink.png + .ink.json ({w, h, scale} or S1's {size: {w, h}}). */
@@ -261,21 +259,4 @@ function useInk(project: string, path: string | null) {
       return { url: fileUrl(project, p!.png, json.sha), w, h };
     } catch { return null; }
   }, [json, project, p]);
-}
-
-/** Ink mode only: a 720 px viewport (WebKit scales it to the pane's width; pinch zooms) and document scrolling
- *  (html.note-ink-host). Restored when the note closes, and the shell is told no note is on screen. */
-function useNoteInkHost() {
-  useEffect(() => {
-    if (!noteInkHost) return;
-    const meta = document.querySelector<HTMLMetaElement>('meta[name="viewport"]');
-    const prev = meta?.getAttribute("content") ?? null;
-    meta?.setAttribute("content", `width=${COLUMN}, maximum-scale=6`);
-    document.documentElement.classList.add("note-ink-host");
-    return () => {
-      if (meta && prev !== null) meta.setAttribute("content", prev);
-      document.documentElement.classList.remove("note-ink-host");
-      native.send("note_view", { path: null });
-    };
-  }, []);
 }

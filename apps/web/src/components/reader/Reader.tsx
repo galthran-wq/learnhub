@@ -18,10 +18,13 @@ import { createNote } from "@/lib/noteOps";
 import { openTarget } from "@/lib/open";
 import { useProject } from "@/lib/project";
 import { useStore } from "@/lib/store";
+import { inkHost } from "@/lib/host";
+import { round, scrollport, useInkScroller, usePinch } from "@/lib/ink";
 import { toast } from "@/lib/toast";
 import { clean, cn, newId, nowIso } from "@/lib/utils";
 import { pushBack, readers, readerState, updateView, useLayout, type Pane, type QuoteHints, type ReaderHandle } from "@/lib/workspace";
 import { PaneBar } from "../PaneBar";
+import { InkFloating, InkToolButtons } from "../InkTools";
 import { Button, Spinner, Tip, popoverCls } from "../ui";
 import { PageView } from "./PageView";
 import { AnnLayer, CrossArrows, qkey, type Geo } from "./AnnLayer";
@@ -64,6 +67,8 @@ export function Reader({ pane, project, source, active = true }: Props) {
   const [edge, setEdge] = useState(0); // Pages mode: hovering the left (-1) or right (1) flip zone
   const scroller = useRef<HTMLDivElement>(null);
   const pending = useRef<{ page: number; y?: number } | null>(null);
+  /** Pinch: page point (pt) that must stay at viewport point (vx, vy) after the next layout. */
+  const anchor = useRef<{ n: number; px: number; py: number; vx: number; vy: number } | null>(null);
   const docRef = useRef<SourceDoc | null>(null); docRef.current = doc;
   const zoomRef = useRef(zoom); zoomRef.current = zoom;
   const lastColor = useRef<Color>("yellow");
@@ -180,6 +185,16 @@ export function Reader({ pane, project, source, active = true }: Props) {
   // commit, not only when the geometry changes: a position left pending (a re-layout that changed nothing) would
   // otherwise be applied at some later layout change, as a delayed jump to an old spot.
   useLayoutEffect(() => {
+    const an = anchor.current;
+    if (an && G && scroller.current) {
+      anchor.current = null;
+      pending.current = null;
+      const el = scroller.current;
+      el.scrollLeft = Math.max(0, G.lefts[an.n - 1] + an.px * zoomRef.current - an.vx);
+      el.scrollTop = Math.max(0, G.tops[an.n - 1] + an.py * zoomRef.current - an.vy);
+      onScroll();
+      return;
+    }
     const a = pending.current;
     if (!a || !G || !scroller.current || scroller.current.clientWidth < 100) return; // hidden: keep it for later
     pending.current = null;
@@ -190,7 +205,7 @@ export function Reader({ pane, project, source, active = true }: Props) {
   function setZoom(z: number, isFit = false) {
     const clamped = Math.round(Math.min(4, Math.max(0.3, z)) * 1000) / 1000;
     if (Math.abs(clamped - zoomRef.current) < 0.002) { if (isFit !== fit) setFit(isFit); return; }
-    if (!pending.current) { const pos = position(); if (pos) pending.current = pos; }
+    if (!pending.current && !anchor.current) { const pos = position(); if (pos) pending.current = pos; }
     setFit(isFit);
     setZoomState(clamped);
   }
@@ -744,9 +759,49 @@ export function Reader({ pane, project, source, active = true }: Props) {
   }, [notes, noteRects]);
   const inkByPage = useMemo(() => {
     const m = new Map<number, string>();
+    if (inkHost) return m; // the iPad app draws the live ink itself (0023)
     for (const e of inkEntries ?? []) { const mm = /\/(\d+)\.ink\.png$/.exec(e.path); if (mm) m.set(parseInt(mm[1], 10), fileUrl(project, e.path, e.sha)); }
     return m;
   }, [inkEntries, project]);
+
+  // ---------------------------------------------------------------- iPad app: native ink over the pages (0023)
+  const inkShas = useMemo(() => {
+    if (!inkEntries) return null;
+    const m: Record<string, string> = {};
+    for (const e of inkEntries) if (e.path.endsWith(".pkdrawing")) m[e.path.slice(0, -".pkdrawing".length)] = e.sha;
+    return m;
+  }, [inkEntries]);
+  const inkId = `reader:${pane.id}:${id}`;
+  useInkScroller(inkId, scroller, () => {
+    const el = scroller.current, g = gRef.current, dd = docRef.current;
+    if (!active || !el || !g || !dd || el.clientWidth < 100 || !el.isConnected) return null;
+    const z = zoomRef.current;
+    const shown = navRef.current === "pages" ? g.rows[Math.min(prowRef.current, g.rows.length - 1)] ?? [] : null;
+    const first = shown ? shown[0] : 1, last = shown ? shown[shown.length - 1] : dd.numPages;
+    const rects: number[] = [];
+    for (let n = first; n <= last; n++) rects.push(g.lefts[n - 1], g.tops[n - 1], round(dd.sizes[n - 1].w * z), round(dd.sizes[n - 1].h * z));
+    return { id: inkId, project, ...scrollport(el), scale: z, zoomable: true, pages: { prefix: `ink/${id}/`, first, rects }, surfaces: [], shas: inkShas };
+  }, [G, zoom, active, prow, prefs.nav, inkShas, doc]);
+  // the shell's pinch (fingers on the pages): zoom about the fingers, at most once a frame
+  const pinch = useRef<{ z0: number; vx: number; vy: number; n: number; px: number; py: number; scale: number; raf: number } | null>(null);
+  usePinch(inkId, (phase, scale, x, y) => {
+    const el = scroller.current, g = gRef.current, dd = docRef.current;
+    if (!el || !g || !dd) return;
+    const b = el.getBoundingClientRect();
+    const vx = x - b.left - el.clientLeft, vy = y - b.top - el.clientTop;
+    if (phase === "begin" || !pinch.current) {
+      const z0 = zoomRef.current, cx = vx + el.scrollLeft, cy = vy + el.scrollTop;
+      const row = g.rows[navRef.current === "pages" ? Math.min(prowRef.current, g.rows.length - 1) : rowAt(g, cy)] ?? [1];
+      const n = row.find((p) => cx < g.lefts[p - 1] + dd.sizes[p - 1].w * z0) ?? row[row.length - 1];
+      pinch.current = { z0, vx, vy, n, px: (cx - g.lefts[n - 1]) / z0, py: (cy - g.tops[n - 1]) / z0, scale, raf: 0 };
+    }
+    const p = pinch.current;
+    p.scale = scale; p.vx = vx; p.vy = vy;
+    if (phase === "end") { cancelAnimationFrame(p.raf); pinch.current = null; }
+    const applyNow = () => { p.raf = 0; anchor.current = { n: p.n, px: p.px, py: p.py, vx: p.vx, vy: p.vy }; setZoom(p.z0 * p.scale); };
+    if (phase === "end") applyNow();
+    else if (!p.raf) p.raf = requestAnimationFrame(applyNow);
+  });
 
   const hlOpen = annotations?.find((a) => a.id === openHl) ?? null;
   const chapters = useMemo(() => (source.toc ?? []).filter((t) => t.level === 1 && t.page != null).map((t) => ({ title: t.title, page: t.page! })), [source.toc]);
@@ -826,8 +881,9 @@ export function Reader({ pane, project, source, active = true }: Props) {
   const coarse = matchMedia("(pointer: coarse)").matches;
   return (
     <div className={cn("relative min-h-0 flex-1 flex-col", active ? "flex" : "hidden")} data-reader={id} data-active={active ? undefined : "false"} data-spread={two ? "two" : "single"} data-nav={prefs.nav} data-cover={two ? String(prefs.cover) : undefined}>
-      {active && <PaneBar pane={pane} tools={tools} right={right} />}
+      {active && <PaneBar pane={pane} tools={tools} center={<InkToolButtons />} right={right} />}
       <div className="relative flex min-h-0 flex-1">
+        {active && <InkFloating />}
         {side && (
           <aside className="absolute inset-y-0 left-0 z-20 flex w-72 flex-col border-r border-stone-200 bg-white shadow-xl xl:static xl:shadow-none" data-side={side}>
             <div className="mx-3 mb-1 mt-3 flex rounded-lg bg-stone-100 p-0.5 text-[12.5px]">

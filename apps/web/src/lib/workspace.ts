@@ -1,6 +1,6 @@
 // The workspace: up to two panes side by side, each showing one view (a book, a note, a map, a collection or
 // the project home), with its own back stack. The layout is remembered per project in localStorage.
-// The chat is a separate side panel. In iPad panel mode there is one pane (the shell owns the layout).
+// The chat is a separate side panel.
 import { createStore, useStore } from "./store";
 import type { LhTarget } from "./lhlink";
 import type { Ann } from "./annotations";

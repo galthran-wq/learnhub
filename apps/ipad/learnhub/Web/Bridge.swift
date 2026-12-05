@@ -91,6 +91,9 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
 
     /// Fire-and-forget event (`id: ""`).
     @MainActor
+    func emit(_ type: String, _ payload: [String: Any]) { emit(type, payload as Any) }
+
+    @MainActor
     func emit(_ type: String, _ payload: Any) {
         let env: [String: Any] = ["id": "", "type": type, "payload": payload]
         webView?.callAsyncJavaScript("if (window.lhBridge && window.lhBridge.receive) { window.lhBridge.receive(env); } return true;",

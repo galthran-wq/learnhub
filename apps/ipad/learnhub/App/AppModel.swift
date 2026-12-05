@@ -1,26 +1,23 @@
 import SwiftUI
 
-/// App state: logged out → project list → a project's workspace.
+/// App state: logged out (native login) → the web app, full screen (decision 0023).
 @MainActor
 final class AppModel: ObservableObject {
     enum Phase: Equatable {
         case login
-        case projects
-        case workspace(Project, source: String?)
+        case shell
     }
 
     @Published var phase: Phase = .login
     @Published private(set) var api: API
     let outbox: Outbox
     private(set) var transport: APIOutboxTransport
-    private(set) var context: ProjectContext?
 
     init() {
         if AppConfig.resetState {
             Keychain.deleteAll()
             AppConfig.wipeLocalData()
         }
-        if UserDefaults.standard.bool(forKey: "resetLayout") { UserDefaults.standard.removeObject(forKey: "layouts") }
         let base = AppConfig.serverURL
         let a = API(base: base, token: Keychain.token(for: base.hostKey), device: AppConfig.deviceName)
         let t = APIOutboxTransport(api: a)
@@ -28,9 +25,9 @@ final class AppModel: ObservableObject {
         transport = t
         outbox = Outbox(dir: AppConfig.dataDir.appendingPathComponent("outbox", isDirectory: true))
         outbox.transport = t
-        if a.token != nil { phase = .projects }
+        if a.token != nil { phase = .shell }
         NotificationCenter.default.addObserver(forName: Outbox.changed, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in
+            MainActor.assumeIsolated {
                 guard let self, self.outbox.blocked, self.phase != .login else { return }
                 // the token was revoked: back to the login screen (queued writes wait and resume after login)
                 self.logout(keepOutbox: true)
@@ -51,32 +48,17 @@ final class AppModel: ObservableObject {
         transport = APIOutboxTransport(api: fresh)
         outbox.transport = transport
         outbox.resume()
-        phase = .projects
+        phase = .shell
     }
 
-    func logout(keepOutbox: Bool = false) {
+    /// `revoke`: the web app has already ended the session on the server (its own Log out) or it is gone (401).
+    func logout(keepOutbox: Bool = false, revoke: Bool = true) {
         let old = api
-        context?.stop()
-        context = nil
-        Task { if !keepOutbox { await old.logout() } }
+        Task { if revoke && !keepOutbox { await old.logout() } }
         Keychain.deleteToken(for: old.base.hostKey)
         api = API(base: old.base, token: nil, device: old.device)
         if !keepOutbox { outbox.clear() }
-        WebPanelController.clearCookies {}
+        ShellViewController.clearWebData {}
         phase = .login
-    }
-
-    func enter(_ project: Project, source: String?, sources: [Source]) {
-        context?.stop()
-        let c = ProjectContext(api: api, project: project, outbox: outbox, transport: transport)
-        c.setSources(sources)
-        context = c
-        UserDefaults.standard.set(project.id, forKey: "lastProject")
-        phase = .workspace(project, source: source)
-    }
-
-    func closeWorkspace() {
-        context = nil
-        phase = .projects
     }
 }

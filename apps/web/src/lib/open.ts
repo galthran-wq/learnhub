@@ -1,8 +1,5 @@
-// Opening links. PC: a link from a pane opens in the other pane when two are open, otherwise in place with a
-// back pill. iPad panels never navigate themselves for lh:// links: the shell opens them (contract §iPad bridge).
-import { isIpad } from "./host";
-import { lhFor, parseLh, type LhTarget } from "./lhlink";
-import { native } from "./nativeBridge";
+// Opening links: a link from a pane opens in the other pane when two are open, otherwise in place with a back pill.
+import { parseLh, type LhTarget } from "./lhlink";
 import { readers, sameView, showIn, viewFor, ws, type View } from "./workspace";
 
 function backEntry(i: number) {
@@ -18,7 +15,6 @@ function backEntry(i: number) {
 
 /** Open a target. `from` = the pane id the link was clicked in (undefined: the chat panel or elsewhere). */
 export function openTarget(t: LhTarget, from?: string) {
-  if (isIpad) { native.send("open", { url: lhFor(t) }); return; }
   const { panes, active } = ws.get().layout;
   const view = viewFor(t);
   const fromIdx = from ? panes.findIndex((p) => p.id === from) : -1;

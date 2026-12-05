@@ -10,7 +10,8 @@ import { addRecent, Switcher } from "./Switcher";
 import { Button, Tip } from "./ui";
 import { useProject } from "@/lib/project";
 
-export function PaneBar({ pane, tools, right, className }: { pane: Pane; tools?: ReactNode; right?: ReactNode; className?: string }) {
+/** `tools`: the view's own tools, left; `center`: centred groups (the Pencil tools in the iPad app); `right`: before the pane controls. */
+export function PaneBar({ pane, tools, center, right, className }: { pane: Pane; tools?: ReactNode; center?: ReactNode; right?: ReactNode; className?: string }) {
   const layout = useLayout();
   const { project } = useProject();
   const index = layout.panes.findIndex((p) => p.id === pane.id);
@@ -28,6 +29,7 @@ export function PaneBar({ pane, tools, right, className }: { pane: Pane; tools?:
       <Switcher paneId={pane.id} current={pane.view} onPick={pick} />
       {tools && <><div className="mx-1 h-5 w-px shrink-0 bg-stone-200" />{tools}</>}
       <div className="flex-1" />
+      {center && <>{center}<div className="flex-1" /></>}
       {right}
       {two ? (
         <>

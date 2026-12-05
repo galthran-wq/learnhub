@@ -1,3 +1,5 @@
+import { shell } from "@/lib/host";
+import { native } from "@/lib/nativeBridge";
 import { useEffect, useState } from "react";
 import { BookOpen, LogOut, Plus } from "lucide-react";
 import { api, type Project } from "@/lib/api";
@@ -26,7 +28,7 @@ export function Projects() {
         <div className="mb-8 flex items-center">
           <h1 className="text-2xl font-semibold tracking-tight">Projects</h1>
           <div className="flex-1" />
-          <Button size="sm" onClick={async () => { await api.logout(); location.href = "/login"; }}><LogOut />Log out</Button>
+          <Button size="sm" onClick={async () => { await api.logout(); if (shell && native.available) native.send("auth_required", { logout: true }); else location.href = "/login"; }}><LogOut />Log out</Button>
         </div>
         {error && <p className="mb-4 text-[13px] text-red-600">{error}</p>}
         {!projects ? <Spinner /> : (

@@ -10,7 +10,6 @@ import "@excalidraw/excalidraw/index.css";
 import { BookOpen, ChevronRight, FileText, Link2, Map as MapIcon, Sigma, Unlink, Workflow } from "lucide-react";
 import { api, Conflict } from "@/lib/api";
 import { useLive } from "@/lib/data";
-import { isIpad } from "@/lib/host";
 import { lhMap, parseLh } from "@/lib/lhlink";
 import { mapCrumbs, mapTitleFromPath } from "@/lib/maps";
 import { openTarget, openUrl } from "@/lib/open";
@@ -215,7 +214,7 @@ export default function MapView({ pane, project, path }: { pane?: Pane; project:
   const open = useCallback((link: string) => {
     const t = parseLh(link);
     if (!t) { openUrl(link, pane?.id); return; }
-    if (t.kind === "map" && pane && !isIpad) { showIn(paneIndex(pane.id), { kind: "map", path: t.path }, { label: "", sticky: true }); return; }
+    if (t.kind === "map" && pane) { showIn(paneIndex(pane.id), { kind: "map", path: t.path }, { label: "", sticky: true }); return; }
     openTarget(t, pane?.id);
   }, [pane]);
   const onLinkOpen = useCallback((el: any, ev: CustomEvent) => {
@@ -400,7 +399,6 @@ export default function MapView({ pane, project, path }: { pane?: Pane; project:
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       {pane && <PaneBar pane={pane} tools={tools} />}
-      {isIpad && <div className="flex h-12 shrink-0 items-center gap-1 border-b border-stone-200 bg-white px-2">{tools}</div>}
       {error ? <Empty>{error}</Empty> : !initialData ? <Empty><Spinner /></Empty> : (
         <div className="excalidraw-host relative min-h-0 flex-1" ref={wrap} data-map-canvas={path}>
           <Excalidraw key={key} initialData={initialData as any} excalidrawAPI={setApi} onChange={onChange as any} onLinkOpen={onLinkOpen as any}
