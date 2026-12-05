@@ -5,8 +5,8 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { ChevronLeft, ChevronRight, X } from "lucide-react";
 import { chat, walkStep } from "@/lib/chat";
+import { useKeyboardLift } from "@/lib/keyboard";
 import { useStore } from "@/lib/store";
-import { cn } from "@/lib/utils";
 
 const BOTTOM = 20, TOP = 12, MARGIN = 8; // px: the pill's offsets from the viewer's bottom (bottom-5) and top, the clearance kept
 
@@ -14,6 +14,9 @@ export function WalkPill({ viewer, target }: { viewer?: RefObject<HTMLElement | 
   const walk = useStore(chat, (c) => c.walk);
   const busy = useStore(chat, (c) => !!(c.activeId && c.turns[c.activeId]));
   const pill = useRef<HTMLDivElement>(null);
+  const wrap = useRef<HTMLDivElement>(null);
+  const lift = useKeyboardLift(wrap); // above the iPad's keyboard or shortcut bar
+  const liftRef = useRef(lift); liftRef.current = lift;
   const [up, setUp] = useState<number | null>(null); // raised: px from the top of the pill's container
   const on = !!walk;
 
@@ -28,7 +31,7 @@ export function WalkPill({ viewer, target }: { viewer?: RefObject<HTMLElement | 
       if (!p) return;
       const vr = v.getBoundingClientRect(), pr = p.getBoundingClientRect();
       const zone = (top: number) => ({ top: top - MARGIN, bottom: top + pr.height + MARGIN, left: pr.left - MARGIN, right: pr.right + MARGIN });
-      const atBottom = zone(vr.bottom - BOTTOM - pr.height), atTop = zone(vr.top + TOP);
+      const atBottom = zone(vr.bottom - BOTTOM - liftRef.current - pr.height), atTop = zone(vr.top + TOP);
       const rects = [...v.querySelectorAll(sel)].map((e) => e.getBoundingClientRect()).filter((r) => r.width && r.height);
       const hit = (z: ReturnType<typeof zone>) => rects.some((r) => r.bottom > z.top && r.top < z.bottom && r.right > z.left && r.left < z.right);
       const host = (p.parentElement?.offsetParent ?? v).getBoundingClientRect(); // the wrapper's container
@@ -41,11 +44,11 @@ export function WalkPill({ viewer, target }: { viewer?: RefObject<HTMLElement | 
     mo.observe(v, { childList: true, subtree: true });
     schedule();
     return () => { v.removeEventListener("scroll", schedule); window.removeEventListener("resize", schedule); mo.disconnect(); if (raf) cancelAnimationFrame(raf); };
-  }, [viewer, on, target]);
+  }, [viewer, on, target, lift]);
 
   if (!walk) return null;
   return (
-    <div className={cn("pointer-events-none absolute inset-x-0 z-30 flex justify-center", up === null && "bottom-5")} style={up === null ? undefined : { top: up }} data-walk-pos={up === null ? "bottom" : "top"}>
+    <div ref={wrap} className="pointer-events-none absolute inset-x-0 z-30 flex justify-center" style={up === null ? { bottom: BOTTOM + lift } : { top: up }} data-walk-pos={up === null ? "bottom" : "top"}>
       <div ref={pill} id="walk-pill" className="card-in pointer-events-auto flex items-center gap-1 rounded-full bg-white p-1 pl-3 text-ui shadow-[var(--sh)]">
         <span className="mr-1 text-meta font-semibold tabular-nums text-accent" data-walk-step>Step {walk.step} of {walk.total}</span>
         {walk.title && <span className="mr-1 hidden max-w-[220px] truncate text-stone-900 sm:inline">{walk.title}</span>}

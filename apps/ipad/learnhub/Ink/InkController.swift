@@ -1,5 +1,6 @@
 import PencilKit
 import UIKit
+import UIKit.UIGestureRecognizerSubclass
 import WebKit
 
 /// Native Pencil ink over the web app (decision 0023; contract 11 §iPad bridge "Ink").
@@ -46,6 +47,13 @@ final class InkController: NSObject, UIGestureRecognizerDelegate, UIPencilIntera
     private var observers: [NSObjectProtocol] = []
     var onChange: (() -> Void)?
 
+    // Pencil activity: the web shows its tool strip only while the Pencil is in use (`pencil_active`)
+    static var pencilIdleSeconds: TimeInterval = 25
+    private(set) var pencilActive = false
+    private var pencilTimer: Timer?
+    private let pencilSensor = PencilSensor()
+    private let pencilHover = UIHoverGestureRecognizer()
+
     init(bridge: Bridge, layers: InkLayers) {
         self.bridge = bridge
         self.layers = layers
@@ -71,6 +79,13 @@ final class InkController: NSObject, UIGestureRecognizerDelegate, UIPencilIntera
         pencilSelect.allowedTouchTypes = pencilTypes
         pencilSelect.maximumNumberOfTouches = 1
         host.addGestureRecognizer(pencilSelect)
+        // any Pencil touch-down (it then goes on to draw, tap or select as before) and Pencil hover
+        pencilSensor.onPencil = { [weak self] in self?.pencilSeen() }
+        host.addGestureRecognizer(pencilSensor)
+        pencilHover.addTarget(self, action: #selector(onPencilHover(_:)))
+        pencilHover.allowedTouchTypes = pencilTypes   // the Pencil only: the mouse pointer's hover stays WebKit's
+        pencilHover.delegate = self
+        host.addGestureRecognizer(pencilHover)
         let pi = UIPencilInteraction()
         pi.delegate = self
         host.addInteraction(pi)
@@ -231,8 +246,38 @@ final class InkController: NSObject, UIGestureRecognizerDelegate, UIPencilIntera
         if tool.tool == "lasso" { pane.canvas.becomeFirstResponder() }
     }
 
+    /// The Pencil touched, hovered, was double-tapped or squeezed: the web shows its strip (on the first sign), and
+    /// hides it after `pencilIdleSeconds` without any.
+    func pencilSeen() {
+        pencilTimer?.invalidate()
+        pencilTimer = Timer.scheduledTimer(withTimeInterval: Self.pencilIdleSeconds, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.pencilIdle() }
+        }
+        guard !pencilActive else { return }
+        pencilActive = true
+        bridge.emit("pencil_active", ["active": true])
+    }
+
+    func pencilIdle() {
+        if panes.values.contains(where: \.isDrawing) { pencilSeen(); return }   // a long stroke is activity
+        pencilTimer = nil
+        guard pencilActive else { return }
+        pencilActive = false
+        bridge.emit("pencil_active", ["active": false])
+    }
+
+    /// A new page load starts with no strip: tell it again if the Pencil is in use.
+    func resendPencilState() {
+        if pencilActive { bridge.emit("pencil_active", ["active": true]) }
+    }
+
+    @objc private func onPencilHover(_ g: UIHoverGestureRecognizer) {
+        if g.state == .began || g.state == .changed { pencilSeen() }
+    }
+
     /// Pencil double-tap / squeeze: switch tools here and tell the strip.
     private func pencilAction(_ action: String) {
+        pencilSeen()
         switch action {
         case "eraser":
             let next = tool.tool == "eraser" ? (previousTool == "eraser" ? "pen" : previousTool) : "eraser"
@@ -398,7 +443,7 @@ final class InkController: NSObject, UIGestureRecognizerDelegate, UIPencilIntera
     }
 
     func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
-        g === pinch
+        g === pinch || g === pencilHover
     }
 
     // MARK: WebKit and the Pencil
@@ -445,4 +490,26 @@ extension UIColor {
         guard s.count == 6, let v = UInt32(s, radix: 16) else { return nil }
         self.init(red: CGFloat((v >> 16) & 0xff) / 255, green: CGFloat((v >> 8) & 0xff) / 255, blue: CGFloat(v & 0xff) / 255, alpha: 1)
     }
+}
+
+/// Notices every Pencil touch-down on its view and fails at once: it never takes, delays or cancels a touch, so the
+/// Pencil goes on to draw, tap or select exactly as before.
+final class PencilSensor: UIGestureRecognizer {
+    var onPencil: (() -> Void)?
+
+    init() {
+        super.init(target: nil, action: nil)
+        cancelsTouchesInView = false
+        delaysTouchesBegan = false
+        delaysTouchesEnded = false
+        allowedTouchTypes = [NSNumber(value: UITouch.TouchType.pencil.rawValue)]
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        if touches.contains(where: { $0.type == .pencil }) { onPencil?() }
+        state = .failed
+    }
+
+    override func canPrevent(_ preventedGestureRecognizer: UIGestureRecognizer) -> Bool { false }
+    override func canBePrevented(by preventingGestureRecognizer: UIGestureRecognizer) -> Bool { false }
 }

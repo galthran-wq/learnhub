@@ -15,6 +15,13 @@ final class InkTests: AppUITestCase {
     static let driftTol: CGFloat = 0.5   // ink-to-box offset vs the model, any frame (page pt)
     static let boxes: [CGRect] = (0..<6).map { k in CGRect(x: 72 + CGFloat(k % 2) * 260, y: 110 + CGFloat(k) * 105, width: 90, height: 22) }
     static let model = CGPoint(x: 15, y: 17)
+    /// Drift allowed at a screen scale `s` (screen pt per page pt), in page pt: 0.5 page pt, or 1.5 screen px where a
+    /// page pt is under 3 px, or 2 screen px (1 screen pt) when zoomed out below 1: box and stroke edges are found to
+    /// a pixel, and a page pt is then a pixel or less.
+    static func driftTolerance(_ s: CGFloat) -> CGFloat {
+        let sc = max(s, 0.01)
+        return max(driftTol, (sc < 1 ? 1.0 : 0.75) / sc)
+    }
 
     // MARK: 1. the reader: alignment while scrolling, flinging, zooming, in spreads and Pages mode; sharpness
 
@@ -153,6 +160,14 @@ final class InkTests: AppUITestCase {
         drag(CGPoint(x: f.minX + a.x * s, y: f.minY + a.y * s), CGPoint(x: f.minX + b.x * s, y: f.minY + b.y * s))
         sleep(1)
         d = ink("dump 0")
+        if ((d["strokes"] as? [String: [[Double]]])?["ink/markers/0001"] ?? []).isEmpty {
+            // XCUITest's synthesized drag sometimes never reaches the app's recognizers (seen in CI): once more
+            measurements["2a-dragRetried"] = true
+            sleep(1)
+            drag(CGPoint(x: f.minX + a.x * s, y: f.minY + a.y * s), CGPoint(x: f.minX + b.x * s, y: f.minY + b.y * s))
+            sleep(1)
+            d = ink("dump 0")
+        }
         let st = (d["strokes"] as? [String: [[Double]]])?["ink/markers/0001"] ?? []
         XCTAssertEqual(st.count, 1, "one stroke on page 1: \(d["strokes"] ?? [:])")
         let want = CGRect(x: a.x, y: a.y, width: b.x - a.x, height: b.y - a.y)
@@ -284,11 +299,6 @@ final class InkTests: AppUITestCase {
         try zoomOutRun(strict: true)
     }
 
-    /// The same run with the previous ink path (every zoom step re-assembled the canvas): measured, not asserted.
-    func test5_ZoomOutWithTheOldInkPathForComparison() throws {
-        try zoomOutRun(strict: false, extra: ["-inkNoRescale", "YES"], prefix: "5")
-    }
-
     func zoomOutRun(strict: Bool, extra: [String] = [], prefix: String = "4") throws {
         continueAfterFailure = true
         strictChecks = strict
@@ -323,7 +333,6 @@ final class InkTests: AppUITestCase {
         heldPinch("\(prefix)f-half-out", [0.85, 0.7])
         zoomRest("\(prefix)g-half-out", minBoxes: 6)
         ink("probe start")
-        ink("pixwatch start 0")
         debug("key 0 ctrl")
         settle("\(prefix)h-fit")
         zoomRest("\(prefix)h-fit")
@@ -364,7 +373,6 @@ final class InkTests: AppUITestCase {
     func heldPinch(_ label: String, _ scales: [CGFloat]) {
         paneFrame = checkedView(ink("dump 0"))
         ink("probe start")
-        ink("pixwatch start 0")
         ink("pinchstep 0 begin 1")
         for (i, s) in scales.enumerated() {
             ink("pinchstep 0 change \(s)")
@@ -386,19 +394,15 @@ final class InkTests: AppUITestCase {
         }
     }
 
-    /// Per frame since `probe start` / `pixwatch start`: the web's probe (frames in which a page on screen had no
-    /// painted bitmap) and the shell's pixel watch (frames in which the ink vanished from the pane's snapshot).
+    /// Per frame since `probe start`: the web's probe (frames in which a page on screen had no painted bitmap). The
+    /// ink is checked in the screenshots (a window snapshot from inside the app didn't show PencilKit's tiles as the
+    /// screen did, so it can't stand in for them).
     func probe(_ label: String) {
-        let w = ink("pixwatch stop 0")
-        measurements["\(label)-pixwatch"] = w
         let p = ink("probe stop")
         measurements["\(label)-probe"] = p
         if strictChecks {
             XCTAssertGreaterThan(num(p["frames"]), 10, "\(label): frames probed: \(p)")
             XCTAssertEqual(num(p["blankFrames"]), 0, "\(label): frames with a blank page on screen: \(p)")
-            if num(w["ratioMedian"]) > 0 {   // the snapshot shows the ink (else only the screenshots check it)
-                XCTAssertEqual(num(w["inkGoneFrames"]), 0, "\(label): frames without the ink: \(w["inkGoneAt"] ?? [])")
-            }
         }
     }
 
@@ -430,8 +434,7 @@ final class InkTests: AppUITestCase {
         if strictChecks {
             XCTAssertGreaterThan(n, 0, "\(label): boxes on screen")
             XCTAssertEqual(missing, 0, "\(label): boxes without their ink: \(res)")
-            // ≤ 0.5 page pt, or 1.5 screen px where a page pt is under 3 px (box edges are found to a pixel)
-            XCTAssertLessThanOrEqual(worst, max(Self.driftTol, 0.75 / max(minS, 0.01)), "\(label): ink off its box: \(res)")
+            XCTAssertLessThanOrEqual(worst, Self.driftTolerance(minS), "\(label): ink off its box: \(res)")
         }
         return res
     }
@@ -447,7 +450,9 @@ final class InkTests: AppUITestCase {
         paneFrame = checkedView(d)
         let shot = screen("ink-\(label)-rest")
         guard let px = Pixels(shot) else { return }
-        let view = checkedView(d).insetBy(dx: 2, dy: 2)
+        // (not the top strip of the pane: the Pencil strip and the undo capsule float there when shown)
+        var view = checkedView(d).insetBy(dx: 2, dy: 2)
+        view = CGRect(x: view.minX, y: view.minY + 64, width: view.width, height: max(0, view.height - 64))
         var onScreen = 0, blank: [Int] = [], boxes = 0
         for p in d["layout"] as? [[String: Any]] ?? [] {
             let f = rect(p["win"])
@@ -535,7 +540,7 @@ final class InkTests: AppUITestCase {
         if atRest { res["inkVsModel"] = Double(inkWorst); res["boxesVsDom"] = Double(boxWorst) }
         measurements[label] = res
         let sc = pages(d).first?.s ?? 1
-        let driftTol = max(Self.driftTol, 0.75 / sc), absTol = max(Self.absTol, 1.25 / sc)   // ≤ 1.5 / 2.5 screen px
+        let driftTol = Self.driftTolerance(sc), absTol = max(Self.absTol, 1.25 / sc)   // see driftTolerance; ≤ 2.5 screen px
         guard strictChecks else { return res }
         XCTAssertGreaterThanOrEqual(n, minPairs, "\(label): box/ink pairs found", file: file, line: line)
         XCTAssertLessThanOrEqual(worst, driftTol, "\(label): ink drifted from the page by \(worst) pt", file: file, line: line)

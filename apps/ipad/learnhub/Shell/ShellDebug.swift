@@ -21,6 +21,12 @@ import WebKit
 ///   ink SEQ clear P          erases every stroke laid out in the pane
 ///   ink SEQ flush            queues every layer now and waits for the PNGs
 ///   ink SEQ undo|redo        the strip's undo / redo
+///   ink SEQ pinchstep P begin|change|end S  one step of a held pinch about the pane's centre (nothing commits until end)
+///   ink SEQ probe start|stop|now  the web's blank-page probe (frames with a page on screen and no painted bitmap)
+///   ink SEQ pixwatch start|stop P  per frame, teal (pages) and magenta (seeded ink) pixels in the pane's snapshot
+///   ink SEQ kb               the keyboard strip sent to the web, its --kb and the bottom overlays (window pt)
+///   ink SEQ focus SEL|none   focuses (or blurs) a web element
+///   ink SEQ pencil on|off    the Pencil sensor's events: a touch-down, or idle
 enum MarkerLayout {
     /// Teal boxes on every page of the marker test PDF (scripts/make_marker_pdf.py), page pt, top-left origin.
     static let boxes: [CGRect] = (0..<6).map { k in CGRect(x: 72 + CGFloat(k % 2) * 260, y: 110 + CGFloat(k) * 105, width: 90, height: 22) }
@@ -79,11 +85,38 @@ extension ShellViewController: UITextFieldDelegate {
 
     var sortedPanes: [PaneInk] { ink.panes.values.sorted { $0.id < $1.id } }
 
+    /// The keyboard strip the shell sent, what the web did with it, and the bottom overlays (window pt).
+    func keyboardInfo(_ done: @escaping ([String: Any]) -> Void) {
+        let code = """
+        const r = (s) => { const e = document.querySelector(s); if (!e) return null; const b = e.getBoundingClientRect(); return [b.left, b.top, b.width, b.height]; };
+        return { kb: getComputedStyle(document.documentElement).getPropertyValue('--kb').trim(), innerHeight,
+                 readout: r('[data-readout]'), walk: r('#walk-pill'), back: r('#return-chip'), input: r('#tutor-input'),
+                 focused: document.activeElement ? (document.activeElement.id || document.activeElement.tagName) : null };
+        """
+        js(code) { [weak self] v in
+            guard let self else { return }
+            var o = (v as? [String: Any]) ?? [:]
+            for k in ["readout", "walk", "back", "input"] { if let a = o[k] as? [Double] { o[k] = self.r(self.viewportToWindow(a)) } }
+            o["nativeBottom"] = Double(self.keyboardBottom)
+            o["webFrameWin"] = self.r(self.webView.convert(self.webView.bounds, to: nil))
+            done(o)
+        }
+    }
+
+    /// UI tests: the status carries the keyboard state a moment after each change (reading it through the command
+    /// field would bring the field's own keyboard up).
+    func keyboardMoved() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+            self?.keyboardInfo { o in self?.kbStatus = o; self?.updateStatus() }
+        }
+    }
+
     func updateStatus() {
         var s: [String: Any] = [
             "loaded": isLoaded, "url": webView?.url?.path ?? "", "pending": outbox.pendingCount, "tool": ink.tool.tool,
             "layoutSeq": ink.layoutSeq, "undo": ink.undoDepth.0, "redo": ink.undoDepth.1,
         ]
+        s["keyboard"] = kbStatus
         s["panes"] = sortedPanes.map { p -> [String: Any] in
             ["id": p.id, "scale": Double(p.report.scale), "surfaces": p.report.surfaces.count, "strokes": p.canvas.drawing.strokes.count,
              "nativeScroll": p.scrollView != nil, "assembles": p.assembleCount]
@@ -220,7 +253,7 @@ extension ShellViewController: UITextFieldDelegate {
             let phase = arg(2) ?? "change", scale = Double(arg(3) ?? "1") ?? 1
             let c = CGPoint(x: pane.report.rect.midX, y: pane.report.rect.midY)
             bridge.emit("ink_pinch", ["scroller": pane.id, "phase": phase, "scale": scale, "x": Double(c.x), "y": Double(c.y)])
-            after(phase == "end" ? 0.05 : 0.4) { done(["scale": Double(pane.report.scale), "shift": [Double(pane.shift.x), Double(pane.shift.y)]]) }
+            after(phase == "end" ? 0.05 : 0.4) { done(["scale": Double(pane.report.scale), "shift": [Double(pane.shift.x), Double(pane.shift.y)], "k": Double(pane.gestureScale)]) }
         case "pixwatch":
             // per frame, what the pane shows (a window snapshot): teal (marker boxes) and magenta (seeded ink) pixels
             guard let pane = findPane(arg(2)) else { return done(["error": "no pane"]) }
@@ -234,6 +267,18 @@ extension ShellViewController: UITextFieldDelegate {
             pixelWatch = PixelWatch(window: view.window, rect: CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: max(0, rect.height - 40)))
             pixelWatch?.start()
             done(["watching": true])
+        case "kb":
+            keyboardInfo(done)
+        case "focus":
+            // focuses a web element (`focus #tutor-input`), as a tap would; `focus none` blurs
+            let sel = arg(1) ?? "none"
+            js("if (s === 'none') { document.activeElement && document.activeElement.blur(); return true } const e = document.querySelector(s); if (!e) return false; e.focus(); return document.activeElement === e", ["s": sel]) { v in
+                after(1.2) { done(["focused": v ?? NSNull()]) }
+            }
+        case "pencil":
+            // the Pencil sensor's two events (the simulator has no Pencil): `pencil on` = a touch-down, `pencil off` = idle
+            if arg(1) == "off" { ink.pencilIdle() } else { ink.pencilSeen() }
+            after(0.5) { done(["pencilActive": self.ink.pencilActive]) }
         case "probe":
             // the web's blank-page probe (lib/probe): `probe start`, `probe stop`, `probe now`
             let f = arg(1) == "stop" ? "stop()" : arg(1) == "now" ? "blankPages()" : "start()"
@@ -296,7 +341,7 @@ extension ShellViewController: UITextFieldDelegate {
         return PKStroke(ink: PKInk(.pen, color: UIColor(red: 1, green: 0, blue: 1, alpha: 1)), path: PKStrokePath(controlPoints: pts, creationDate: Date()))
     }
 
-    private func r(_ v: CGRect) -> [Double] {
+    func r(_ v: CGRect) -> [Double] {
         v.isNull ? [] : [v.minX, v.minY, v.width, v.height].map { $0.isFinite ? (Double($0) * 100).rounded() / 100 : -1 }
     }
 
@@ -322,8 +367,8 @@ extension ShellViewController: UITextFieldDelegate {
                                     "tapTypes": ink.pencilTap.allowedTouchTypes.map(\.intValue), "selectTypes": ink.pencilSelect.allowedTouchTypes.map(\.intValue),
                                     "pinchTypes": ink.pinch.allowedTouchTypes.map(\.intValue),
                                     "pencilFiltered": ink.pencilFilteredCount, "scribbleOff": ink.scribbleOff, "lasso": pane.lassoOwns,
-                                    "syncCount": pane.syncCount, "assembles": pane.assembleCount, "rescales": pane.rescaleCount, "lastApplyDelay": pane.lastApplyDelay,
-                                    "shift": [Double(pane.shift.x), Double(pane.shift.y)],
+                                    "syncCount": pane.syncCount, "assembles": pane.assembleCount, "rescales": pane.rescaleCount, "covers": pane.coverCount, "lastApplyDelay": pane.lastApplyDelay,
+                                    "shift": [Double(pane.shift.x), Double(pane.shift.y)], "gestureScale": Double(pane.gestureScale),
                                     "occluders": ink.occluders.count]
             // the DOM's pages and note in window pt, next to where the ink canvas puts the same layer rects
             var pages: [[String: Any]] = []

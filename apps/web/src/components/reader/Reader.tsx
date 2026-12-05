@@ -12,6 +12,7 @@ import { annotationsFile, annRefs, COLOR_BG, type Ann, type Annotation, type Col
 import { addQuote, chat, setChatOpen, walkStep } from "@/lib/chat";
 import { fromLabel, hasLabel, pageLabel, useLabels } from "@/lib/labels";
 import { toggleFullscreen, toggleTutor, ui } from "@/lib/ui";
+import { useKeyboardLift } from "@/lib/keyboard";
 import { COLOR_SWATCH, COLORS } from "@/lib/annotations";
 import { useFile, useRecords, useTree } from "@/lib/data";
 import { SourceDoc } from "@/lib/doc";
@@ -62,6 +63,8 @@ export function Reader({ pane, project, source, active = true }: Props) {
   const [chromeOn, setChromeOn] = useState(false);
   const [viewOpen, setViewOpen] = useState(false);
   const [readout, setReadout] = useState(0); // a counter: the page and zoom readout shows briefly when it changes
+  const readoutEl = useRef<HTMLDivElement>(null);
+  const readoutLift = useKeyboardLift(readoutEl); // above the iPad's keyboard or shortcut bar
   const chromeEl = useRef<HTMLDivElement>(null);
   const pageField = useRef<HTMLInputElement>(null);
   const layer = useRef<HTMLDivElement>(null); // the page layer (scaled with a transform while zooming)
@@ -259,8 +262,8 @@ export function Reader({ pane, project, source, active = true }: Props) {
   }, []);
   const commitZoom = useCallback(() => {
     const g = zg.current, el = scroller.current;
-    // held: wait for the lift (a lost end event gives up after 4 s without a gesture step)
-    if (g && held.current.on && performance.now() - held.current.at < 4000) { g.timer = setTimeout(commitZoom, 150); return; }
+    // held: wait for the lift (a lost end event gives up after 10 s without a gesture step)
+    if (g && held.current.on && performance.now() - held.current.at < 10_000) { g.timer = setTimeout(commitZoom, 150); return; }
     held.current.on = false;
     zg.current = null;
     if (!g || !el) { clearTransform(); return; }
@@ -1202,7 +1205,7 @@ export function Reader({ pane, project, source, active = true }: Props) {
           )}
         </div>
         {capsule}
-        <div data-readout aria-hidden className={cn("pointer-events-none absolute bottom-4 right-4 z-20 rounded-full bg-stone-800/85 px-2.5 py-1 text-meta tabular-nums text-white transition-opacity duration-300", readoutOn ? "opacity-100" : "opacity-0")}>
+        <div ref={readoutEl} style={{ bottom: 16 + readoutLift }} data-readout aria-hidden className={cn("pointer-events-none absolute right-4 z-20 rounded-full bg-stone-800/85 px-2.5 py-1 text-meta tabular-nums text-white transition-opacity duration-300", readoutOn ? "opacity-100" : "opacity-0")}>
           p. {label(curPage)}{hasLabel(id, curPage) ? `  ·  ${curPage} / ${pages}` : ` / ${pages}`}  ·  {pct}%
         </div>
       </div>
@@ -1297,6 +1300,10 @@ function PageOverlay({ n, zoom, w, h, narrow: narrowPane, side, room, highlights
 }) {
   const [hoverNote, setHoverNote] = useState<string | null>(null);
   const [pop, setPop] = useState<string | null>(null);
+  const [openCard, setOpenCard] = useState<string | null>(null); // a tutor margin note shown whole (a click)
+  // cards show up to CLAMP lines (newlines kept); the height estimate that stacks them follows the same rule
+  const CLAMP = 4;
+  const lines = (t: string, per: number) => Math.min(CLAMP, t.split("\n").reduce((n, l) => n + Math.max(1, Math.ceil(l.length / per)), 0));
   // cards need the outer margin to hold 260 px + a 20 px gap; otherwise markers
   const narrow = narrowPane || (side === "left" ? room[0] : room[1]) < 284;
   const box = (r: Rect, pad = 0) => ({ left: r[0] * zoom - pad, top: r[1] * zoom - pad / 3, width: (r[2] - r[0]) * zoom + 2 * pad, height: (r[3] - r[1]) * zoom + (2 * pad) / 3 });
@@ -1307,9 +1314,9 @@ function PageOverlay({ n, zoom, w, h, narrow: narrowPane, side, room, highlights
     if (!r || pg !== n) return [];
     let t = 1e9, b = -1e9, rr = -1e9, ll = 1e9;
     for (const x of r) { t = Math.min(t, x[1]); b = Math.max(b, x[3]); rr = Math.max(rr, x[2]); ll = Math.min(ll, x[0]); }
-    return [{ id: a.id, y: t * zoom - 4, est: 26 + Math.ceil(a.text.length / 30) * 18, kind: "ann" as const, text: a.text, anchor: { x: (side === "left" ? ll : rr) * zoom, y: ((t + b) / 2) * zoom } }];
+    return [{ id: a.id, y: t * zoom - 4, est: 26 + lines(a.text, 30) * 18, kind: "ann" as const, text: a.text, anchor: { x: (side === "left" ? ll : rr) * zoom, y: ((t + b) / 2) * zoom } }];
   });
-  const comments = highlights.filter((a) => a.comment && rects[a.id]?.rects.length).map((a) => ({ id: a.id, y: rects[a.id].rects[0][1] * zoom - 6, est: 26 + Math.ceil((a.comment ?? "").length / 32) * 18, kind: "comment" as const, text: a.comment! }));
+  const comments = highlights.filter((a) => a.comment && rects[a.id]?.rects.length).map((a) => ({ id: a.id, y: rects[a.id].rects[0][1] * zoom - 6, est: 26 + lines(a.comment ?? "", 32) * 18, kind: "comment" as const, text: a.comment! }));
   const items = [
     ...notes.map((nt) => ({ id: nt.path, y: (nt.rects[0]?.[1] ?? 18) * zoom - 6, est: 62, kind: "note" as const, note: nt })),
     ...marginNotes,
@@ -1353,7 +1360,7 @@ function PageOverlay({ n, zoom, w, h, narrow: narrowPane, side, room, highlights
                     <b className="block text-ui font-semibold text-stone-900">{p.note.title}</b>
                     {p.note.excerpt && <p className="mt-0.5 line-clamp-3">{p.note.excerpt}</p>}
                     <button className="mt-2 flex items-center gap-1.5 font-medium text-accent-strong hover:underline" onClick={() => { setPop(null); onOpenNote(p.id); }}><SquarePen className="size-3.5" />Open note</button>
-                  </> : <p className="italic">{p.text}</p>}
+                  </> : <p data-marker-text className="max-h-[50vh] overflow-auto whitespace-pre-line italic">{p.text}</p>}
                 </div>
               )}
             </div>
@@ -1371,12 +1378,16 @@ function PageOverlay({ n, zoom, w, h, narrow: narrowPane, side, room, highlights
         if (p.kind === "comment") return (
           <button key={p.id} data-comment-card={p.id} data-side={side} onClick={(e) => { e.stopPropagation(); onOpenHl(p.id); }}
             className={cn("card-in absolute z-[4] w-[220px] rounded-[10px] border-l-2 border-yellow-400 bg-white px-3 py-2 text-left text-meta leading-snug text-stone-700 shadow-[var(--sh)]", cardPos)} style={{ top: p.top }}>
-            <span className="mb-0.5 flex items-center gap-1.5 text-stone-500"><MessageSquareText className="size-3 shrink-0 text-yellow-700" />Comment</span>{p.text}
+            <span className="mb-0.5 flex items-center gap-1.5 text-stone-500"><MessageSquareText className="size-3 shrink-0 text-yellow-700" />Comment</span>
+            <span data-card-text className="line-clamp-4 block whitespace-pre-line">{p.text}</span>
           </button>
         );
         return (
-          <div key={p.id} data-margin-note={p.id} data-side={side} className={cn("draw-fade absolute z-[4] w-[220px] rounded-[10px] border-l-2 border-accent bg-white px-3 py-2 text-meta leading-snug text-stone-700 shadow-[var(--sh)]", side === "left" ? "right-[calc(100%+18px)]" : "left-[calc(100%+18px)]")} style={{ top: p.top }}>
-            <span className="mb-0.5 flex items-center gap-1.5 text-stone-500"><Sparkles className="size-3 shrink-0 text-accent" />Tutor</span>{p.text}
+          <div key={p.id} data-margin-note={p.id} data-side={side} data-open={openCard === p.id ? "" : undefined} role="button" tabIndex={0} aria-expanded={openCard === p.id}
+            onClick={(e) => { e.stopPropagation(); setOpenCard((x) => (x === p.id ? null : p.id)); }}
+            className={cn("draw-fade absolute w-[220px] cursor-pointer rounded-[10px] border-l-2 border-accent bg-white px-3 py-2 text-meta leading-snug text-stone-700 shadow-[var(--sh)]", openCard === p.id ? "z-[6] shadow-[var(--sh-lg)]" : "z-[4]", side === "left" ? "right-[calc(100%+18px)]" : "left-[calc(100%+18px)]")} style={{ top: p.top }}>
+            <span className="mb-0.5 flex items-center gap-1.5 text-stone-500"><Sparkles className="size-3 shrink-0 text-accent" />Tutor</span>
+            <span data-card-text className={cn("block whitespace-pre-line", openCard === p.id ? "max-h-[50vh] overflow-auto" : "line-clamp-4")}>{p.text}</span>
           </div>
         );
       })}

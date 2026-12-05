@@ -34,6 +34,9 @@ final class ShellViewController: UIViewController, WKNavigationDelegate, WKUIDel
     private let errorView = UIStackView()
     private let errorLabel = UILabel()
     private var kvo: [NSKeyValueObservation] = []
+    private var keyboardObservers: [NSObjectProtocol] = []
+    /// The web view's bottom strip the keyboard covers (pt): the full keyboard or iPadOS's compact shortcut bar.
+    private(set) var keyboardBottom: CGFloat = 0
     private static var resetDone = false
     // UI tests (-uiTest): status, a command field and the result of the last `ink` command
     let debugLabel = UILabel()
@@ -41,6 +44,7 @@ final class ShellViewController: UIViewController, WKNavigationDelegate, WKUIDel
     let dbgField = UITextField()
     var tracker: FrameTracker?
     var pixelWatch: PixelWatch?
+    var kbStatus: [String: Any] = [:]
 
     init(api: API, outbox: Outbox, transport: APIOutboxTransport) {
         self.api = api
@@ -121,6 +125,15 @@ final class ShellViewController: UIViewController, WKNavigationDelegate, WKUIDel
             errorView.widthAnchor.constraint(lessThanOrEqualTo: view.widthAnchor, constant: -32),
         ])
         ink.attach(host: view, webView: wv)
+        // the keyboard's footprint, for the web's bottom-anchored overlays (contract 11 `keyboard`): WebKit doesn't
+        // resize the page for the compact shortcut bar (hardware keyboard, Pencil), so the pills ended up under it
+        let nc = NotificationCenter.default
+        for name in [UIResponder.keyboardWillChangeFrameNotification, UIResponder.keyboardDidChangeFrameNotification, UIResponder.keyboardWillHideNotification] {
+            keyboardObservers.append(nc.addObserver(forName: name, object: nil, queue: .main) { [weak self] n in
+                let end = n.name == UIResponder.keyboardWillHideNotification ? nil : (n.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue
+                MainActor.assumeIsolated { self?.keyboardChanged(end) }
+            })
+        }
         kvo = [
             wv.scrollView.observe(\.contentOffset, options: []) { [weak self] sv, _ in
                 MainActor.assumeIsolated {
@@ -236,6 +249,24 @@ final class ShellViewController: UIViewController, WKNavigationDelegate, WKUIDel
         isLoaded = true
         errorView.isHidden = true
         ink.keepPencilOutOfWebKit()
+        if keyboardBottom > 0 { bridge.emit("keyboard", ["bottom": Double(keyboardBottom)]) }
+        ink.resendPencilState()
+    }
+
+    /// A keyboard frame (screen coordinates; nil = hidden) → the strip of the web view's bottom it covers, sent to the
+    /// web when it changes. A floating keyboard, away from the bottom edge, covers no strip.
+    func keyboardChanged(_ end: CGRect?) {
+        guard let wv = webView else { return }
+        var bottom: CGFloat = 0
+        if let end, end.width > 0, end.height > 0, let screen = view.window?.screen {
+            let f = screen.coordinateSpace.convert(end, to: wv)
+            let b = wv.bounds
+            if f.intersects(b), f.maxY >= b.maxY - 80 { bottom = max(0, b.maxY - f.minY).rounded() }
+        }
+        if AppConfig.isUITest { keyboardMoved() }
+        guard bottom != keyboardBottom else { return }
+        keyboardBottom = bottom
+        bridge.emit("keyboard", ["bottom": Double(bottom)])
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { failed(error) }

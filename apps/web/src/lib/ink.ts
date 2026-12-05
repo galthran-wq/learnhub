@@ -28,17 +28,21 @@ export interface InkUi {
   eraser: "stroke" | "pixel";
   /** The selected tool's options capsule is open. */
   options: boolean;
-  /** The Pencil strip is shown (Done hides it; the Pencil draws either way). */
+  /** The strip opened by hand (the reader capsule's Pencil button); never at launch. */
   strip: boolean;
+  /** The shell saw the Pencil lately (a touch, hover, double-tap or squeeze; `pencil_active`). */
+  pencil: boolean;
+  /** Done while the Pencil was active: hidden until the Pencil has been put down (idle) and comes back. */
+  dismissed: boolean;
   canUndo: boolean;
   canRedo: boolean;
 }
 const KEY = "lh.ink.tools";
 function initial(): InkUi {
-  const d: InkUi = { tool: "pen", previous: "eraser", pen: { color: PEN_COLORS[0], width: PEN_WIDTHS[1] }, highlighter: { color: HL_COLORS[0], width: HL_WIDTHS[1] }, eraser: "stroke", options: false, strip: true, canUndo: false, canRedo: false };
+  const d: InkUi = { tool: "pen", previous: "eraser", pen: { color: PEN_COLORS[0], width: PEN_WIDTHS[1] }, highlighter: { color: HL_COLORS[0], width: HL_WIDTHS[1] }, eraser: "stroke", options: false, strip: false, pencil: false, dismissed: false, canUndo: false, canRedo: false };
   try {
     const s = JSON.parse(localStorage.getItem(KEY) ?? "null");
-    if (s && typeof s === "object") return { ...d, tool: s.tool ?? d.tool, previous: s.previous ?? d.previous, pen: { ...d.pen, ...s.pen }, highlighter: { ...d.highlighter, ...s.highlighter }, eraser: s.eraser ?? d.eraser, strip: s.strip ?? d.strip };
+    if (s && typeof s === "object") return { ...d, tool: s.tool ?? d.tool, previous: s.previous ?? d.previous, pen: { ...d.pen, ...s.pen }, highlighter: { ...d.highlighter, ...s.highlighter }, eraser: s.eraser ?? d.eraser };
   } catch { /* defaults */ }
   return d;
 }
@@ -53,7 +57,7 @@ export function toolState(s: InkUi = inkUi.get()): InkToolState {
 let lastSent = "";
 inkUi.subscribe(() => {
   const s = inkUi.get();
-  try { localStorage.setItem(KEY, JSON.stringify({ tool: s.tool, previous: s.previous, pen: s.pen, highlighter: s.highlighter, eraser: s.eraser, strip: s.strip })); } catch { /* private mode */ }
+  try { localStorage.setItem(KEY, JSON.stringify({ tool: s.tool, previous: s.previous, pen: s.pen, highlighter: s.highlighter, eraser: s.eraser })); } catch { /* private mode */ }
   const t = toolState(s);
   const k = JSON.stringify(t);
   if (k !== lastSent && inkHost) { lastSent = k; native.send("ink_tool", t); }
@@ -62,7 +66,13 @@ inkUi.subscribe(() => {
 export function setTool(tool: InkToolName) {
   inkUi.set((s) => (s.tool === tool ? { ...s, options: tool !== "lasso" && tool !== "select" ? !s.options : false } : { ...s, tool, previous: s.tool, options: false }));
 }
-export function setInk(patch: Partial<Pick<InkUi, "pen" | "highlighter" | "eraser" | "options" | "strip">>) { inkUi.set((s) => ({ ...s, ...patch })); }
+export function setInk(patch: Partial<Pick<InkUi, "pen" | "highlighter" | "eraser" | "options">>) { inkUi.set((s) => ({ ...s, ...patch })); }
+/** The strip and the undo capsule show while the Pencil is in use (or opened by hand), never for finger-only use. */
+export const stripShown = (s: InkUi = inkUi.get()) => s.strip || (s.pencil && !s.dismissed);
+/** Done (or the Pencil button while shown): hide now; the Pencil brings it back after it has been put down. */
+export function hideStrip() { inkUi.set((s) => ({ ...s, strip: false, options: false, dismissed: s.pencil })); }
+/** The reader capsule's Pencil button: the manual way in. */
+export function showStrip() { inkUi.set((s) => ({ ...s, strip: true, dismissed: false })); }
 export function inkUndo(action: "undo" | "redo") { native.send("ink_undo", { action }); }
 
 if (inkHost) {
@@ -78,7 +88,13 @@ if (inkHost) {
     });
     return { ok: true };
   });
-  native.on("ink_palette", () => { inkUi.set((s) => ({ ...s, tool: s.tool === "lasso" || s.tool === "select" || s.tool === "eraser" ? "pen" : s.tool, strip: true, options: true })); return { ok: true }; });
+  native.on("ink_palette", () => { inkUi.set((s) => ({ ...s, tool: s.tool === "lasso" || s.tool === "select" || s.tool === "eraser" ? "pen" : s.tool, pencil: true, dismissed: false, options: true })); return { ok: true }; });
+  // the Pencil touched, hovered, was double-tapped or squeezed (true), or has been idle a while (false)
+  native.on("pencil_active", (p) => {
+    const on = !!p?.active;
+    inkUi.set((s) => (s.pencil === on && (on || !s.dismissed) ? s : { ...s, pencil: on, dismissed: on ? s.dismissed : false, options: on ? s.options : s.strip && s.options }));
+    return { ok: true };
+  });
   native.on("ink_state", (p) => { inkUi.set((s) => (s.canUndo === !!p.canUndo && s.canRedo === !!p.canRedo ? s : { ...s, canUndo: !!p.canUndo, canRedo: !!p.canRedo })); return { ok: true }; });
   // ⌘⇧D: the Pencil selects text ↔ the previous drawing tool
   addEventListener("keydown", (e) => {

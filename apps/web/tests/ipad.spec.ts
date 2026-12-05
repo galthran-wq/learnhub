@@ -3,7 +3,7 @@
 // window.webkit.messageHandlers.lh). The shell draws Pencil ink natively, so the web app reports where every ink
 // layer is (`ink_layout`), shows the Pencil tools and answers the shell's pinch, Pencil taps and Pencil selection.
 import { expect, test, type Page } from "@playwright/test";
-import { newProject, putFile, redDotPng, SCREENS, selectText, uploadBook } from "./env";
+import { newProject, putFile, redDotPng, SCREENS, selectText, showChrome, uploadBook } from "./env";
 
 let project = "";
 let source = "";
@@ -74,7 +74,8 @@ test("iPad app: the PC workspace with the pdf.js reader; ink layers reported to 
   // no ink PNG in the app: the shell draws the live ink
   await expect(page.locator(".page img.ink")).toHaveCount(0);
 
-  // the Pencil strip floats over the page (ui-v4); the tool goes to the shell
+  // the Pencil strip floats over the page (ui-v4) while the Pencil is in use; the tool goes to the shell
+  await emit(page, "pencil_active", { active: true });
   await expect(page.locator("[data-ink-strip] [data-ink-tool]")).toHaveCount(5);
   await expect.poll(() => last(page, "ink_tool")).toMatchObject({ tool: "pen" });
 
@@ -155,10 +156,47 @@ test("iPad app: the PC workspace with the pdf.js reader; ink layers reported to 
   await page.keyboard.press("Escape");
 });
 
+test("iPad app: the Pencil strip shows only while the Pencil is in use, or when opened from the reader's capsule", async ({ page }) => {
+  await page.goto(`/p/${project}/read/${source}`);
+  await expect(page.locator('.textLayer[data-page="1"][data-ready="1"]')).toHaveCount(1);
+  const strip = page.locator("[data-ink-strip]"), undo = page.locator("[data-ink-undo]");
+  // at launch and for fingers: nothing
+  await expect(strip).toHaveCount(0);
+  await expect(undo).toHaveCount(0);
+  await page.locator("[data-viewer]").evaluate((e) => { e.scrollTop = 300; });
+  await page.locator("[data-viewer]").tap({ position: { x: 20, y: 300 } });
+  await expect(strip).toHaveCount(0);
+  // the Pencil touches or hovers: strip and undo capsule; idle for a while: gone again
+  await emit(page, "pencil_active", { active: true });
+  await expect(strip).toBeVisible();
+  await expect(undo).toBeVisible();
+  await emit(page, "pencil_active", { active: false });
+  await expect(strip).toHaveCount(0);
+  await expect(undo).toHaveCount(0);
+  // a double-tap asking for the colours shows it too
+  await emit(page, "ink_palette", {});
+  await expect(page.locator('[data-ink-options="pen"]')).toBeVisible();
+  await emit(page, "pencil_active", { active: false });
+  await expect(strip).toHaveCount(0);
+  // the manual way in: the Pencil button in the reader's capsule (stays until Done, whatever the Pencil does)
+  await showChrome(page);
+  await page.locator("[data-ink-pencil-btn]").click();
+  await expect(strip).toBeVisible();
+  await emit(page, "pencil_active", { active: false });
+  await expect(strip).toBeVisible();
+  await page.locator("[data-ink-done]").click();
+  await expect(strip).toHaveCount(0);
+  // a reload: hidden again (never shown at launch)
+  await page.reload();
+  await expect(page.locator('.textLayer[data-page="1"][data-ready="1"]')).toHaveCount(1);
+  await expect(strip).toHaveCount(0);
+});
+
 test("iPad app: the Pencil tool strip, Pencil taps and selection, pointer selection", async ({ page }) => {
   await page.goto(`/p/${project}/read/${source}`);
   await expect(page.locator('.textLayer[data-page="1"][data-ready="1"]')).toHaveCount(1);
   const tool = (t: string) => page.locator(`[data-ink-tool="${t}"]`);
+  await emit(page, "pencil_active", { active: true });
 
   // the selected tool again: its options float under the bar (Goodnotes style), reported as an occluder
   await tool("pen").click();
@@ -192,10 +230,14 @@ test("iPad app: the Pencil tool strip, Pencil taps and selection, pointer select
   await expect(page.locator('[data-ink-options="pen"]')).toBeVisible();
   await tool("pen").click(); // closes the options
 
-  // Done hides the strip (the Pencil still draws); the Pencil button in the undo capsule brings it back
+  // Done hides the strip and the undo capsule (the Pencil still draws), until the Pencil is put down and comes back
   await page.locator("[data-ink-done]").click();
   await expect(page.locator("[data-ink-strip]")).toHaveCount(0);
-  await page.locator("[data-ink-strip-open]").click();
+  await expect(page.locator("[data-ink-undo]")).toHaveCount(0);
+  await emit(page, "pencil_active", { active: true });
+  await expect(page.locator("[data-ink-strip]")).toHaveCount(0);
+  await emit(page, "pencil_active", { active: false });
+  await emit(page, "pencil_active", { active: true });
   await expect(page.locator("[data-ink-strip]")).toBeVisible();
 
   // undo / redo: enabled by the shell, sent to it
@@ -208,7 +250,9 @@ test("iPad app: the Pencil tool strip, Pencil taps and selection, pointer select
   const done = (await page.locator("[data-ink-done]").boundingBox())!;
   await emit(page, "ink_tap", { x: done.x + done.width / 2, y: done.y + done.height / 2 });
   await expect(page.locator("[data-ink-strip]")).toHaveCount(0);
-  await page.locator("[data-ink-strip-open]").click();
+  await emit(page, "pencil_active", { active: false });
+  await emit(page, "pencil_active", { active: true });
+  await expect(page.locator("[data-ink-strip]")).toBeVisible();
 
   // Pencil "Select text": a drag selects as a mouse would, and the selection menu comes up
   const span = (text: string) => page.locator('.textLayer[data-page="1"] span', { hasText: text }).first();
@@ -240,6 +284,7 @@ test("iPad app: a note reports its column to the shell and keeps writing room be
   await page.goto(`/p/${project}/notes/inked.md`);
   await expect(page.locator("[data-note-editor]")).toContainText("Paragraph 40");
   await expect(page.locator("#note-ink")).toHaveCount(0);
+  await emit(page, "pencil_active", { active: true });
   await expect(page.locator("[data-ink-strip]")).toBeVisible();
 
   const dom = () => page.evaluate(() => {

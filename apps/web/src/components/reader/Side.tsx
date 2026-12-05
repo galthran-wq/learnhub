@@ -101,6 +101,9 @@ export function NoteBox({ a, focus, source, onColor, onClose, onDelete, onAsk, o
     setPos({ top: r.bottom + 8 + bh > innerHeight ? Math.max(56, r.top - bh - 8) : r.bottom + 8, left: Math.min(innerWidth - bw - 8, Math.max(8, r.left + r.width / 2 - bw / 2)) });
   }, [a.id]);
   const latest = useRef(text); latest.current = text;
+  // the comment box grows with its text (a several-line comment shows whole, scrolling past 40 % of the window)
+  const area = useRef<HTMLTextAreaElement>(null);
+  useLayoutEffect(() => { const t = area.current; if (!t) return; t.style.height = "auto"; t.style.height = `${t.scrollHeight + 2}px`; }, [text, commentOn]);
   const closeRef = useRef(onClose); closeRef.current = onClose;
   useEffect(() => {
     const down = (e: PointerEvent) => { if (box.current && !box.current.contains(e.target as Node)) closeRef.current(latest.current.trim()); };
@@ -131,9 +134,9 @@ export function NoteBox({ a, focus, source, onColor, onClose, onDelete, onAsk, o
         <button id="hl-ask" onClick={() => onAsk(text.trim())} className={cn("flex items-center gap-1.5 rounded-[7px] pl-[7px] pr-[9px] text-ui font-medium text-accent-strong hover:bg-stone-900/5", coarse ? "h-10" : "h-7")}><Sparkles className="size-4" />Ask</button>
       </div>
       {commentOn && (
-        <textarea id="comment-input" autoFocus={focus || !a.comment} value={text} rows={1} onChange={(e) => setText(e.target.value)} placeholder="Add a comment (Enter saves)"
+        <textarea ref={area} id="comment-input" autoFocus={focus || !a.comment} value={text} rows={1} onChange={(e) => setText(e.target.value)} placeholder="Add a comment (Enter saves)"
           onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); onClose(text.trim()); } }}
-          className="mx-1 mb-1 block w-[calc(100%-8px)] resize-none border-0 border-t border-stone-200 bg-transparent px-1.5 pb-1 pt-[7px] text-ui leading-snug outline-none placeholder:text-stone-500" />
+          className="mx-1 mb-1 block max-h-[40vh] w-[calc(100%-8px)] resize-none overflow-y-auto border-0 border-t border-stone-200 bg-transparent px-1.5 pb-1 pt-[7px] text-ui leading-snug outline-none placeholder:text-stone-500" />
       )}
     </div>
   );

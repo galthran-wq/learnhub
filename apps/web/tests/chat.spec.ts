@@ -1,7 +1,7 @@
 // The chat contract (11 §Chat, §Client tools) against a tiny fake responder: the page's WebSocket is routed
 // through Playwright; chat_send is answered here, everything else goes to the real server.
 import { expect, test, type WebSocketRoute } from "@playwright/test";
-import { api, getFile, newProject, SCREENS, selectText, uploadBook, openView } from "./env";
+import { api, BOOK_PAGES, getFile, newProject, SCREENS, selectText, uploadBook, openView } from "./env";
 
 let project = "";
 let source = "";
@@ -251,6 +251,117 @@ test("walkthrough: a step's passage at the foot of the page stays clear of the s
   await page.locator("[data-page-input]").fill("2");
   await page.keyboard.press("Enter");
   await expect(page.locator("[data-walk-pos]")).toHaveAttribute("data-walk-pos", "bottom");
+});
+
+test("iPad keyboard: the shell's `keyboard` strip lifts the step pill, the back pill and the floating chat above it", async ({ page }, info) => {
+  // the iPad app (contract 11 `keyboard`): the shell reports the strip its keyboard or compact shortcut bar covers
+  await page.addInitScript(() => { (window as unknown as { lhHost: unknown }).lhHost = { host: "ipad", device: "ipad-0000kbd0", ink: false, version: 2 }; });
+  const t = await fakeTutor(page);
+  await page.goto(`/p/${project}/read/${source}?page=1`);
+  await expect(page.locator(".textLayer[data-page='1'][data-ready='1']")).toBeVisible();
+  await page.keyboard.press("/");
+  await page.fill("#tutor-input", "Walk me through this page");
+  await page.keyboard.press("Enter");
+  await expect.poll(() => t.sent.length).toBe(1);
+  t.emit("chat_done", { chat_id: "c1", turn_id: "t1", message: { id: "m1", role: "assistant", turn_id: "t1", text: "Step one.", walkthrough: { active: true, step: 1, total: 3, title: "The start" } } });
+  const pill = page.locator("#walk-pill");
+  await expect(pill).toBeVisible();
+  // a jump inside the book: "Back to p. 1" above the step pill
+  await page.locator("[data-viewer]").click({ position: { x: 10, y: 300 } });
+  await page.keyboard.press("g");
+  await page.locator("[data-page-input]").fill("2");
+  await page.keyboard.press("Enter");
+  const back = page.locator("#return-chip");
+  await expect(back).toBeVisible();
+  const bottomOf = async (sel: string) => { const b = (await page.locator(sel).boundingBox())!; return b.y + b.height; };
+  const vh = await page.evaluate(() => innerHeight);
+  const pill0 = await bottomOf("#walk-pill"), back0 = await bottomOf("#return-chip");
+  const send = (bottom: number) => page.evaluate((b) => window.lhBridge!.receive({ id: "", type: "keyboard", payload: { bottom: b } }), bottom);
+  // the compact shortcut bar (about 70 px), then the full keyboard
+  for (const kb of [70, 340]) {
+    await send(kb);
+    await expect.poll(() => bottomOf("#walk-pill"), { message: `step pill above a ${kb} px keyboard` }).toBeLessThanOrEqual(vh - kb - 8);
+    expect(await bottomOf("#return-chip")).toBeLessThanOrEqual((await pill.boundingBox())!.y);
+    expect(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--kb").trim())).toBe(`${kb}px`);
+  }
+  await page.screenshot({ path: `${SCREENS}/keyboard-lift-${info.project.name}.png` });
+  // the floating chat card: inside the room above the keyboard
+  await page.evaluate(() => (document.querySelector("[aria-label='Float the tutor']") as HTMLElement | null)?.click());
+  const card = page.locator("[data-chat-mode='floating']");
+  if (await card.count()) {
+    await expect.poll(async () => { const b = (await card.boundingBox())!; return b.y + b.height; }).toBeLessThanOrEqual(vh - 340);
+  }
+  // hidden: back where they were
+  await send(0);
+  await expect.poll(() => bottomOf("#walk-pill")).toBeCloseTo(pill0, 0);
+  expect(Math.abs((await bottomOf("#return-chip")) - back0)).toBeLessThan(4);
+});
+
+test("a three-line tutor margin note and a three-line comment show whole when clicked (card, marker, comment box)", async ({ page }) => {
+  const NOTE = "First line of the tutor's note.\nSecond line, which used to be cut off.\nThird line: the end of the note.";
+  const COMMENT = "Comment line one.\nComment line two.\nComment line three.";
+  const own = (await uploadBook(project, BOOK_PAGES.map((p) => [...p, "An own copy for the margin test."]), "lines.pdf")).id; // its own book: the other tests' highlights stay theirs
+  const t = await fakeTutor(page);
+  await page.goto(`/p/${project}/read/${own}?page=1`);
+  await expect(page.locator(".textLayer[data-page='1'][data-ready='1']")).toBeVisible();
+  await page.fill("#tutor-input", "Annotate this");
+  await page.keyboard.press("Enter");
+  await expect.poll(() => t.sent.length).toBe(1);
+  const ann = await t.call("annotate", { source: own, items: [{ kind: "margin_note", at: { page: 1, quote: "magical things a program can do" }, text: NOTE }] });
+  expect(ann.result.ok).toBe(true);
+  const fully = (sel: string) => page.locator(sel).evaluate((e) => {
+    const r = e.getBoundingClientRect();
+    return { text: (e as HTMLElement).innerText, clipped: e.scrollHeight > e.clientHeight + 1, h: r.height };
+  });
+  // a card in the margin (wide pane) or a marker in the page's margin (narrow): either way all three lines on a click
+  const card = page.locator("[data-margin-note]").first();
+  await expect(card).toBeVisible();
+  await card.click();
+  if (await card.getAttribute("data-marker")) {
+    const p = await fully("[data-marker-text]");
+    expect(p.text).toBe(NOTE);
+    expect(p.clipped).toBe(false);
+  } else {
+    await expect(card).toHaveAttribute("data-open", "");
+    const p = await fully(`[data-margin-note] [data-card-text]`);
+    expect(p.text).toBe(NOTE);
+    expect(p.clipped).toBe(false);
+    expect(p.h).toBeGreaterThan(40); // three lines, not one
+  }
+  // a comment of three lines (Shift+Enter): the comment box shows it whole when opened again from its card
+  await page.keyboard.press("Escape");
+  await selectText(page, 1, "it is also legal for a function to call itself");
+  await page.click("#sel-comment");
+  await page.fill("#comment-input", COMMENT);
+  await page.keyboard.press("Enter");
+  await expect(page.locator("#note-box")).toHaveCount(0);
+  const opener = page.locator("[data-comment-card], [data-marker='comment']").first();
+  await expect(opener).toBeVisible();
+  await opener.click();
+  await expect(page.locator("#comment-input")).toHaveValue(COMMENT);
+  const box = await fully("#comment-input");
+  expect(box.clipped, "the comment box shows every line").toBe(false);
+  expect(box.h).toBeGreaterThan(50);
+});
+
+test("keyboard fallback (no shell): the visual viewport's hidden bottom lifts the step pill", async ({ page }) => {
+  const t = await fakeTutor(page);
+  await page.goto(`/p/${project}/read/${source}?page=1`);
+  await expect(page.locator(".textLayer[data-page='1'][data-ready='1']")).toBeVisible();
+  await page.keyboard.press("/");
+  await page.fill("#tutor-input", "Walk me through this page");
+  await page.keyboard.press("Enter");
+  await expect.poll(() => t.sent.length).toBe(1);
+  t.emit("chat_done", { chat_id: "c1", turn_id: "t1", message: { id: "m1", role: "assistant", turn_id: "t1", text: "Step one.", walkthrough: { active: true, step: 1, total: 3, title: "The start" } } });
+  await expect(page.locator("#walk-pill")).toBeVisible();
+  // a browser that overlays its keyboard shrinks the visual viewport, not the layout viewport
+  const vh = await page.evaluate(() => innerHeight);
+  await page.evaluate(() => {
+    const vv = window.visualViewport!;
+    Object.defineProperty(vv, "height", { configurable: true, get: () => innerHeight - 300 });
+    vv.dispatchEvent(new Event("resize"));
+  });
+  await expect.poll(async () => { const b = (await page.locator("#walk-pill").boundingBox())!; return b.y + b.height; }).toBeLessThanOrEqual(vh - 300 - 8);
 });
 
 test("stored chats: step presses as dividers (older chats too), no header on the ending message, chat_title renames", async ({ page }) => {

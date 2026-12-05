@@ -87,12 +87,22 @@ final class PaneInk: NSObject, PKCanvasViewDelegate {
     /// The report the canvas's drawing was assembled for: each layer's strokes sit at its surface's origin in it
     /// (content px / scale). Every drawing <-> layer conversion goes through it.
     private(set) var asm: InkScrollerReport
-    /// A report that is `asm` scaled about a point (a zoom gesture's CSS transform on the page layer, or any zoom of
-    /// a lone page) moves the canvas instead of re-assembling it: zoomScale is the new scale and the canvas content is
-    /// shifted by this many px. Setting a new drawing makes PencilKit drop its rendered tiles and draw them again;
-    /// doing that on every step of a zoom-out gesture left the ink blank while the gesture ran.
+    /// A report that is `asm` scaled by `gestureScale` about a point and moved by `shift` px (a zoom gesture's CSS
+    /// transform on the page layer) is shown by scaling the canvas view the same way, as the page layer is scaled:
+    /// its drawing, zoom and rendered tiles stay as they are, and the canvas grows (in its own units) to cover the
+    /// pane when scaled down. Re-assembling on every step (a new drawing makes PencilKit drop its tiles) and setting
+    /// `zoomScale` step by step (its tiles then come back at mixed scales, in the wrong places, or not at all) both
+    /// left the ink missing or misplaced while a zoom-out gesture ran. The settled layout re-assembles once.
+    private(set) var gestureScale: CGFloat = 1
     private(set) var shift: CGPoint = .zero
     private(set) var rescaleCount = 0
+    private var settleWork: DispatchWorkItem?
+    /// A new drawing is drawn by PencilKit a few frames later (sometimes only after a nudge, S1): until it says it
+    /// has rendered, a raster of the new drawing's visible part, made synchronously, covers the canvas exactly, so
+    /// the ink never blinks when a zoom settles.
+    private var cover: UIImageView?
+    private var coverOffset: CGPoint = .zero
+    private(set) var coverCount = 0
     private var pending: InkScrollerReport?
     private var pendingTicks = 0
     private var pendingSince = Date()
@@ -135,6 +145,7 @@ final class PaneInk: NSObject, PKCanvasViewDelegate {
         canvas.delegate = self
         canvas.isUserInteractionEnabled = false
         canvas.accessibilityIdentifier = "inkCanvas"
+        canvas.layer.anchorPoint = .zero   // scaled about the container's origin (layoutCanvas)
         container.addSubview(canvas)
     }
 
@@ -221,14 +232,27 @@ final class PaneInk: NSObject, PKCanvasViewDelegate {
         layoutFrame()
         let z = r.scale
         var moved = force || old.scale != r.scale || old.surfaces != r.surfaces
+        settleWork?.cancel()
         if moved, !force, let t = uniformShift(r) {
-            shift = t   // the same layout, scaled and moved: zoom the canvas, keep its drawing and tiles
+            // the assembled layout, scaled and moved: scale the canvas view, keep its drawing and tiles
+            gestureScale = r.scale / asm.scale
+            shift = t
+            dropCover()
             moved = false
             rescaleCount += 1
+            layoutCanvas()
+            if abs(gestureScale - 1) > 1e-4 || abs(t.x) > 0.01 || abs(t.y) > 0.01 {
+                // settled like this (a lone page zoomed, no re-layout follows): draw it sharp at this scale
+                let w = DispatchWorkItem { [weak self] in if self?.isDrawing == false { self?.assemble() } }
+                settleWork = w
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: w)
+            }
         } else if moved {
-            shift = .zero   // assembled below, at this report's origins
+            gestureScale = 1   // assembled below, at this report's origins and zoom
+            shift = .zero
+            if abs(canvas.zoomScale - z) > 1e-6 { canvas.zoomScale = z }
+            layoutCanvas()
         }
-        if abs(canvas.zoomScale - z) > 1e-6 { canvas.zoomScale = z }
         updateContentSize()
         sync()
         // layers: observe the ones laid out here; make the ones with ink exist
@@ -267,13 +291,33 @@ final class PaneInk: NSObject, PKCanvasViewDelegate {
         return t
     }
 
-    /// The canvas content covers the scrollport, the scroller's content and every surface (zoomed canvas px).
+    /// The canvas content covers the assembled content, every surface and the part of the canvas on screen
+    /// (canvas px at the assembled zoom).
     private func updateContentSize() {
-        let r = report
-        var w = max(r.content.width - shift.x, r.rect.width), h = max(r.content.height - shift.y, r.rect.height)
-        for s in r.surfaces { w = max(w, s.rect.maxX - shift.x); h = max(h, s.rect.maxY - shift.y) }
+        let a = asm, off = canvasOffset(), b = canvas.bounds.size
+        var w = max(a.content.width, a.rect.width, off.x + b.width), h = max(a.content.height, a.rect.height, off.y + b.height)
+        for s in a.surfaces { w = max(w, s.rect.maxX); h = max(h, s.rect.maxY) }
         let size = CGSize(width: ceil(w), height: ceil(h))
-        if canvas.contentSize != size { canvas.contentSize = size }
+        if canvas.contentSize.width < size.width - 0.5 || canvas.contentSize.height < size.height - 0.5 || (gestureScale == 1 && shift == .zero && canvas.contentSize != size) {
+            canvas.contentSize = size
+        }
+    }
+
+    /// The canvas view over the container: unscaled at rest; during a zoom gesture scaled by `gestureScale` about the
+    /// container's origin, its bounds grown or shrunk so that it still covers the container exactly.
+    private func layoutCanvas() {
+        let k = gestureScale
+        let size = CGSize(width: container.bounds.width / k, height: container.bounds.height / k)
+        if canvas.bounds.size != size { canvas.bounds.size = size }
+        if canvas.layer.position != .zero { canvas.layer.position = .zero }
+        let t = k == 1 ? CGAffineTransform.identity : CGAffineTransform(scaleX: k, y: k)
+        if canvas.transform != t { canvas.transform = t }
+    }
+
+    /// The canvas offset that puts the assembled drawing where the page layer is now.
+    private func canvasOffset() -> CGPoint {
+        let o = scrollView?.contentOffset ?? report.scroll
+        return CGPoint(x: (o.x - shift.x) / gestureScale, y: (o.y - shift.y) / gestureScale)
     }
 
     /// Where a layer's strokes start in canvas (drawing) coordinates.
@@ -288,7 +332,7 @@ final class PaneInk: NSObject, PKCanvasViewDelegate {
         let f = CGRect(x: web.frame.minX + report.rect.minX - main.x, y: web.frame.minY + report.rect.minY - main.y,
                        width: report.rect.width, height: report.rect.height)
         if container.frame != f { container.frame = f }
-        if canvas.frame != container.bounds { canvas.frame = container.bounds }
+        layoutCanvas()
     }
 
     /// The scroll view WebKit made for this scroller: a UIScrollView inside the web view whose frame is the
@@ -339,9 +383,10 @@ final class PaneInk: NSObject, PKCanvasViewDelegate {
     /// Copies the scroller's offset onto the canvas. Called synchronously from KVO, in the same run-loop turn and
     /// Core Animation transaction as the scroll change itself.
     func sync() {
-        let o = scrollView?.contentOffset ?? report.scroll
-        let off = CGPoint(x: o.x - shift.x, y: o.y - shift.y)
+        let off = canvasOffset()
         if canvas.contentOffset != off { canvas.contentOffset = off }
+        if let c = cover { c.frame.origin = CGPoint(x: coverOffset.x - off.x, y: coverOffset.y - off.y) }
+        if gestureScale != 1 || shift != .zero { updateContentSize() }
         syncCount += 1
     }
 
@@ -377,9 +422,14 @@ final class PaneInk: NSObject, PKCanvasViewDelegate {
         var strokes: [PKStroke] = []
         assembled = [:]
         layerSigs = [:]
-        if asm != report || shift != .zero {
+        settleWork?.cancel()
+        dropCover()
+        if asm != report || shift != .zero || gestureScale != 1 {
             asm = report
             shift = .zero
+            gestureScale = 1
+            if abs(canvas.zoomScale - report.scale) > 1e-6 { canvas.zoomScale = report.scale }
+            layoutCanvas()
             updateContentSize()
             sync()
         }
@@ -397,8 +447,10 @@ final class PaneInk: NSObject, PKCanvasViewDelegate {
             }
             layerSigs[s.layer] = sigs
         }
+        let drawing = PKDrawing(strokes: strokes)
+        coverWith(drawing)
         isLoading = true
-        canvas.drawing = PKDrawing(strokes: strokes)
+        canvas.drawing = drawing
         isLoading = false
         container.um.removeAllActions()
         needsAssemble = false
@@ -410,13 +462,17 @@ final class PaneInk: NSObject, PKCanvasViewDelegate {
     /// first assembly); a zoom and offset nudge forces it. Twice, since the first can land before PencilKit's own
     /// layout pass.
     func refreshRender() {
-        for delay in [0.0, 0.08, 0.35] {
+        for delay in [0.0, 0.08, 0.35, 0.8] {
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-                guard let self, !self.isDrawing, self.container.window != nil else { return }
-                let z = self.canvas.zoomScale, o = self.canvas.contentOffset
+                guard let self, !self.isDrawing, self.container.window != nil, self.gestureScale == 1 else { return }
+                let z = self.canvas.zoomScale, o = self.canvas.contentOffset, b = self.canvas.bounds.size
                 self.canvas.zoomScale = z * 1.001
                 self.canvas.contentOffset = CGPoint(x: o.x, y: o.y + 0.5)
                 self.canvas.zoomScale = z
+                // a visible-rect change makes PencilKit lay its tiles out again
+                self.canvas.bounds.size = CGSize(width: b.width + 1, height: b.height)
+                self.canvas.layoutIfNeeded()
+                self.canvas.bounds.size = b
                 self.canvas.setNeedsLayout()
                 self.canvas.layoutIfNeeded()
                 self.sync()
@@ -427,6 +483,38 @@ final class PaneInk: NSObject, PKCanvasViewDelegate {
     func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
         guard !isLoading else { return }
         split(canvasView.drawing)
+    }
+
+    /// Covers the canvas with a raster of `drawing`'s visible part at the canvas's zoom (see `cover`).
+    private func coverWith(_ drawing: PKDrawing) {
+        cover?.removeFromSuperview()
+        cover = nil
+        guard container.window != nil, gestureScale == 1, !drawing.strokes.isEmpty else { return }
+        let z = canvas.zoomScale, off = canvas.contentOffset, size = canvas.bounds.size
+        let r = CGRect(x: off.x / z, y: off.y / z, width: size.width / z, height: size.height / z)
+        guard drawing.bounds.intersects(r) else { return }
+        let img = drawing.image(from: r, scale: z * (container.window?.screen.scale ?? 2))
+        let v = UIImageView(image: img)
+        v.frame = CGRect(origin: .zero, size: size)
+        v.isUserInteractionEnabled = false
+        v.accessibilityIdentifier = "inkCover"
+        container.addSubview(v)
+        cover = v
+        coverOffset = off
+        coverCount += 1
+        // never longer than this, whatever PencilKit says
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self, weak v] in if let v, self?.cover === v { self?.dropCover() } }
+    }
+
+    private func dropCover() {
+        cover?.removeFromSuperview()
+        cover = nil
+    }
+
+    func canvasViewDidFinishRendering(_ canvasView: PKCanvasView) {
+        guard let v = cover else { return }
+        // on screen with the next commit: then the raster goes
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self, weak v] in if let v, self?.cover === v { self?.dropCover() } }
     }
 
     func canvasViewDidEndUsingTool(_ canvasView: PKCanvasView) {

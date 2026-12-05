@@ -60,11 +60,19 @@ test("smooth zoom: Ctrl+wheel scales with a transform, then commits once, keepin
   const rel = (b: { x: number; y: number; width: number; height: number }) => ({ fx: (x - b.x) / b.width, fy: (y - b.y) / b.height });
   const before = rel(pg);
   await page.mouse.move(x, y);
-  await page.keyboard.down("Control");
-  for (let i = 0; i < 4; i++) await page.mouse.wheel(0, -40);
-  await page.keyboard.up("Control");
+  // one gesture: Ctrl+wheel steps a frame apart, as a trackpad pinch sends them. (Playwright's own wheel steps came
+  // more than 150 ms apart on the WebKit runner, so each committed on its own, and a page centred at fit can't keep
+  // its point under the pointer through a commit that would need a negative scrollLeft.)
+  const during = await page.evaluate(async ([x, y]) => {
+    const el = document.elementFromPoint(x, y)!;
+    for (let i = 0; i < 4; i++) {
+      el.dispatchEvent(new WheelEvent("wheel", { deltaY: -40, ctrlKey: true, clientX: x, clientY: y, bubbles: true, cancelable: true }));
+      await new Promise((r) => setTimeout(r, 16));
+    }
+    return document.querySelector("[data-page-layer]")!.getAttribute("style") ?? "";
+  }, [x, y] as const);
   // during the gesture: only a transform on the page layer
-  await expect(page.locator("[data-page-layer]")).toHaveAttribute("style", /scale\(/);
+  expect(during).toMatch(/scale\(/);
   // committed: no transform, a larger zoom, the same point of the page under the pointer
   await expect.poll(() => zoomOf(page)).toBeGreaterThan(z0 + 5);
   await expect(page.locator("[data-page-layer]")).not.toHaveAttribute("style", /scale\(/);

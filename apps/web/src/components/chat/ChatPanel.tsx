@@ -8,6 +8,7 @@ import { chat, chatModel, errorText, loadChats, newChat, openChat, removeQuote, 
 import { coarse, device, shell } from "@/lib/host";
 import { openTarget, openUrl } from "@/lib/open";
 import { useProject } from "@/lib/project";
+import { keyboard } from "@/lib/keyboard";
 import { useStore } from "@/lib/store";
 import { toast } from "@/lib/toast";
 import { bumpMarks, chatDock, FLOAT_MIN_H, FLOAT_MIN_W, setChatMin, setFloatRect, setFsChat, toggleDock, tutorMarks, ui } from "@/lib/ui";
@@ -33,6 +34,11 @@ export function ChatPanel({ project, variant = "side", floating = false }: { pro
   const d = useProject();
   const fl = variant === "side" && floating;
   const dock = useStore(chatDock);
+  // the floating card stays above the iPad's keyboard or shortcut bar (shrinks, then moves up; not remembered)
+  const kb = useStore(keyboard, (k) => k);
+  const room = innerHeight - kb - 8;
+  const fh = kb ? Math.max(160, Math.min(dock.h, room - 8)) : dock.h;
+  const fy = kb ? Math.max(8, Math.min(dock.y, room - fh)) : dock.y;
   const fullscreen = useStore(ui, (u) => u.fullscreen);
   const s = useStore(chat);
   const [text, setText] = useState("");
@@ -167,7 +173,7 @@ export function ChatPanel({ project, variant = "side", floating = false }: { pro
     )}
     <aside id="tutor" data-chat-panel data-chat-mode={variant === "side" ? (fl ? "floating" : "docked") : undefined}
       data-sheet={asSheet ? "" : undefined}
-      style={fl ? { left: dock.x, top: dock.y, width: dock.w, height: dock.h } : asSheet ? { height: sheetH } : variant === "side" ? { "--chat-w": `${width}px` } as React.CSSProperties : undefined}
+      style={fl ? { left: dock.x, top: fy, width: dock.w, height: fh } : asSheet ? { height: Math.min(sheetH, innerHeight - kb - 40), bottom: kb } : variant === "side" ? { "--chat-w": `${width}px` } as React.CSSProperties : undefined}
       className={cn("flex flex-col bg-white",
         fl ? cn("fixed z-[55] rounded-2xl shadow-[var(--sh-lg)]", dock.min && "hidden", anim && "transition-[left,top] duration-300 ease-out")
           : asSheet ? "card-in absolute inset-x-0 bottom-0 z-40 rounded-t-[18px] shadow-[0_-12px_40px_-8px_rgba(28,25,23,.25)]"

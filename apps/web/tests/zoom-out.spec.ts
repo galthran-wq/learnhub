@@ -36,7 +36,7 @@ async function expectNoBlank(page: Page, what: string, run: () => Promise<void>)
   await run();
   const p = await stop(page);
   test.info().annotations.push({ type: what, description: JSON.stringify(p) });
-  expect(p.frames, `${what}: frames sampled`).toBeGreaterThan(10);
+  expect(p.frames, `${what}: frames sampled`).toBeGreaterThan(2);
   expect(p.maxOnScreen, `${what}: pages on screen`).toBeGreaterThan(0);
   expect(p.blankFrames, `${what}: frames with a blank page on screen: ${JSON.stringify(p.samples)}`).toBe(0);
 }

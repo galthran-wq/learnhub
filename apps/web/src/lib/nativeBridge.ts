@@ -59,6 +59,8 @@ export interface FromNative {
   ink_tool_changed: Partial<InkToolState>;
   /** Pencil double-tap or squeeze asks for the tool's options (colours). */
   ink_palette: Record<string, never>;
+  /** The Pencil is in use (a touch, hover, double-tap or squeeze) or has been idle for a while: the strip shows or hides. */
+  pencil_active: { active: boolean };
   ink_state: { canUndo: boolean; canRedo: boolean };
   /** Bottom of a note's ink in note px (0 = no ink): the note keeps writing room below it. */
   ink_extent: { layer: string; h: number };
@@ -73,6 +75,8 @@ export interface FromNative {
   tab_select: { index: number };
   tab_step: { dir: 1 | -1 };
   tab_close: Record<string, never>;
+  /** px of the web view's bottom the keyboard covers: the full keyboard or the compact shortcut bar (0 = none). */
+  keyboard: { bottom: number };
 }
 
 type WK = { postMessage: (env: unknown) => Promise<Reply> };

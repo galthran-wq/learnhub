@@ -17,6 +17,12 @@ final class ShellTests: AppUITestCase {
         // the project home and the reader, in the web app's own interface
         debug("nav /p/ci/read/book")
         waitPane("reader:")
+        // no Pencil strip at launch or for fingers; the Pencil's first touch (or hover, double-tap, squeeze) brings
+        // it up: the simulator has no Pencil, so `ink pencil on` stands in for the shell's sensor (device checklist)
+        sleep(2)
+        XCTAssertFalse(el("Undo ink").exists, "no Pencil capsules before the Pencil is used")
+        shot("shell-1b2-reader-no-strip")
+        ink("pencil on")
         XCTAssertTrue(el("Undo ink").waitForExistence(timeout: 10), "the Pencil capsules over the reader")
         for t in ["Pen", "Highlighter", "Eraser", "Lasso (move ink)", "Done"] {
             XCTAssertTrue(el(t).exists, "Pencil strip: \(t)")
@@ -32,6 +38,9 @@ final class ShellTests: AppUITestCase {
         XCTAssertTrue(el("Size 3").waitForExistence(timeout: 5), "the pen's options float under the strip")
         shot("shell-1c-reader-pen-options")
         el("Pen").tap()
+        // idle: the strip goes away again
+        ink("pencil off")
+        XCTAssertTrue(el("Undo ink").waitForNonExistence(timeout: 5), "the strip hides once the Pencil is idle")
 
         // two sides and the chat: the PC workspace
         debug("split")
@@ -55,6 +64,44 @@ final class ShellTests: AppUITestCase {
         XCTAssertTrue(app.secureTextFields["passwordField"].waitForExistence(timeout: 15), "native login after the web's Log out")
         loginIfNeeded()
         XCTAssertTrue(web.waitForExistence(timeout: 20))
+    }
+
+    /// The keyboard (the software keyboard here; on a device also the compact shortcut bar of a hardware keyboard or
+    /// the Pencil) is reported to the web, which lifts its bottom-anchored overlays above it.
+    func test2_BottomOverlaysStayAboveTheKeyboard() throws {
+        continueAfterFailure = true
+        launch()
+        open("/p/ci/read/markers")
+        waitPane("reader:")
+        debug("key /")   // the reader's "/": the tutor's composer
+        sleep(2)
+        let k0 = ink("kb")
+        let input = rect(k0["input"])
+        XCTAssertFalse(input.isNull, "the composer is on screen: \(k0)")
+        guard !input.isNull else { return }
+        // a finger tap: WebKit shows the keyboard only for a user's tap. The state is read from the status label
+        // (typing a command into the debug field would bring that field's own keyboard up)
+        app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: input.midX, dy: input.midY)).tap()
+        let st = waitStatus(8) { s in self.num((s["keyboard"] as? [String: Any])?["nativeBottom"]) > 0 && ((s["keyboard"] as? [String: Any])?["focused"] as? String) == "tutor-input" }
+        let k = st["keyboard"] as? [String: Any] ?? [:]
+        shot("shell-2a-keyboard")
+        measurements["2a-keyboard"] = k
+        let bottom = num(k["nativeBottom"])
+        try XCTSkipUnless(bottom > 0, "no keyboard came up in this simulator: \(k)")
+        let webFrame = rect(k["webFrameWin"])
+        if app.keyboards.firstMatch.exists {
+            let kf = app.keyboards.firstMatch.frame
+            measurements["2a-keyboardFrame"] = arr(kf)
+            XCTAssertEqual(bottom, max(0, webFrame.maxY - kf.minY), accuracy: 2, "the strip the keyboard covers")
+        }
+        XCTAssertEqual(k["kb"] as? String, "\(Int(bottom))px", "the web got the strip")
+        let readout = rect(k["readout"])
+        XCTAssertLessThanOrEqual(readout.maxY, webFrame.maxY - bottom + 0.5, "the zoom readout sits above the keyboard: \(k)")
+        // gone again (the composer loses focus): the overlays come back down
+        ink("focus none")
+        let st2 = waitStatus(8) { s in self.num((s["keyboard"] as? [String: Any])?["nativeBottom"]) == 0 && ((s["keyboard"] as? [String: Any])?["kb"] as? String) == "0px" }
+        measurements["2b-hidden"] = st2["keyboard"] ?? [:]
+        XCTAssertEqual(((st2["keyboard"] as? [String: Any])?["kb"] as? String), "0px", "keyboard hidden: \(st2["keyboard"] ?? [:])")
     }
 
     func shot(_ name: String) {
