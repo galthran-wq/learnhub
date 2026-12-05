@@ -7,7 +7,8 @@ from pydantic_ai.messages import ModelRequest
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 from tutor_util import Device, Script, done, user_texts
 
-DEFAULTS = ["moonshotai/kimi-k3.1-pro", "deepseek/deepseek-v4.1-flash", "x-ai/grok-4.7", "qwen/qwen3.8-max-0902"]
+OPENROUTER = ["moonshotai/kimi-k3.1-pro", "deepseek/deepseek-v4.1-flash", "x-ai/grok-4.7", "qwen/qwen3.8-max-0902"]
+DEFAULTS = [*OPENROUTER, "venice:claude-opus-5-5", "venice:claude-sonnet-5-5"]
 
 
 def send(dev, rid, text, chat_id, **extra):
@@ -220,13 +221,15 @@ def test_api_tutor_lists_models_with_names_and_prices(client):
     t = client.get("/api/tutor").json()
     assert [m["id"] for m in t["models"]] == DEFAULTS
     assert t["model"] == "moonshotai/kimi-k3.1-pro"
-    assert t["models"][0] == {"id": "moonshotai/kimi-k3.1-pro", "name": "Kimi K3.1 Pro", "price_in": 0.253,
+    assert t["models"][0] == {"id": "moonshotai/kimi-k3.1-pro", "name": "Kimi K3.1 Pro", "provider": "OpenRouter",
+                              "price_in": 0.253,
                               "price_out": 8.8, "vision": True, "tools": True}  # fmt: skip
-    assert t["models"][2] == {"id": "x-ai/grok-4.7", "name": "Grok 4.7", "price_in": 2.0, "price_out": 6.0,
+    assert t["models"][2] == {"id": "x-ai/grok-4.7", "name": "Grok 4.7", "provider": "OpenRouter",
+                              "price_in": 2.0, "price_out": 6.0,
                               "vision": False, "tools": False}  # fmt: skip
     # not in the catalog: the bare id, prices unknown
     assert t["models"][1] == {"id": "deepseek/deepseek-v4.1-flash", "name": "deepseek/deepseek-v4.1-flash",
-                              "price_in": None, "price_out": None, "vision": None, "tools": None}  # fmt: skip
+                              "provider": "OpenRouter", "price_in": None, "price_out": None, "vision": None, "tools": None}  # fmt: skip
     assert st.tutor.models.prices("x-ai/grok-4.7") == (2.0, 6.0)
     assert st.tutor.models.prices("deepseek/deepseek-v4.1-flash") == (st.s.tutor_price_input, st.s.tutor_price_output)
 
@@ -261,3 +264,21 @@ def test_per_chat_model(client, project):
     # the ledger records each turn's model
     lines = [json.loads(x) for x in (client.app.state.lh.s.data_dir / "costs.jsonl").read_text().splitlines()]
     assert [x["model"] for x in lines] == ["x-ai/grok-4.7", "deepseek/deepseek-v4.1-flash", "qwen/qwen3.8-max-0902"]
+
+
+def test_default_model_set_in_settings(client, project):
+    # unset: new chats start on the last pick; set: on that model, whatever is picked in a chat
+    assert client.get("/api/settings").json()["tutor"] == {"default_model": None}
+    assert client.get("/api/tutor").json()["default_model"] is None
+    r = client.put("/api/settings/tutor", json={"default_model": "venice:claude-opus-5-5"})
+    assert r.status_code == 200 and r.json()["tutor"] == {"default_model": "venice:claude-opus-5-5"}
+    t = client.get("/api/tutor").json()
+    assert t["model"] == t["default_model"] == "venice:claude-opus-5-5"
+    c = client.post(f"/api/p/{project}/chats", json={"model": "x-ai/grok-4.7"}).json()
+    assert c["model"] == "x-ai/grok-4.7"  # a chat asked for with a model gets it
+    assert client.post(f"/api/p/{project}/chats", json={}).json()["model"] == "venice:claude-opus-5-5"
+    assert client.put("/api/settings/tutor", json={"default_model": "anthropic/claude-opus-5.5"}).status_code == 400
+    assert client.put("/api/settings/tutor", json={"nope": 1}).status_code == 400
+    # reset: the last pick again
+    assert client.put("/api/settings/tutor", json={"default_model": None}).json()["tutor"] == {"default_model": None}
+    assert client.get("/api/tutor").json()["model"] == "x-ai/grok-4.7"

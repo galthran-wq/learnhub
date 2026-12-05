@@ -39,8 +39,10 @@ export interface ChatMsg {
 }
 export type WalkAction = "next" | "prev" | "exit";
 interface Turn { turnId: string; text: string; tools: ToolLine[]; error?: { code: string; message: string }; seq?: number }
-export interface TutorModel { id: string; name: string; price_in: number | null; price_out: number | null; vision: boolean | null; tools: boolean | null }
-export interface TutorStatus { configured: boolean; model?: string; models?: TutorModel[]; message?: string; costs?: { today?: number; month?: number; daily_cap?: number; monthly_cap?: number } }
+export interface TutorModel { id: string; name: string; provider?: string; price_in: number | null; price_out: number | null; vision: boolean | null; tools: boolean | null }
+export interface TutorStatus { configured: boolean; model?: string; default_model?: string | null; models?: TutorModel[]; message?: string; costs?: { today?: number; month?: number; daily_cap?: number; monthly_cap?: number }; balances?: { provider: string; usd: number | null }[] }
+/** "Venice" for a model served by another provider than OpenRouter (the default one, not named). */
+export const viaProvider = (m: TutorModel) => (m.provider && m.provider !== "OpenRouter" ? m.provider : "");
 
 interface ChatState {
   project: string | null;
@@ -462,7 +464,8 @@ export function chatModel(s: ChatState, id: string | null): string | undefined {
 export async function setModel(model: string) {
   const s = chat.get();
   const id = s.activeId;
-  set((st) => ({ tutor: st.tutor ? { ...st.tutor, model } : st.tutor, ...(id ? { models: { ...st.models, [id]: model } } : { newModel: model }) }));
+  // the pick becomes the default for new chats, unless one is set in Settings → Tutor
+  set((st) => ({ tutor: st.tutor && !st.tutor.default_model ? { ...st.tutor, model } : st.tutor, ...(id ? { models: { ...st.models, [id]: model } } : { newModel: model }) }));
   if (!s.project || !id) return;
   try { await api.setChatModel(s.project, id, model); }
   catch { /* a chat the server doesn't have yet: its first chat_send carries the model */ }

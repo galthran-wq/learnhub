@@ -4,7 +4,7 @@
 // window under 900 px) the docked tutor is a bottom sheet over the book. PC: the side panel; iPad shell: a panel route.
 import { useEffect, useRef, useState } from "react";
 import { Quote as QuoteIcon, ArrowUp, AudioLines, ChevronDown, ChevronLeft, ChevronRight, Ellipsis, History, MessageSquare, MessageSquarePlus, Mic, Minus, PanelRight, Pencil, PictureInPicture2, Square, SquarePen, Trash2, X } from "lucide-react";
-import { addQuote, chat, chatModel, errorText, loadChats, newChat, openChat, removeQuote, send, setChatOpen, setModel, showChat, stop, takeRestore, walkStep, type ChatMsg, type ChatQuote, type ToolLine, type TutorModel } from "@/lib/chat";
+import { addQuote, chat, chatModel, errorText, loadChats, newChat, openChat, removeQuote, send, setChatOpen, setModel, showChat, stop, takeRestore, viaProvider, walkStep, type ChatMsg, type ChatQuote, type ToolLine, type TutorModel } from "@/lib/chat";
 import { coarse, device, shell } from "@/lib/host";
 import { openTarget, openUrl } from "@/lib/open";
 import { useProject } from "@/lib/project";
@@ -445,7 +445,7 @@ function ControlDivider({ c }: { c: NonNullable<ChatMsg["control"]> }) {
 
 /** The tutor model of this chat (contract 11 §Models). */
 function ModelPicker({ models, value, onChange }: { models: TutorModel[]; value?: string; onChange: (id: string) => void }) {
-  const price = (m: TutorModel) => (m.price_in != null && m.price_out != null ? ` · $${fmtPrice(m.price_in)} / $${fmtPrice(m.price_out)} per M tokens` : "");
+  const price = (m: TutorModel) => (viaProvider(m) ? ` · ${viaProvider(m)}` : "") + (m.price_in != null && m.price_out != null ? ` · $${fmtPrice(m.price_in)} / $${fmtPrice(m.price_out)} per M tokens` : "");
   const cur = models.find((m) => m.id === value);
   // a compact label over an invisible native select: the system picker (also on the iPad) lists names and prices
   return (

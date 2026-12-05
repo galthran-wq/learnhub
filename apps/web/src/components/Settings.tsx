@@ -4,7 +4,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ChevronLeft, Pause, Play } from "lucide-react";
 import { api, type SettingsResponse, type TtsVoice, type VoiceSettings } from "@/lib/api";
-import { chat, loadTutor } from "@/lib/chat";
+import { chat, loadTutor, viaProvider } from "@/lib/chat";
 import { shell } from "@/lib/host";
 import { registerCommands } from "@/lib/commands";
 import { go } from "@/lib/router";
@@ -171,12 +171,27 @@ function TutorSection() {
   const t = useStore(chat, (s) => s.tutor);
   useEffect(() => { if (!chat.get().tutor) void loadTutor(); }, []);
   const c = t?.costs;
+  const [err, setErr] = useState<string | null>(null);
+  const setDefault = async (default_model: string | null) => {
+    setErr(null);
+    try { await api.setTutorSettings({ default_model }); await loadTutor(); }
+    catch (e: any) { setErr(e?.message ?? "Could not save."); }
+  };
   return (
-    <Section id="tutor" title="Tutor" note="Each chat keeps its own model: pick it with the chip by the composer. New chats use the one you picked last.">
+    <Section id="tutor" title="Tutor" note="Each chat keeps its own model: pick it with the chip by the composer.">
+      <Row label="Default model" htmlFor="tutor-default-model" hint={err ?? "The model new chats start on."}>
+        <select id="tutor-default-model" className={selectCls} value={t?.default_model ?? ""} onChange={(e) => void setDefault(e.target.value || null)}>
+          <option value="">The one picked last</option>
+          {(t?.models ?? []).map((m) => <option key={m.id} value={m.id}>{m.name}{viaProvider(m) ? ` (${viaProvider(m)})` : ""}</option>)}
+        </select>
+      </Row>
       <Row label="Spent today" hint={c?.daily_cap ? `Daily cap ${money(c.daily_cap)}` : undefined}><span className="text-ui tabular-nums text-stone-900" id="spend-today">{money(c?.today)}</span></Row>
       <Row label="Spent this month" hint={c?.monthly_cap ? `Monthly cap ${money(c.monthly_cap)}` : undefined}><span className="text-ui tabular-nums text-stone-900">{money(c?.month)}</span></Row>
+      {(t?.balances ?? []).map((b) => (
+        <Row key={b.provider} label={`${b.provider} balance`}><span className="text-ui tabular-nums text-stone-900" data-balance={b.provider}>{b.usd == null ? "unavailable" : money(b.usd)}</span></Row>
+      ))}
       {(t?.models ?? []).map((m) => (
-        <Row key={m.id} label={m.name} hint={m.id}><span className="text-meta tabular-nums text-stone-500">{m.price_in != null && m.price_out != null ? `$${m.price_in} / $${m.price_out} per M tokens` : ""}</span></Row>
+        <Row key={m.id} label={m.name} hint={viaProvider(m) ? `${viaProvider(m)} · ${m.id}` : m.id}><span className="text-meta tabular-nums text-stone-500">{m.price_in != null && m.price_out != null ? `$${m.price_in} / $${m.price_out} per M tokens` : ""}</span></Row>
       ))}
     </Section>
   );

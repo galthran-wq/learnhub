@@ -1,12 +1,13 @@
 """The learner's own settings (the web app's Settings page), one JSON file in the server data dir.
 
-`<data_dir>/settings.json` = `{"voice": {mode?, voice_id?, speed?, language?, tutor_model?}}`. It sits next to
+`<data_dir>/settings.json` = `{"voice": {mode?, voice_id?, speed?, language?, tutor_model?},
+"tutor": {default_model?}}`. It sits next to
 `account.json` and `sessions.json` because it belongs to the account (one learner, decision 0019), not to a project:
 a project is a git repo of study material, and a voice preference is neither study material nor per project. A
 missing field means "the server default", which comes from `voice.yaml` (the deploy's defaults); the api passes the
 merged values to the voice worker in the call's job metadata, so a change applies from the next call.
 
-Sections: only `voice` for now; others get their own key and validator.
+Sections: `voice`, and `tutor` (`default_model`: the model new chats start on; unset = the one picked last).
 """
 
 from __future__ import annotations
@@ -27,6 +28,7 @@ LANGUAGES = {
 }  # fmt: skip
 SPEED = {"min": 0.8, "max": 1.2, "step": 0.05}  # ElevenLabs voice_settings.speed (its range)
 VOICE_KEYS = ("mode", "voice_id", "speed", "language", "tutor_model")
+TUTOR_KEYS = ("default_model",)
 _VOICE_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
 
@@ -83,6 +85,26 @@ class UserSettings:
         data["voice"] = cur
         self._write(data)
         return self.voice()
+
+    def tutor(self) -> dict:
+        t = self.load().get("tutor")
+        return {k: (t if isinstance(t, dict) else {}).get(k) for k in TUTOR_KEYS}
+
+    def update_tutor(self, patch: dict, models: list[str]) -> dict:
+        cur = {k: v for k, v in self.tutor().items() if v is not None}
+        for k, v in patch.items():
+            if k not in TUTOR_KEYS:
+                raise SettingsError(f"unknown tutor setting {k!r}")
+            if v is None or v == "":
+                cur.pop(k, None)
+            elif v not in models:
+                raise SettingsError("that model is not offered")
+            else:
+                cur[k] = v
+        data = self.load()
+        data["tutor"] = cur
+        self._write(data)
+        return self.tutor()
 
     def _write(self, data: dict) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
