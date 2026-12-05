@@ -97,15 +97,6 @@ final class PaneInk: NSObject, PKCanvasViewDelegate {
     private(set) var shift: CGPoint = .zero
     private(set) var rescaleCount = 0
     private var settleWork: DispatchWorkItem?
-    /// A new drawing is drawn by PencilKit some time later (sometimes only after a nudge, S1; its "did finish
-    /// rendering" came before all tiles were in, seen in CI), and its old tiles linger meanwhile. So after every
-    /// re-assembly a raster of the new drawing's visible part, made synchronously at screen resolution, stands in for
-    /// the faded canvas, until the pane scrolls, the Pencil draws, or the layout changes again: the ink never blinks,
-    /// ghosts or shows half its tiles when a zoom settles.
-    private var cover: UIImageView?
-    private var coverOffset: CGPoint = .zero
-    private var coverSince = Date()
-    private(set) var coverCount = 0
     private var pending: InkScrollerReport?
     private var pendingTicks = 0
     private var pendingSince = Date()
@@ -240,7 +231,6 @@ final class PaneInk: NSObject, PKCanvasViewDelegate {
             // the assembled layout, scaled and moved: scale the canvas view, keep its drawing and tiles
             gestureScale = r.scale / asm.scale
             shift = t
-            dropCover()
             moved = false
             rescaleCount += 1
             layoutCanvas()
@@ -388,13 +378,6 @@ final class PaneInk: NSObject, PKCanvasViewDelegate {
     func sync() {
         let off = canvasOffset()
         if canvas.contentOffset != off { canvas.contentOffset = off }
-        if let c = cover {
-            c.frame.origin = CGPoint(x: coverOffset.x - off.x, y: coverOffset.y - off.y)
-            // the live canvas takes over once the pane scrolls (by then PencilKit has drawn), or right away if it
-            // scrolls far past what the raster shows
-            let moved = abs(c.frame.minY) > 1 || abs(c.frame.minX) > 1
-            if (moved && Date().timeIntervalSince(coverSince) > 0.6) || abs(c.frame.minY) > c.bounds.height * 0.3 || abs(c.frame.minX) > c.bounds.width * 0.3 { dropCover() }
-        }
         if gestureScale != 1 || shift != .zero { updateContentSize() }
         syncCount += 1
     }
@@ -432,7 +415,6 @@ final class PaneInk: NSObject, PKCanvasViewDelegate {
         assembled = [:]
         layerSigs = [:]
         settleWork?.cancel()
-        dropCover()
         if asm != report || shift != .zero || gestureScale != 1 {
             asm = report
             shift = .zero
@@ -457,7 +439,6 @@ final class PaneInk: NSObject, PKCanvasViewDelegate {
             layerSigs[s.layer] = sigs
         }
         let drawing = PKDrawing(strokes: strokes)
-        coverWith(drawing)
         isLoading = true
         canvas.drawing = drawing
         isLoading = false
@@ -490,35 +471,6 @@ final class PaneInk: NSObject, PKCanvasViewDelegate {
         split(canvasView.drawing)
     }
 
-    /// Covers the canvas with a raster of `drawing`'s visible part at the canvas's zoom (see `cover`).
-    private func coverWith(_ drawing: PKDrawing) {
-        cover?.removeFromSuperview()
-        cover = nil
-        guard container.window != nil, gestureScale == 1, !drawing.strokes.isEmpty else { return }
-        let z = canvas.zoomScale, off = canvas.contentOffset, size = canvas.bounds.size
-        let r = CGRect(x: off.x / z, y: off.y / z, width: size.width / z, height: size.height / z)
-        guard drawing.bounds.intersects(r) else { return }
-        let img = drawing.image(from: r, scale: z * (container.window?.screen.scale ?? 2))
-        let v = UIImageView(image: img)
-        v.frame = CGRect(origin: .zero, size: size)
-        v.isUserInteractionEnabled = false
-        v.accessibilityIdentifier = "inkCover"
-        container.addSubview(v)
-        cover = v
-        canvas.alpha = 0.02   // its old tiles stay out of sight until the new ones are drawn (not 0: a view UIKit
-                              // treats as hidden might not be drawn at all)
-        coverOffset = off
-        coverSince = Date()
-        coverCount += 1
-    }
-
-    private func dropCover() {
-        cover?.removeFromSuperview()
-        cover = nil
-        if canvas.alpha != 1 { canvas.alpha = 1 }
-    }
-
-    func canvasViewDidBeginUsingTool(_ canvasView: PKCanvasView) { dropCover() }
 
 
     func canvasViewDidEndUsingTool(_ canvasView: PKCanvasView) {
