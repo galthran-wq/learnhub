@@ -3,8 +3,8 @@
 // minimise). The model chip (with today's spend) and the voice button sit by the composer. In iPad portrait (or any
 // window under 900 px) the docked tutor is a bottom sheet over the book. PC: the side panel; iPad shell: a panel route.
 import { useEffect, useRef, useState } from "react";
-import { ArrowUp, AudioLines, ChevronDown, ChevronLeft, ChevronRight, Ellipsis, History, MessageSquare, MessageSquarePlus, Mic, Minus, PanelRight, Pencil, PictureInPicture2, Square, SquarePen, Trash2, X } from "lucide-react";
-import { chat, chatModel, errorText, loadChats, newChat, openChat, removeQuote, send, setChatOpen, setModel, showChat, stop, takeRestore, walkStep, type ChatMsg, type ChatQuote, type ToolLine, type TutorModel } from "@/lib/chat";
+import { Quote as QuoteIcon, ArrowUp, AudioLines, ChevronDown, ChevronLeft, ChevronRight, Ellipsis, History, MessageSquare, MessageSquarePlus, Mic, Minus, PanelRight, Pencil, PictureInPicture2, Square, SquarePen, Trash2, X } from "lucide-react";
+import { addQuote, chat, chatModel, errorText, loadChats, newChat, openChat, removeQuote, send, setChatOpen, setModel, showChat, stop, takeRestore, walkStep, type ChatMsg, type ChatQuote, type ToolLine, type TutorModel } from "@/lib/chat";
 import { coarse, device, shell } from "@/lib/host";
 import { openTarget, openUrl } from "@/lib/open";
 import { useProject } from "@/lib/project";
@@ -86,7 +86,33 @@ export function ChatPanel({ project, variant = "side", floating = false }: { pro
     if (input.current) input.current.style.height = "auto";
   };
   const onLink = (href: string) => { openUrl(href); if (href.includes("q=")) bumpMarks(); };
-  const openQuote = (q: ChatQuote) => { openTarget({ kind: "source", source: q.source, page: q.page, quote: q.quote }); bumpMarks(); };
+  const openQuote = (q: ChatQuote) => {
+    if (q.from === "tutor") { document.querySelector(`[data-msg-id="${q.message_id}"]`)?.scrollIntoView({ block: "center", behavior: "smooth" }); return; }
+    openTarget({ kind: "source", source: q.source, page: q.page, quote: q.quote }); bumpMarks();
+  };
+  // selecting text in a tutor answer offers "Quote": it goes to the tray like a book passage
+  const [pick, setPick] = useState<{ x: number; y: number; quote: string; message_id?: string } | null>(null);
+  useEffect(() => {
+    const onSel = () => {
+      const sel = document.getSelection();
+      const el = list.current;
+      if (!sel || sel.isCollapsed || !el || !sel.rangeCount) { setPick(null); return; }
+      const r = sel.getRangeAt(0);
+      const node = r.commonAncestorContainer instanceof Element ? r.commonAncestorContainer : r.commonAncestorContainer.parentElement;
+      const msg = node?.closest<HTMLElement>('[data-role="assistant"]');
+      const quote = sel.toString().trim();
+      if (!msg || !el.contains(msg) || !quote) { setPick(null); return; }
+      const box = r.getBoundingClientRect(), host = el.getBoundingClientRect();
+      setPick({ x: Math.min(Math.max(box.left + box.width / 2 - host.left, 40), host.width - 40), y: box.top - host.top + el.scrollTop, quote, message_id: msg.dataset.msgId });
+    };
+    document.addEventListener("selectionchange", onSel);
+    return () => document.removeEventListener("selectionchange", onSel);
+  }, []);
+  const quotePick = () => {
+    if (!pick) return;
+    addQuote({ source: "", page: 0, quote: pick.quote.slice(0, 4000), from: "tutor", message_id: pick.message_id });
+    document.getSelection()?.removeAllRanges(); setPick(null); input.current?.focus();
+  };
   const lastAssistant = [...msgs].reverse().find((m) => m.role === "assistant");
   const srcTitle = (sid: string) => d.sources?.find((x) => x.id === sid)?.title;
   const [width, setWidthState] = useState(storedChatWidth);
@@ -256,6 +282,13 @@ export function ChatPanel({ project, variant = "side", floating = false }: { pro
             )}
             {queued.map((m) => <Item key={m.id} m={m} title={srcTitle} onLink={onLink} onQuote={openQuote} current={false} last={false} busy />)}
           </div>
+          {pick && (
+            <button type="button" id="chat-quote" onMouseDown={(e) => e.preventDefault()} onClick={quotePick}
+              style={{ left: pick.x, top: Math.max(pick.y - 38, 4) }}
+              className="absolute z-20 flex -translate-x-1/2 items-center gap-1 rounded-full border border-stone-200 bg-white px-3 py-1 text-meta font-medium text-stone-800 shadow-[var(--sh-sm)] hover:bg-stone-50 [@media(pointer:coarse)]:py-2">
+              <QuoteIcon className="size-3.5 text-accent" aria-hidden /> Quote
+            </button>
+          )}
           {away && (
             <button type="button" id="chat-latest" onClick={() => { stick.current = true; setAway(false); toBottom(true); }}
               className="sticky bottom-1 left-full z-10 mt-2 flex items-center gap-1 rounded-full border border-stone-200 bg-white/95 px-3 py-1.5 text-meta text-stone-700 shadow-sm hover:bg-stone-50 [@media(pointer:coarse)]:py-2.5">
@@ -348,7 +381,7 @@ function Item({ m, title, onLink, onQuote, current, last, busy }: { m: ChatMsg; 
   const w = m.walkthrough;
   const stepHead = w && w.active !== false; // every step message; not the one that ends the walkthrough
   return (
-    <div data-role="assistant" className="chat-prose">
+    <div data-role="assistant" data-msg-id={m.id} className="chat-prose">
       {stepHead && (
         <div className="mb-1 flex items-center gap-2 text-meta text-stone-500" data-step={w.step}>
           <span className="font-medium uppercase tracking-wide">Step {w.step} of {w.total}</span>
@@ -420,7 +453,7 @@ export function QuoteCard({ q, onOpen, onRemove }: { q: ChatQuote; onOpen: (q: C
     <div data-quote-card className="group flex items-start gap-2 rounded-lg bg-white px-2 py-2 text-ui leading-snug shadow-[var(--sh-sm)]">
       <button type="button" onClick={() => onOpen(q)} className="min-w-0 flex-1 text-left">
         <Quote className="line-clamp-3">{trunc(q.quote, 220)}</Quote>
-        <span className="mt-1 block pl-3 text-meta font-medium text-accent-strong">p. {pageLabel(q.source, q.page)}</span>
+        <span className="mt-1 block pl-3 text-meta font-medium text-accent-strong">{q.from === "tutor" ? "From the tutor's answer" : `p. ${pageLabel(q.source, q.page)}`}</span>
       </button>
       {onRemove && <button type="button" aria-label="Remove quote" onClick={onRemove} className="rounded p-0.5 text-stone-500 hover:bg-stone-100 hover:text-stone-700"><X className="size-3.5" /></button>}
     </div>

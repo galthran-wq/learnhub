@@ -18,7 +18,8 @@ import { clearPending, voice } from "./voice";
 
 const voiceChatId = () => voice.get().chatId;
 
-export interface ChatQuote { source: string; page: number; quote: string; prefix?: string; suffix?: string; anchor?: unknown }
+/** A passage the learner attaches: from a book (source, page), or from one of the tutor's answers (`from: "tutor"`). */
+export interface ChatQuote { source: string; page: number; quote: string; prefix?: string; suffix?: string; anchor?: unknown; from?: "tutor"; message_id?: string }
 /** A tool call; `offset` is where it happened in the (left-trimmed) assistant text (contract 11). */
 export interface ToolLine { name: string; status: "started" | "done" | "error"; summary?: string; args?: unknown; offset?: number }
 export interface Walkthrough { step: number; total: number; title?: string; active?: boolean }

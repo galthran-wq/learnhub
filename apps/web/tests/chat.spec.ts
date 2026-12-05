@@ -385,3 +385,27 @@ test("chat: streaming follows the bottom only until the reader scrolls up; Lates
   await expect(page.locator("[data-streaming]")).toContainText("Paragraph 45");
   await expect.poll(gap).toBeLessThan(48);
 });
+
+test("chat: selecting part of a tutor answer quotes it into the next message", async ({ page }) => {
+  const t = await fakeTutor(page);
+  await page.goto(`/p/${project}/read/${source}`);
+  await expect(page.locator("#tutor")).toBeVisible();
+  await page.fill("#tutor-input", "What stops recursion?");
+  await page.keyboard.press("Enter");
+  await expect.poll(() => t.sent.length).toBe(1);
+  t.emit("chat_done", { chat_id: "c1", turn_id: "t1", message: { id: "m9", role: "assistant", turn_id: "t1", text: "A base case stops the recursion before the stack overflows." } });
+  const answer = page.locator('[data-role="assistant"][data-msg-id="m9"]');
+  await expect(answer).toContainText("A base case stops");
+  await answer.evaluate((el) => {
+    const node = [...el.querySelectorAll("*")].map((n) => n.firstChild).find((n) => n?.nodeType === 3 && n.textContent!.includes("base case")) as Text;
+    const i = node.textContent!.indexOf("base case");
+    const r = document.createRange(); r.setStart(node, i); r.setEnd(node, i + "base case".length);
+    const s = document.getSelection()!; s.removeAllRanges(); s.addRange(r);
+  });
+  await page.click("#chat-quote");
+  await expect(page.locator("#quote-tray [data-quote-card]")).toContainText("From the tutor's answer");
+  await page.fill("#tutor-input", "Why?");
+  await page.keyboard.press("Enter");
+  await expect.poll(() => t.sent.length).toBe(2);
+  expect(t.sent[1].payload.quotes).toMatchObject([{ from: "tutor", quote: "base case", message_id: "m9" }]);
+});

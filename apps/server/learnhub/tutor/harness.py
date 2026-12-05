@@ -738,6 +738,11 @@ class Tutor:
         elif user.get("source"):
             ctx.append(f"The chat is about source {user['source']}.")
         for q in user.get("quotes") or []:
+            if q.get("from") == "tutor":
+                ctx.append(
+                    "The learner quoted this part of your earlier answer:\n" + fence(q.get("quote", ""), kind="quote")
+                )
+                continue
             ctx.append("The learner attached this passage:\n" + fence(q.get("quote", ""), kind="quote",
                        source=q.get("source"), page=q.get("page")))  # fmt: skip
         wt = user.get("walkthrough")
@@ -803,6 +808,9 @@ class Tutor:
                     t = f"[walkthrough: {m['walkthrough']}" + (f" → step {to['step']}" if to.get("active") else "") \
                         + f"] {t}"  # fmt: skip
                 for q in m.get("quotes") or []:
+                    if q.get("from") == "tutor":
+                        t += "\n(quoting your answer)\n" + fence(q.get("quote", ""), kind="quote")
+                        continue
                     t += "\n" + fence(q.get("quote", ""), kind="quote", source=q.get("source"), page=q.get("page"))
                 out.append(ModelRequest(parts=[UserPromptPart(content=t)]))
             else:
@@ -1200,7 +1208,13 @@ def _clean_voice(v) -> dict | None:
 
 
 def _clean_quote(q: dict) -> dict:
-    out = {k: q.get(k) for k in ("source", "page", "quote", "prefix", "suffix", "anchor") if q.get(k) is not None}
+    out = {
+        k: q.get(k)
+        for k in ("source", "page", "quote", "prefix", "suffix", "anchor", "message_id")
+        if q.get(k) is not None
+    }
+    if q.get("from") == "tutor":  # a part of one of the tutor's own answers, not a book passage
+        out = {"from": "tutor", **{k: out[k] for k in ("quote", "message_id") if k in out}}
     if isinstance(out.get("quote"), str):
         out["quote"] = out["quote"][:4000]
     return out

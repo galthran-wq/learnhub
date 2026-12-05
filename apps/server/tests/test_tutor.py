@@ -907,3 +907,12 @@ def test_reasoning_effort():
     assert reasoning_effort("low", "a/b") == "low"
     assert reasoning_effort("a/b=low, c/d=high", "c/d") == "high"
     assert reasoning_effort("a/b=low", "c/d") is None
+
+
+def test_clean_quote_keeps_tutor_quotes_apart_from_book_passages():
+    from learnhub.tutor.harness import _clean_quote
+
+    assert _clean_quote(
+        {"from": "tutor", "quote": "a base case stops it", "message_id": "m1", "source": "x", "page": 3}
+    ) == {"from": "tutor", "quote": "a base case stops it", "message_id": "m1"}
+    assert _clean_quote({"source": "b", "page": 2, "quote": "q"}) == {"source": "b", "page": 2, "quote": "q"}
