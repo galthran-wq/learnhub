@@ -2,7 +2,22 @@
 
 Date: 2026-12-05 · Plan: [research note §9](../../docs/research/2026-12-04-voice-mode.md) · Proposed decision: [0022](../../docs/decisions/0022-voice-mode.md)
 
-@@VERDICT@@
+**Verdict: the architecture works end to end, but neither config passes S9.** Self-hosted LiveKit, the worker, one call = one chat, the tutor as the cascade's LLM step, config-only provider switching and the cost ledger all work (tests 8, 9, 11 pass; test 7 passes for the cascade). **Latency, barge-in and thinking pauses fail for both** (tests 1–3); tool accuracy is at the edge for the cascade (18/20, one wrong highlight) and fails for Phonic; tests 5–6 are partial. Phonic's sessions dropped twice in 30-minute runs. The shared, heavily loaded VPS (load 60–85 on 12 cores) inflated every timing. **Recommendation: keep the cascade as the default with a Kimi-reasoning-off voice profile, keep self-hosted LiveKit, keep Phonic optional; don't build voice into the MVP until a streaming ASR and guaranteed CPU bring tests 1–3 within reach.** Device checks (test 10, feel) are for you: [checklist](../../apps/ipad/S9-DEVICE-CHECKLIST.md).
+
+| # | Test | Cascade | Phonic → tutor |
+|---|---|---|---|
+| 1 | Latency to first word | FAIL (p50 7.0 s, p95 8.3 s) | FAIL (ack p50 2.7 s; answer p50 6.5 s) |
+| 2 | Barge-in | FAIL (stop p50 753 ms; data 8/10, answers 10/10) | FAIL (stop p50 785 ms; 7/10) |
+| 3 | Thinking pauses | FAIL (2/10 cut) | FAIL (5/6 cut) |
+| 4 | Tool accuracy | FAIL, narrowly (18/20, 1 wrong) | FAIL (8/12, 2 wrong) |
+| 5 | Long task + redirect | FAIL (max silence 6.0 s) | FAIL (max silence 5.2 s) |
+| 6 | Scrolling away | PARTIAL (noticed 2.2–2.4 s) | PARTIAL (noticed 2.4–2.8 s) |
+| 7 | 30-min session | PASS (recall 5/5, rules 97–100%) | FAIL (session dropped; 0/5) |
+| 8 | Config-only switch | PASS | PASS |
+| 9 | One call = one chat | PASS after a fix | PASS after a fix |
+| 10 | iPad speaker, 10 min | device checklist | device checklist |
+| 11 | Cost ±30% of §7 | PASS ($1.17/h) | PASS ($5.2–5.3/h) |
+
 
 ## What was built
 - **LiveKit server, self-hosted** (`livekit/livekit-server:v1.13.11`) as a Compose service: media on one muxed UDP port (7882) plus ICE/TCP (7881), signalling at `wss://lk.learnhub.5.9.39.154.sslip.io` through our Caddy on 443 (same TLS-ALPN certificate flow as 0018). No TURN. `deploy/compose.voice.yaml`, `deploy/livekit.yaml`.
@@ -61,26 +76,62 @@ All runs on the live VPS (preview stack next to production, own data), with the 
 | 4 | Tool accuracy ×20 | ≥ 18/20 right page and passage, 0 wrong highlights; highlight ±1 s of its sentence | **FAIL** (narrowly): **18/20** right page, **1 wrong highlight** (p. 45 for "definition of a parameter"); skew: highlights land 0.6–20 s **after** the first audio (p50 6.7 s) because the first audio is a progress line; vs the tutor's own first sentence they land at about the same time (tools run right after the first sentence) | **FAIL**: 8/12 right page, 2 wrong highlights; 4 prompts never reached the tutor; tutor MiMo looped once (320 tool calls) |
 | 5 | Long task: narration, small question, redirect | no silence > 4 s; small question answered; redirect within one turn; result in own words, one commit | **FAIL** (silence): longest silence **6.0 s** (3 gaps > 4 s); redirect steered the running turn and the note was rewritten to the section; the small question restarted the task instead of being answered on the side; progress lines were mostly canned fillers | **FAIL** (silence): longest **5.2 s** (2 gaps > 4 s); small question steered and answered, redirect steered, result paraphrased, the turn committed once (but it wrote 7 note files) |
 | 6 | Scrolling away (p. 79 → 86, 3 s) | noticed ≤ 5 s; pending task cancelled/confirmed; stale result not spoken unasked | **PARTIAL**: noticed in **2.4 s** and 2.2 s, answer stopped, asked "go on with page N or this page?"; the reply cancelled the task. False trigger once: the tutor's own `navigate` moved the view and counted as scrolling | **PARTIAL**: noticed in **2.4 s** and 2.8 s, asked; stale answer **held** (not spoken). But "forget the note" did not stop the delegated turn: the note was still written |
-| 7 | 30 min, ≥ 60 turns: recall 4/5 at min 25–30, 3 rules ≥ 90% | | @@T7C@@ | @@T7P@@ |
+| 7 | 30 min, ≥ 60 turns: recall 4/5 at min 25–30, 3 rules ≥ 90% | | **PASS** (with a caveat): 60 turns in 29 min; at minutes 25–26 it recalled **5/5** facts (name as the ASR heard it, "Maura"; goal, misconception, page 77, parameter vs argument). Rules: German word **100%**, page number **100%**, ≤ 3 sentences **58/60 (97%)** for the tutor's own text, but only 33/60 when the worker's progress fillers ("Still working on it.") are counted as part of the answer | **FAIL**: the Phonic session **dropped twice** (4506 "WebSocket input/output timed out": after 4 min in one run, after 22 min in the other); the worker's restart didn't fire in that run (a case bug, fixed since, not re-run), so minutes 25–30 had no voice: recall **0/5**. Before the drop: German-word rule 10%, page rule 34%, ≤ 3 sentences 64% (the voice layer doesn't apply rules it hands to the tutor) |
 | 8 | Switch provider by config only | only `voice.yaml` changes | **PASS**: cascade ↔ Phonic, tutor model, reasoning, ASR (hedged pair) and TTS all switched by editing `voice.yaml` between calls (read per call, no restart); tests 1, 4, 7 reran without code changes. (Bug fixes did land between runs during the spike; the switch itself never needed code.) | same |
-| 9 | One call = one chat | transcript, tools, voice fields in `chats/<id>.jsonl`; one commit per turn; memory after idle; "start call" continues the chat | @@T9@@ | |
+| 9 | One call = one chat | transcript, tools, voice fields in `chats/<id>.jsonl`; one commit per turn; memory after idle; "start call" continues the chat | **PASS after a fix**: every call's turns are in `chats/<id>.jsonl` with `voice: true`, `asr` and the `call` record on user messages (54/54 in the 53-turn run), `voice: true` on answers, tool calls in `tools`, cut answers `stopped` + `spoken` (15/15), the Phonic layer's own lines with `via: "realtime:phonic…"` plus a `call` entry in one `ai: voice call …` commit. One commit per turn held until a barge-in cancelled a turn mid-commit and left a stale `.git/index.lock`; from then on commits failed (23 turns of that run stayed uncommitted). Fixed (shielded commit, no cancel while saving) and re-checked: one commit per turn again. Memory consolidation ran after each call went idle (`ai: memory from chat …` commits; preview idle set to 180 s). A second call started from the 53-turn chat continued it: "What was the last thing we discussed?" → "you summing up recursion: it needs a base case and progress toward it… page 65" | same server path; Phonic lines stored via `voice_append` |
 | 10 | iPad audio, speaker, 10 min | no echo self-interruptions, stable mic, route change | **device only**: checklist [apps/ipad/S9-DEVICE-CHECKLIST.md](../../apps/ipad/S9-DEVICE-CHECKLIST.md) | same |
 | 11 | Cost within ±30% of §7, in `costs.jsonl` | | **PASS**: **$1.17/h** measured (37-min call: tutor $0.47, TTS $0.23, ASR $0.02); §7 "cascade, Haiku-class" $0.7–1.7/h. All lines in the ledger (`turn`, `voice_stt`, `voice_tts`) | **PASS**: **$5.2–5.3/h** (Phonic $4.20/h + tutor turns $0.7–1.0/h); §7 $4.5–5. Ledger `voice_realtime` (now from Phonic's billed durations) |
 
 
-@@DETAILS@@
+## Findings behind the table
+- **Where the cascade's time goes** (final run, p50): VAD silence 0.35 s, then batch ASR through OpenRouter 0.4–2 s (hedging two models trims the tail), then the turn detector and endpointing, together **3.4 s** from the end of speech to a closed turn on this loaded host (2.1 s in the lighter-load run); then the tutor **3.1 s** to its first text (it often reads or navigates first); then TTS 0.25–0.33 s. The cascade can only reach the §9 target with a **streaming ASR** (final transcript ~0.1 s after speech instead of a 0.5–2 s upload), a **dedicated or unloaded CPU** for VAD and the turn model, and a tutor first token under ~1 s. None of those is available with an OpenRouter-only setup on this shared VPS.
+- **The tutor as the LLM step works.** Every voice turn is a normal tutor turn: same tools (navigate/highlight/annotate reached the reader as client tools), steering, ledger, memory. The voice prompt (short spoken sentences, no Markdown, first sentence before any tool call) was followed; answers to "in detail" prompts are still long.
+- **Barge-in mechanics work; the 300 ms target doesn't.** LiveKit stops playout after `min_duration` of learner speech (0.2 s) plus VAD onset and transport: 0.5–1.4 s in practice. The data side is right: the cut answer is stored `stopped: true` with `spoken` = what had played (also when the answer had finished generating and was still playing: `cut_turn`), and the next turn's history shows "[the learner interrupted here]", so 10/10 follow-ups addressed the interruption.
+- **Steering vs stop:** while the tutor works silently, an utterance steers the running turn (redirect "only section 3.2" worked within the turn). If the learner keeps talking before hearing anything, the fragments become one turn (a steer would only be read after a full answer to the first fragment). A steer that the turn never read (`steers_unused`) is sent as a turn of its own.
+- **Phonic as a voice layer:** fast to acknowledge (2.7 s p50 here, 0.4–1 s in quiet moments) and natural, but it **answered some book questions itself or dropped them** (4/12 named-passage prompts never reached the tutor), its **turn-taking cut 5/6 thinking pauses**, LiveKit's Phonic plugin does not support `interrupt()` or mid-session instruction updates, and **one 30-minute session died after 4 minutes** (Phonic WebSocket closed with 4506 "input/output timed out"; LiveKit then sat silent). The worker now restarts and reseeds a dropped realtime session.
+- **Voice profile matters more than the voice stack.** Kimi with low reasoning: 8–17 s to first audio. MiMo-v2.6-flash: fastest, but looped on failed highlights (up to 320 tool calls in one turn) and made wrong highlights. Kimi with reasoning off: 18/20 named passages, one wrong highlight.
+- **Self-hosted LiveKit was fine:** one UDP port and ICE/TCP through the firewall, signalling through our Caddy, no TURN; media connected every time (worker, simulated learner, browsers via the public host candidate 5.9.39.154:7882); LiveKit used ~1–2% CPU. The worker used 0.5–1 core per call and ~1.6 GB with the turn model loaded.
+- **A server bug surfaced and was fixed:** a turn cancelled by a barge-in while committing killed `git` mid-write; the stale `.git/index.lock` made every later commit in that project fail (turns stayed in the working tree). The AI-turn commit now runs shielded and `chat_stop` / `interrupt` don't cancel a turn that is saving.
+
 
 ## Spend
-@@SPEND@@
+Budget $10. Actual, from the providers:
+- **Phonic: 51.97 billed minutes = $3.64** (Phonic's conversation durations at $0.07/min). The preview ledger shows $5.94 for Phonic because the worker first estimated from wall-clock time and could not see sessions that had already died; it now records Phonic's own billed seconds.
+- **OpenRouter credits: about $1.55** (key usage: $0.68 on 2026-12-04 UTC after the spike started, $0.87 on 2026-12-05 UTC; the key is shared with the main app, so this is an upper bound for the spike).
+- **Kimi (BYOK at the provider, not in OpenRouter credits): $1.56** by the ledger's catalog-price estimate (OpenRouter's BYOK counter shows $3.40 for the day across the whole key).
+- Preview ledger (`<data_dir>/costs.jsonl` of `api-voice`): turns Kimi $1.56, MiMo $0.39, DeepSeek $0.04, TTS $0.86 (1228 sentences), ASR $0.08 (523 requests, both hedged models), Phonic $5.94 (estimate, see above): **$8.86** total.
+- **Total ≈ $6.8** (upper bound ≈ $8.6 if all of the day's BYOK usage were the spike's). Under the $10 cap.
+
 
 ## Recommendation
-@@RECO@@
+- **Cascade vs Phonic: the cascade stays the default** (research note recommendation confirmed), but **neither config passes the latency, barge-in or pause tests on this host**. The cascade is right where it matters for a tutor: tool accuracy 18/20 with every turn a real tutor turn, data model correct, $1.2/h. Phonic is quicker to say *something*, but it bypassed the tutor on a third of the book prompts, cut learners off in pauses, cost ~4.5× more, and its session dropped once. Keep Phonic as an optional mode (pronunciation practice), not a default.
+- **Voice profile: Kimi-k3.1-pro with reasoning off** for voice turns (`tutor_model` / `tutor_reasoning` in `voice.yaml`). Not the chat default with reasoning (8 s to first token), not MiMo (tool loops).
+- **Self-hosted LiveKit: OK.** Keep it (two ports, our Caddy, no TURN so far). Give the voice worker guaranteed CPU (CPU shares are set; dedicated cores would be better) because VAD and the turn model run in real time on a host that is often at load 60–80.
+- **Before a voice MVP:** a streaming ASR key (Deepgram Flux or Soniox: removes ~1–2 s), playback-gated highlights (hold visual tool calls until TTS reaches their sentence), fewer canned fillers (narrate only from real tool events), and Phonic-side VAD tuning if Phonic stays. Then rerun tests 1–3 here, and the device checklist.
+- A **proposed** decision records this: [0022](../../docs/decisions/0022-voice-mode.md).
+
 
 ## Open issues
-@@ISSUES@@
+- **Latency, barge-in and pauses fail** for both configs (tests 1–3); see the recommendation for the fixes to try. Host load makes the numbers worse than the design.
+- **OpenRouter has no streaming ASR**; batch ASR adds 0.5–2 s per turn. Deepgram/Soniox/Cartesia/ElevenLabs direct plugins are wired but untested (no keys).
+- **Highlights vs speech:** tools run when the tutor generates them, so highlights lead the spoken sentence when the tutor calls tools first, and lag behind the progress fillers. Playback-gated client tools are not built.
+- **Phonic:** sessions can drop (4506 I/O timeout; restart/reseed added but not yet exercised by a drop); the voice layer sometimes answers book questions itself; "forget it" did not cancel a running delegated turn; LiveKit's plugin can't `interrupt()` or update instructions mid-session.
+- **MiMo-v2.6-flash tool loops** (320 tool calls in one turn) show the harness needs a cap on repeated failing calls per turn, independent of voice.
+- **Web panel:** a voice user's transcript appears only when the turn ends (no event carries the user message); realtime small-talk lines (`voice_append`) are not broadcast until the chat is reopened.
+- **Concurrent calls in one project** share MEMORY.md and, until the fix above, could end up with a stale git lock. One call at a time per project is the expected use anyway.
+- **iPad:** the native changes are compiled by CI only; nothing has run on a device yet (test 10).
+- **Test 5:** the "small question while a task runs" restarted the task instead of being answered on the side when the task had produced no tutor text yet (the fragment-merge rule); progress lines are mostly canned fillers.
+
 
 ## How to try it
-@@TRY@@
+**PC (live now):** open **https://voice.learnhub.5.9.39.154.sslip.io** and log in with the same password and authenticator code as the main app (it's a preview instance of this branch with its own data, so it does not touch your projects). Open the project **"S9 voice spike"** (Think Python is uploaded there) or create one, open a book, open the chat panel and press the **phone button** in the panel header. Allow the microphone. Talk; the tutor answers by voice, moves and highlights the book, and the turns appear in the chat. Mute and hang up from the call bar. Starting a call from an existing chat continues that chat. Headphones are recommended on PC.
+- Switch to Phonic: on the VPS, edit `/home/processing/learnhub-deploy/s9/voice.yaml` and set `mode: realtime` (back to `mode: cascade` after); it applies from the next call.
+- The preview's daily cost cap is $9 (its own ledger).
+
+**iPad:** install the CI artifact **`learnhub-unsigned-ipa`** from the PR's latest `ipad` workflow run, set the server to `https://voice.learnhub.5.9.39.154.sslip.io` at login, and follow [apps/ipad/S9-DEVICE-CHECKLIST.md](../../apps/ipad/S9-DEVICE-CHECKLIST.md) (test 10 and the subjective feel).
+
+**What runs on the VPS (not in git, removable):** `compose.override.yaml` and `s9/` in `/home/processing/learnhub-deploy` add `livekit`, `voice` and `api-voice` (images `learnhub-voice:s9`, `learnhub-api:s9` built from this branch, own volumes `repos-voice`, `server-voice`, `voice-logs`); two site blocks were appended to that clone's `deploy/Caddyfile` (`lk.` and `voice.` hosts) and Caddy was reloaded without a restart. The production `api`, `caddy`, `seaweedfs` and `sandbox` containers were not restarted or changed. To remove: delete `compose.override.yaml` and `s9/`, `docker compose rm -sf livekit voice api-voice`, `git checkout deploy/Caddyfile`, then `docker compose exec caddy caddy reload --config /etc/caddy/Caddyfile`. Note: `deploy.sh`'s fast-forward pull will refuse if `main` changes `deploy/Caddyfile` while that local edit is there (e.g. when this PR is merged): restore the file first.
+
 
 ## Reproduce
 - Stack: `docker compose -f compose.yaml -f deploy/compose.voice.yaml up -d` with `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`, `LEARNHUB_VOICE_WORKER_TOKEN`, `PHONIC_API_KEY` in `.env` (see `deploy/env.example`), the `lk.<host>` site in Caddy, 7882/udp and 7881/tcp open.

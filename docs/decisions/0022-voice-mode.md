@@ -1,5 +1,5 @@
 # 0022: Voice mode: self-hosted LiveKit, a cascade around our tutor by default, Phonic as an optional voice layer
-Status: proposed · Date: 2026-12-05
+Status: proposed · Date: 2026-12-05 · S9 failed its latency, barge-in and pause criteria for both configs; this records the direction, not a go for voice in the MVP
 
 ## Context
 - Spike S9 ([results](../../spikes/s9-voice/RESULTS.md)) built voice calls on the [voice-mode research](../research/2026-12-04-voice-mode.md): a self-hosted LiveKit server and a LiveKit Agents worker next to the stack (0018), a cascade with our tutor as the LLM step, and Phonic-1.1 as a speech-to-speech voice layer that delegates to the tutor (architecture b), switched by `voice.yaml`.
@@ -14,7 +14,7 @@ Status: proposed · Date: 2026-12-05
 - **ASR/TTS through OpenRouter** is acceptable to start (one key); a streaming ASR (Deepgram Flux, Soniox) is the first upgrade when latency matters.
 
 ## Alternatives considered
-- **Phonic as the default voice:** faster first audio, but in S9 it answered on its own instead of delegating, cut learners off in thinking pauses and was the most expensive per hour (see the results).
+- **Phonic as the default voice:** quicker to acknowledge, but in S9 it kept a third of the book questions from the tutor, cut 5 of 6 thinking pauses, cost about 4.5× the cascade per hour, and its session dropped twice in 30-minute runs (see the results).
 - **LiveKit Cloud:** not needed; self-hosting worked with the two opened ports.
 - **Pipecat inside the api process:** no Phonic plugin; LiveKit's worker model kept voice out of the api process.
 

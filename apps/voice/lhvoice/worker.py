@@ -121,7 +121,7 @@ async def entrypoint(ctx: JobContext) -> None:
                 reason = str(getattr(ev, "reason", ""))
                 call.log("session_close", reason=reason, error=str(getattr(ev, "error", "") or "")[:300])
                 learner_here = any(p.kind != 4 for p in ctx.room.remote_participants.values())  # 4: agent
-                if reason.endswith("error") and learner_here and restart < 5:
+                if reason.lower().endswith("error") and learner_here and restart < 5:
                     call.log("session_restart", n=restart + 1)
                     asyncio.get_running_loop().create_task(start_realtime(restart + 1))
 
