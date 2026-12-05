@@ -125,6 +125,8 @@ def test_plan_units_parts_skip_and_split():
     ]  # copyright, contents and the index are skipped
     assert all(u.tokens <= 9_000 for u in units)
     assert {u.chapter for u in units} == {"Preface", "Chapter 1. Small", "Chapter 2. Long", "Chapter 3. Last"}
+    # a chapter's links and headings use its own first page, not the part's title page before it
+    assert [u.first for u in units] == [4, 8, 12, 20, 27]
     # one section alone over the limit: cut at pages
     units = G.plan_units([{"title": "Only", "page": 1, "level": 1}], texts[:10], max_tokens=2_500)
     assert [(u.start, u.end) for u in units] == [(1, 2), (3, 4), (5, 6), (7, 8), (9, 10)]

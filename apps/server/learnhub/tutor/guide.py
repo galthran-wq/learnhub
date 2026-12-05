@@ -80,6 +80,11 @@ class Unit:
     piece: int = 1
     pieces: int = 1
     figures: list[int] = field(default_factory=list)
+    opens: int = 0  # the chapter's own first page (a part's opening pages come before it in the first chapter)
+
+    @property
+    def first(self) -> int:
+        return self.opens or self.start
 
     def expected_out(self) -> int:
         """Notes length we ask for, in tokens: about a ninth of the text, within bounds (DDIA: about 3k a chapter)."""
@@ -118,7 +123,7 @@ def plan_units(toc: list[dict], texts: list[str], max_tokens: int) -> list[Unit]
         if 1 <= page <= n and title:
             items.append((page, lvl, i, title))
     items.sort()
-    out: list[tuple[str, str | None, int, int]] = []  # (chapter title, part, start, end) before splitting
+    out: list[tuple[str, str | None, int, int, int]] = []  # (chapter title, part, start, end, opens) before splitting
 
     def build(entries: list[tuple], a: int, b: int, part: str | None) -> None:
         lvl = min(e[1] for e in entries)
@@ -133,18 +138,18 @@ def plan_units(toc: list[dict], texts: list[str], max_tokens: int) -> list[Unit]
             if kids and (PART.match(t[3]) or (tok(s, e) > 3 * max_tokens and len(direct) >= 3)):
                 build(kids, s, e, t[3])
             elif tok(s, e) >= MIN_UNIT_TOKENS:
-                out.append((t[3], part, s, e))
+                out.append((t[3], part, s, e, t[0]))
 
     if items:
         build(items, 1, n, None)
     if not out and n:
-        out.append(("Pages", None, 1, n))
+        out.append(("Pages", None, 1, n, 1))
 
     units: list[Unit] = []
-    for title, part, s, e in out:
+    for title, part, s, e, opens in out:
         bounds = sorted({p for p, lvl, _, _ in items if s < p <= e})
         if tok(s, e) <= max_tokens:
-            units.append(Unit(len(units), title, title, s, e, tok(s, e), part))
+            units.append(Unit(len(units), title, title, s, e, tok(s, e), part, opens=opens))
             continue
         pieces, c = [], s
         # about even pieces: aim at the total over the number of pieces needed, never over max_tokens
@@ -164,7 +169,8 @@ def plan_units(toc: list[dict], texts: list[str], max_tokens: int) -> list[Unit]
         for k, (a, b) in enumerate(pieces):
             name = title if title != "Pages" else f"Pages {a}–{b}"
             label = f"{name} ({k + 1}/{len(pieces)})" if len(pieces) > 1 else name
-            units.append(Unit(len(units), label, name, a, b, tok(a, b), part, k + 1, len(pieces)))
+            first = opens if k == 0 else 0
+            units.append(Unit(len(units), label, name, a, b, tok(a, b), part, k + 1, len(pieces), opens=first))
     return [u for u in units if u.tokens >= MIN_UNIT_TOKENS]
 
 
@@ -311,7 +317,7 @@ def render_guide(meta: dict, units: list[Unit], notes: dict, book: BookLevel | N
         by_chapter.setdefault(u.chapter, []).append(u)
     for chapter, us in by_chapter.items():
         ns = [ChapterNotes.model_validate(notes[str(u.key)]) for u in us]
-        body += ["", render_chapter(chapter, us[0].start, us[-1].end, ns)]
+        body += ["", render_chapter(chapter, us[0].first, us[-1].end, ns)]
     return "\n".join(fm + body).rstrip() + "\n"
 
 
@@ -620,7 +626,7 @@ class Guides:
         self._save(project, source, st)
         await self.emit(project, source)
 
-        outline = "\n".join(f"- {u.title} (pp. {u.start}–{u.end})" for u in units)
+        outline = "\n".join(f"- {u.title} (pp. {u.first}–{u.end})" for u in units)
         todo = [u for u in units if str(u.key) not in st["notes"]]
         sem = asyncio.Semaphore(CONCURRENCY)
         reserved = [0.0]
@@ -731,7 +737,10 @@ class Guides:
         head = (f"Book: {meta.get('title') or source}\nOutline (physical pages):\n{outline}\n\n"
                 f"This call: {u.title}, pages {u.start}–{u.end}"
                 + (f" (part {u.piece} of {u.pieces} of the chapter)" if u.pieces > 1 else "")
-                + (f", in {u.part}" if u.part else "") + ".\n\n")  # fmt: skip
+                + (f", in {u.part}" if u.part else "")
+                + (f"; the chapter itself starts on page {u.first} (the pages before it open the part)"
+                   if u.first > u.start else "")
+                + ".\n\n")  # fmt: skip
         prompt: list = [head + fence(body, kind="book", source=source, pages=f"{u.start}-{u.end}")]
         for p in u.figures:
             with contextlib.suppress(Exception):
@@ -758,7 +767,7 @@ class Guides:
             by.setdefault(u.chapter, []).append(u)
         parts = []
         for ch, us in by.items():
-            parts.append(render_chapter(ch, us[0].start, us[-1].end,
+            parts.append(render_chapter(ch, us[0].first, us[-1].end,
                                         [ChapterNotes.model_validate(notes[str(u.key)]) for u in us]))  # fmt: skip
         prompt = f"Book: {meta.get('title') or source}\n\n" + fence("\n\n".join(parts), kind="notes", source=source)
         return await self._call(project, source, "book level", SYNTH_PROMPT, prompt, BookLevel, 4_000, prices)

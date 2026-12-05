@@ -66,3 +66,9 @@ test("Tutor notes: guide, plan, project goal and memories on Home, opened and ed
   await expect.poll(async () => await getFile(project, `plans/${source}.md`), { timeout: 15_000 }).toContain("Skip chapter 3.");
   expect(await getFile(project, `plans/${source}.md`)).toContain("source: " + source);
 });
+
+test("a study plan link (lh://note/plans/…) and its URL open the plan, not a missing notes/plans/… note", async ({ page }) => {
+  // the plan written by the test above
+  await page.goto(`/p/${project}/notes/plans/${source}.md`);
+  await expect(page.locator("#note-title")).toHaveValue("Study plan: Test book");
+});

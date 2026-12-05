@@ -34,9 +34,13 @@ export function parse(pathname: string, search = ""): Route {
 }
 
 /** Workspace path of a note from a route or link path: "rec/base" | "rec/base.md" | "notes/rec/base.md" → "notes/rec/base.md". */
+// the tutor's own notes (decision 0024) live outside notes/ and keep their path
+const TUTOR_NOTE = /^(PROJECT\.md$|(plans|guides|memory)\/)/;
 export function notePath(p: string) {
-  const s = p.replace(/^\/+/, "").replace(/^notes\//, "");
-  return "notes/" + (s.endsWith(".md") ? s : s + ".md");
+  const s = p.replace(/^\/+/, "");
+  if (TUTOR_NOTE.test(s)) return s.endsWith(".md") ? s : s + ".md";
+  const n = s.replace(/^notes\//, "");
+  return "notes/" + (n.endsWith(".md") ? n : n + ".md");
 }
 export function mapPath(p: string) {
   const s = p.replace(/^\/+/, "").replace(/^maps\//, "");
