@@ -777,9 +777,19 @@ export function Reader({ pane, project, source, active = true }: Props) {
     const z = zoomRef.current;
     const shown = navRef.current === "pages" ? g.rows[Math.min(prowRef.current, g.rows.length - 1)] ?? [] : null;
     const first = shown ? shown[0] : 1, last = shown ? shown[shown.length - 1] : dd.numPages;
+    // a CSS transform on the page layer (a zoom gesture before its re-render) moves the pages: report where they
+    // are on screen, in content px (call reportInkLayout() on every frame of such a gesture)
+    const port = scrollport(el), layer = el.firstElementChild as HTMLElement | null;
+    let k = 1, ox = 0, oy = 0;
+    if (layer && layer.offsetWidth > 0 && getComputedStyle(layer).transform !== "none") {
+      const lr = layer.getBoundingClientRect();
+      k = lr.width / layer.offsetWidth;
+      ox = lr.left - port.rect[0] + el.scrollLeft; // the layer sits at the content origin
+      oy = lr.top - port.rect[1] + el.scrollTop;
+    }
     const rects: number[] = [];
-    for (let n = first; n <= last; n++) rects.push(g.lefts[n - 1], g.tops[n - 1], round(dd.sizes[n - 1].w * z), round(dd.sizes[n - 1].h * z));
-    return { id: inkId, project, ...scrollport(el), scale: z, zoomable: true, pages: { prefix: `ink/${id}/`, first, rects }, surfaces: [], shas: inkShas };
+    for (let n = first; n <= last; n++) rects.push(round(ox + g.lefts[n - 1] * k), round(oy + g.tops[n - 1] * k), round(dd.sizes[n - 1].w * z * k), round(dd.sizes[n - 1].h * z * k));
+    return { id: inkId, project, ...port, scale: round(z * k * 1e4) / 1e4, zoomable: true, pages: { prefix: `ink/${id}/`, first, rects }, surfaces: [], shas: inkShas };
   }, [G, zoom, active, prow, prefs.nav, inkShas, doc]);
   // the shell's pinch (fingers on the pages): zoom about the fingers, at most once a frame
   const pinch = useRef<{ z0: number; vx: number; vy: number; n: number; px: number; py: number; scale: number; raf: number } | null>(null);

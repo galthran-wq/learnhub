@@ -121,6 +121,11 @@ test("iPad app: the PC workspace with the pdf.js reader; ink layers reported to 
   expect(Math.abs(after.v - before.v) * pw * 792 / 612).toBeLessThan(2);
   await expectLayoutMatchesDom(page);
 
+  // a CSS-scaled page layer (a zoom gesture before its re-render): the report follows the transform
+  await page.evaluate(() => { const l = document.querySelector<HTMLElement>("[data-viewer]")!.firstElementChild as HTMLElement; l.style.transformOrigin = "30% 20%"; l.style.transform = "scale(1.3)"; (window as any).lhInk.reportNow(); });
+  await expectLayoutMatchesDom(page);
+  await page.evaluate(() => { const l = document.querySelector<HTMLElement>("[data-viewer]")!.firstElementChild as HTMLElement; l.style.transform = ""; (window as any).lhInk.reportNow(); });
+
   // two-up spreads: pages side by side
   await page.locator("[data-zoom-label]").click(); // back to fit
   await page.locator("[data-layout-btn]").click();
