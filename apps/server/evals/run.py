@@ -201,8 +201,8 @@ class Services:
                 "256",
                 "-e",
                 f"LEARNHUB_SANDBOX_TOKEN={self.token}",
-                "-v",
-                f"{repos}:/repos:ro",
+                "--mount",  # not -v: the run directory has the model id in it, and venice:<id> has a colon
+                f"type=bind,source={repos},target=/repos,readonly",
                 "-p",
                 f"127.0.0.1:{self.sb_port}:8080",
                 "learnhub-sandbox:latest",
