@@ -47,6 +47,10 @@ class Settings(BaseSettings):
     openrouter_api_key: str | None = Field(
         default=None, validation_alias=AliasChoices("OPENROUTER_API_KEY", "LEARNHUB_OPENROUTER_API_KEY")
     )
+    # Venice AI (OpenAI-compatible): `venice:<id>` entries in tutor_models run there, e.g. venice:claude-opus-5-5
+    venice_api_key: str | None = Field(
+        default=None, validation_alias=AliasChoices("VENICE_API_KEY", "LEARNHUB_VENICE_API_KEY")
+    )
     tutor_model: str = "moonshotai/kimi-k3.1-pro"  # the default for new chats until the learner picks another
     # the models the learner can pick from (OpenRouter ids); anthropic/, openai/ and google/ are never offered (403)
     tutor_models: str = "moonshotai/kimi-k3.1-pro,deepseek/deepseek-v4.1-flash,x-ai/grok-4.7,qwen/qwen3.8-max-0902"

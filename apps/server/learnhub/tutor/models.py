@@ -22,6 +22,23 @@ log = logging.getLogger("learnhub.tutor")
 # These return 403 for the account the tutor runs on: never offer them.
 BLOCKED_PREFIXES = ("anthropic/", "openai/", "google/")
 REFRESH_SECONDS = 6 * 3600
+# Venice models (not in OpenRouter's catalog): name, USD per million tokens, capabilities
+VENICE = {
+    "venice:claude-opus-5-5": {
+        "name": "Claude Opus 5.5",
+        "price_in": 4.0,
+        "price_out": 20.0,
+        "vision": True,
+        "tools": True,
+    },
+    "venice:claude-sonnet-5-5": {
+        "name": "Claude Sonnet 5.5",
+        "price_in": 2.0,
+        "price_out": 10.0,
+        "vision": True,
+        "tools": True,
+    },
+}
 RETRY_SECONDS = 300
 
 
@@ -85,6 +102,8 @@ class Models:
 
     def info(self, model_id: str) -> dict:
         """`{id, name, price_in, price_out, vision, tools}`; prices in USD per million tokens (None if unknown)."""
+        if model_id in VENICE:
+            return {"id": model_id, **VENICE[model_id]}
         if self.catalog is None:
             self._load_cache()
         m = (self.catalog or {}).get(model_id) or {}

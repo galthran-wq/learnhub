@@ -1,10 +1,10 @@
 // The conversation with the tutor, written like a document rather than a messenger: no bubbles for the tutor, quote
 // cards with page chips, a quote tray. ui-v4 header: ‹ Chats, the title, new chat, close (floating adds dock and
-// minimise). The model chip (with today's spend) and the voice button sit by the composer. In iPad portrait (or any
+// minimise). The model chip and the voice button sit by the composer. In iPad portrait (or any
 // window under 900 px) the docked tutor is a bottom sheet over the book. PC: the side panel; iPad shell: a panel route.
 import { useEffect, useRef, useState } from "react";
-import { ArrowUp, AudioLines, ChevronDown, ChevronLeft, ChevronRight, Ellipsis, History, MessageSquare, MessageSquarePlus, Mic, Minus, PanelRight, Pencil, PictureInPicture2, Square, SquarePen, Trash2, X } from "lucide-react";
-import { chat, chatModel, errorText, loadChats, newChat, openChat, removeQuote, send, setChatOpen, setModel, showChat, stop, takeRestore, walkStep, type ChatMsg, type ChatQuote, type ToolLine, type TutorModel } from "@/lib/chat";
+import { Quote as QuoteIcon, ArrowUp, AudioLines, ChevronDown, ChevronLeft, ChevronRight, Ellipsis, History, MessageSquare, MessageSquarePlus, Mic, Minus, PanelRight, Pencil, PictureInPicture2, Square, SquarePen, Trash2, X } from "lucide-react";
+import { addQuote, chat, chatModel, errorText, loadChats, newChat, openChat, removeQuote, send, setChatOpen, setModel, showChat, stop, takeRestore, walkStep, type ChatMsg, type ChatQuote, type ToolLine, type TutorModel } from "@/lib/chat";
 import { coarse, device, shell } from "@/lib/host";
 import { openTarget, openUrl } from "@/lib/open";
 import { useProject } from "@/lib/project";
@@ -78,7 +78,19 @@ export function ChatPanel({ project, variant = "side", floating = false }: { pro
   };
   // open the most recent chat the first time
   useEffect(() => { if (s.chats && s.chats.length && s.activeId === null && !s.pendingNew.length) void openChat(s.chats[0].id); }, [s.chats]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { list.current?.scrollTo({ top: 1e9, behavior: "smooth" }); }, [msgs.length, queued.length, turn?.text, turn?.tools.length, id]);
+  // follow new text only while the reader is at the bottom; scrolling up stops it, "Latest" or sending resumes it
+  const stick = useRef(true);
+  const [away, setAway] = useState(false);
+  const toBottom = (smooth = false) => { const el = list.current; if (el) el.scrollTo({ top: el.scrollHeight, behavior: smooth ? "smooth" : "auto" }); };
+  const onListScroll = () => {
+    const el = list.current; if (!el) return;
+    const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+    stick.current = atBottom; setAway(!atBottom);
+  };
+  const lastRole = msgs[msgs.length - 1]?.role;
+  useEffect(() => { stick.current = true; setAway(false); toBottom(); }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (lastRole === "user") { stick.current = true; setAway(false); toBottom(true); } }, [msgs.length, queued.length]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (stick.current) toBottom(); }, [msgs.length, queued.length, turn?.text, turn?.tools.length]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (s.tray.length) input.current?.focus(); }, [s.tray.length]);
   // unread steers of a stopped turn come back into the composer
   useEffect(() => { const r = takeRestore(); if (r) setText((t) => [r, t].filter(Boolean).join("\n\n")); }, [s.restore]);
@@ -91,7 +103,33 @@ export function ChatPanel({ project, variant = "side", floating = false }: { pro
     if (input.current) input.current.style.height = "auto";
   };
   const onLink = (href: string) => { openUrl(href); if (href.includes("q=")) bumpMarks(); };
-  const openQuote = (q: ChatQuote) => { openTarget({ kind: "source", source: q.source, page: q.page, quote: q.quote }); bumpMarks(); };
+  const openQuote = (q: ChatQuote) => {
+    if (q.from === "tutor") { document.querySelector(`[data-msg-id="${q.message_id}"]`)?.scrollIntoView({ block: "center", behavior: "smooth" }); return; }
+    openTarget({ kind: "source", source: q.source, page: q.page, quote: q.quote }); bumpMarks();
+  };
+  // selecting text in a tutor answer offers "Quote": it goes to the tray like a book passage
+  const [pick, setPick] = useState<{ x: number; y: number; quote: string; message_id?: string } | null>(null);
+  useEffect(() => {
+    const onSel = () => {
+      const sel = document.getSelection();
+      const el = list.current;
+      if (!sel || sel.isCollapsed || !el || !sel.rangeCount) { setPick(null); return; }
+      const r = sel.getRangeAt(0);
+      const node = r.commonAncestorContainer instanceof Element ? r.commonAncestorContainer : r.commonAncestorContainer.parentElement;
+      const msg = node?.closest<HTMLElement>('[data-role="assistant"]');
+      const quote = sel.toString().trim();
+      if (!msg || !el.contains(msg) || !quote) { setPick(null); return; }
+      const box = r.getBoundingClientRect(), host = el.getBoundingClientRect();
+      setPick({ x: Math.min(Math.max(box.left + box.width / 2 - host.left, 40), host.width - 40), y: box.top - host.top + el.scrollTop, quote, message_id: msg.dataset.msgId });
+    };
+    document.addEventListener("selectionchange", onSel);
+    return () => document.removeEventListener("selectionchange", onSel);
+  }, []);
+  const quotePick = () => {
+    if (!pick) return;
+    addQuote({ source: "", page: 0, quote: pick.quote.slice(0, 4000), from: "tutor", message_id: pick.message_id });
+    document.getSelection()?.removeAllRanges(); setPick(null); input.current?.focus();
+  };
   const lastAssistant = [...msgs].reverse().find((m) => m.role === "assistant");
   const srcTitle = (sid: string) => d.sources?.find((x) => x.id === sid)?.title;
   const [width, setWidthState] = useState(storedChatWidth);
@@ -242,7 +280,7 @@ export function ChatPanel({ project, variant = "side", floating = false }: { pro
           {s.chats?.length === 0 && <div className="px-3 py-4 text-ui text-stone-500">No chats yet.</div>}
         </div>
       ) : (
-        <div ref={list} id="chat" className="min-h-0 flex-1 overflow-auto px-5 py-5 text-body leading-[1.65] text-stone-800">
+        <div ref={list} id="chat" onScroll={onListScroll} className="relative min-h-0 flex-1 overflow-auto px-5 py-5 text-body leading-[1.65] text-stone-800">
           {s.tutor && !s.tutor.configured && <p className="mb-4 rounded-lg bg-amber-50 px-3 py-2 text-ui leading-snug text-amber-900" id="tutor-not-configured">The tutor is not configured yet. Add <code className="rounded bg-amber-100 px-1">OPENROUTER_API_KEY</code> to the server's environment and restart it.</p>}
           {msgs.length === 0 && !turn && (
             <div className="text-ui text-stone-500">
@@ -262,6 +300,19 @@ export function ChatPanel({ project, variant = "side", floating = false }: { pro
             )}
             {queued.map((m) => <Item key={m.id} m={m} title={srcTitle} onLink={onLink} onQuote={openQuote} current={false} last={false} busy />)}
           </div>
+          {pick && (
+            <button type="button" id="chat-quote" onMouseDown={(e) => e.preventDefault()} onClick={quotePick}
+              style={{ left: pick.x, top: Math.max(pick.y - 38, 4) }}
+              className="absolute z-20 flex -translate-x-1/2 items-center gap-1 rounded-full border border-stone-200 bg-white px-3 py-1 text-meta font-medium text-stone-800 shadow-[var(--sh-sm)] hover:bg-stone-50 [@media(pointer:coarse)]:py-2">
+              <QuoteIcon className="size-3.5 text-accent" aria-hidden /> Quote
+            </button>
+          )}
+          {away && (
+            <button type="button" id="chat-latest" onClick={() => { stick.current = true; setAway(false); toBottom(true); }}
+              className="sticky bottom-1 left-full z-10 mt-2 flex items-center gap-1 rounded-full border border-stone-200 bg-white/95 px-3 py-1.5 text-meta text-stone-700 shadow-sm hover:bg-stone-50 [@media(pointer:coarse)]:py-2.5">
+              <ChevronDown className="size-3.5" aria-hidden /> Latest
+            </button>
+          )}
         </div>
       )}
 
@@ -280,7 +331,7 @@ export function ChatPanel({ project, variant = "side", floating = false }: { pro
             placeholder={turn ? "Add to your question…" : s.tray.length ? "What do you want to know?" : "Ask the tutor"}
             className={cn("block max-h-36 min-h-10 w-full resize-none rounded-[14px] bg-transparent px-3 pb-1 pt-2.5 text-body leading-6 outline-none placeholder:text-stone-500")} />
           <div className="flex items-center gap-1 px-1.5 pb-1.5" data-composer-footer>
-            {(s.tutor?.models?.length ?? 0) > 1 && <ModelPicker models={s.tutor!.models!} value={chatModel(s, id)} onChange={(m) => void setModel(m)} costs={s.tutor?.costs} />}
+            {(s.tutor?.models?.length ?? 0) > 1 && <ModelPicker models={s.tutor!.models!} value={chatModel(s, id)} onChange={(m) => void setModel(m)} />}
             <div className="flex-1" />
             {/* the voice slot (voice v2 puts its mic here) */}
             {turn && <Tip label="Stop"><Button type="button" size="icon-sm" variant="outline" aria-label="Stop" id="chat-stop" onClick={() => void stop()} className="rounded-full"><Square className="!size-3 fill-current" /></Button></Tip>}
@@ -348,7 +399,7 @@ function Item({ m, title, onLink, onQuote, current, last, busy }: { m: ChatMsg; 
   const w = m.walkthrough;
   const stepHead = w && w.active !== false; // every step message; not the one that ends the walkthrough
   return (
-    <div data-role="assistant" className="chat-prose">
+    <div data-role="assistant" data-msg-id={m.id} className="chat-prose">
       {stepHead && (
         <div className="mb-1 flex items-center gap-2 text-meta text-stone-500" data-step={w.step}>
           <span className="font-medium uppercase tracking-wide">Step {w.step} of {w.total}</span>
@@ -393,8 +444,7 @@ function ControlDivider({ c }: { c: NonNullable<ChatMsg["control"]> }) {
 }
 
 /** The tutor model of this chat (contract 11 §Models). */
-function ModelPicker({ models, value, onChange, costs }: { models: TutorModel[]; value?: string; onChange: (id: string) => void; costs?: { today?: number; month?: number } }) {
-  const spend = costs?.today != null ? `$${costs.today.toFixed(2)} today${costs.month != null ? ` · $${costs.month.toFixed(2)} this month` : ""}` : null;
+function ModelPicker({ models, value, onChange }: { models: TutorModel[]; value?: string; onChange: (id: string) => void }) {
   const price = (m: TutorModel) => (m.price_in != null && m.price_out != null ? ` · $${fmtPrice(m.price_in)} / $${fmtPrice(m.price_out)} per M tokens` : "");
   const cur = models.find((m) => m.id === value);
   // a compact label over an invisible native select: the system picker (also on the iPad) lists names and prices
@@ -402,11 +452,9 @@ function ModelPicker({ models, value, onChange, costs }: { models: TutorModel[];
     <label title={cur ? `Tutor model for this chat: ${cur.id}${price(cur)}` : "Tutor model for this chat"}
       className={cn("relative flex h-7 min-w-0 max-w-[12rem] shrink cursor-pointer items-center gap-0.5 rounded-md px-1.5 text-meta text-stone-600 hover:bg-stone-100 focus-within:ring-2 focus-within:ring-accent-line", coarse && "h-10 text-ui")}>
       <span className="truncate" id="chat-model-name">{cur?.name ?? value ?? "Model"}</span>
-      {costs?.today != null && costs.today > 0 && <span className="shrink-0 tabular-nums text-stone-500">· ${costs.today.toFixed(2)}</span>}
       <ChevronDown className="size-3.5 shrink-0 text-stone-500" />
       <select id="chat-model" aria-label="Tutor model" value={cur ? value : ""} onChange={(e) => onChange(e.target.value)} className="absolute inset-0 cursor-pointer opacity-0">
         {!cur && <option value="" disabled>{value ?? "Model"}</option>}
-        {spend && <option value="__spend" disabled>{`Spent: ${spend}`}</option>}
         {models.map((m) => <option key={m.id} value={m.id}>{m.name}{price(m)}</option>)}
       </select>
     </label>
@@ -420,7 +468,7 @@ export function QuoteCard({ q, onOpen, onRemove }: { q: ChatQuote; onOpen: (q: C
     <div data-quote-card className="group flex items-start gap-2 rounded-lg bg-white px-2 py-2 text-ui leading-snug shadow-[var(--sh-sm)]">
       <button type="button" onClick={() => onOpen(q)} className="min-w-0 flex-1 text-left">
         <Quote className="line-clamp-3">{trunc(q.quote, 220)}</Quote>
-        <span className="mt-1 block pl-3 text-meta font-medium text-accent-strong">p. {pageLabel(q.source, q.page)}</span>
+        <span className="mt-1 block pl-3 text-meta font-medium text-accent-strong">{q.from === "tutor" ? "From the tutor's answer" : `p. ${pageLabel(q.source, q.page)}`}</span>
       </button>
       {onRemove && <button type="button" aria-label="Remove quote" onClick={onRemove} className="rounded p-0.5 text-stone-500 hover:bg-stone-100 hover:text-stone-700"><X className="size-3.5" /></button>}
     </div>

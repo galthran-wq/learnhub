@@ -61,6 +61,8 @@ from .steering import Steering, steer_processor
 from .tools import TOOLS, Deps, fence
 
 log = logging.getLogger("learnhub.tutor")
+VENICE_PREFIX = "venice:"
+VENICE_BASE_URL = "https://api.venice.ai/api/v1"
 NOT_CONFIGURED = "Tutor not configured: add OPENROUTER_API_KEY"
 PAGE_TEXT_CAP = 6000
 ON_SCREEN_CAP = 3000
@@ -183,10 +185,20 @@ class Tutor:
             return self.model_overrides[name]
         if self.model_override is not None:
             return self.model_override
+        name = name or self.s.tutor_model
+        if name.startswith(VENICE_PREFIX):
+            from pydantic_ai.models.openai import OpenAIChatModel
+            from pydantic_ai.providers.openai import OpenAIProvider
+
+            vkey = (self.s.venice_api_key or "").strip()
+            if not vkey:
+                raise NotConfigured("VENICE_API_KEY is not set on the server.")
+            return OpenAIChatModel(
+                name[len(VENICE_PREFIX) :], provider=OpenAIProvider(base_url=VENICE_BASE_URL, api_key=vkey)
+            )
         key = (self.s.openrouter_api_key or "").strip()
         if not key:
             raise NotConfigured(NOT_CONFIGURED)
-        name = name or self.s.tutor_model
         if "openrouter.ai" in self.s.tutor_base_url:
             from pydantic_ai.models.openrouter import OpenRouterModel
             from pydantic_ai.providers.openrouter import OpenRouterProvider
@@ -198,6 +210,10 @@ class Tutor:
         return OpenAIChatModel(name, provider=OpenAIProvider(base_url=self.s.tutor_base_url, api_key=key))
 
     def model_settings(self, model_id: str | None = None, effort: str | None = None) -> dict:
+        if self.model_override is None and (model_id or self.s.tutor_model).startswith(VENICE_PREFIX):
+            # no Venice system prompt or web search; Claude prompt caching on Venice is automatic
+            venice = {"include_venice_system_prompt": False, "enable_web_search": "off"}
+            return {"max_tokens": self.s.tutor_max_tokens, "extra_body": {"venice_parameters": venice}}
         if self.model_override is not None or "openrouter.ai" not in self.s.tutor_base_url:
             return {"max_tokens": self.s.tutor_max_tokens}
         out = {
@@ -768,6 +784,11 @@ class Tutor:
         elif user.get("source"):
             ctx.append(f"The chat is about source {user['source']}.")
         for q in user.get("quotes") or []:
+            if q.get("from") == "tutor":
+                ctx.append(
+                    "The learner quoted this part of your earlier answer:\n" + fence(q.get("quote", ""), kind="quote")
+                )
+                continue
             ctx.append("The learner attached this passage:\n" + fence(q.get("quote", ""), kind="quote",
                        source=q.get("source"), page=q.get("page")))  # fmt: skip
         wt = user.get("walkthrough")
@@ -833,6 +854,9 @@ class Tutor:
                     t = f"[walkthrough: {m['walkthrough']}" + (f" → step {to['step']}" if to.get("active") else "") \
                         + f"] {t}"  # fmt: skip
                 for q in m.get("quotes") or []:
+                    if q.get("from") == "tutor":
+                        t += "\n(quoting your answer)\n" + fence(q.get("quote", ""), kind="quote")
+                        continue
                     t += "\n" + fence(q.get("quote", ""), kind="quote", source=q.get("source"), page=q.get("page"))
                 out.append(ModelRequest(parts=[UserPromptPart(content=t)]))
             else:
@@ -1247,7 +1271,13 @@ def _clean_voice(v) -> dict | None:
 
 
 def _clean_quote(q: dict) -> dict:
-    out = {k: q.get(k) for k in ("source", "page", "quote", "prefix", "suffix", "anchor") if q.get(k) is not None}
+    out = {
+        k: q.get(k)
+        for k in ("source", "page", "quote", "prefix", "suffix", "anchor", "message_id")
+        if q.get(k) is not None
+    }
+    if q.get("from") == "tutor":  # a part of one of the tutor's own answers, not a book passage
+        out = {"from": "tutor", **{k: out[k] for k in ("quote", "message_id") if k in out}}
     if isinstance(out.get("quote"), str):
         out["quote"] = out["quote"][:4000]
     return out
