@@ -30,6 +30,7 @@ Each file is one decision: why we made it, what else we considered, and what wou
 | [0019](0019-single-user-login.md) | Single-user login: password + TOTP, sessions, device tokens | accepted |
 | [0020](0020-server-api-and-sync.md) | Server API and sync: versioned writes, record ops, one WebSocket | accepted |
 | [0021](0021-pdfium-not-pymupdf.md) | Server PDF work uses PDFium (pypdfium2), not PyMuPDF (AGPL) | accepted |
+| [0022](0022-voice-mode.md) | Voice mode: self-hosted LiveKit, cascade around the tutor by default, Phonic optional | proposed |
 
 ## Template
 ```markdown
