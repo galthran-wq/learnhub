@@ -20,7 +20,7 @@ import { useProject } from "@/lib/project";
 import { useStore } from "@/lib/store";
 import { toast } from "@/lib/toast";
 import { clean, cn, newId, nowIso } from "@/lib/utils";
-import { pushBack, readers, readerState, updateView, useLayout, type Pane, type QuoteHints, type ReaderHandle } from "@/lib/workspace";
+import { pushBack, readers, readerState, shownTabs, updateView, useLayout, type Pane, type QuoteHints, type ReaderHandle } from "@/lib/workspace";
 import { PaneBar } from "../PaneBar";
 import { Button, Spinner, Tip, popoverCls } from "../ui";
 import { PageView } from "./PageView";
@@ -571,7 +571,7 @@ export function Reader({ pane, project, source, active = true }: Props) {
   }, [doc, active, pane.id]);
 
   // walkthrough keys: only the first reader pane reacts
-  const firstReader = active && layout.panes.find((p) => p.view.kind === "source")?.id === pane.id;
+  const firstReader = active && shownTabs(layout).find((p) => p.view.kind === "source")?.id === pane.id;
   useEffect(() => {
     if (!walk || !firstReader) return;
     const k = (e: KeyboardEvent) => {
@@ -616,8 +616,7 @@ export function Reader({ pane, project, source, active = true }: Props) {
   };
 
   // ---------------------------------------------------------------- Pages mode: keys, wheel, swipe, edge zones
-  const paneIdx = layout.panes.findIndex((p) => p.id === pane.id);
-  const isActive = active && (layout.panes.length < 2 || layout.active === paneIdx);
+  const isActive = active && layout.sides[layout.focus] === pane.id;
   const keyCtx = useRef({ walk: !!walk, firstReader, isActive }); keyCtx.current = { walk: !!walk, firstReader, isActive };
   useEffect(() => {
     if (!pagesMode || !doc) return;

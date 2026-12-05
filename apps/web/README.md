@@ -7,8 +7,8 @@ Vite + React + TypeScript + Tailwind. One build, two hosts (contract: `docs/spec
 The server (`apps/server`) serves the built app at `/` (the Dockerfile builds it; `LEARNHUB_WEB_DIST`).
 
 ## What is where
-- `src/lib/`: API client (`api.ts`), live channel (`live.ts`), data hooks (`data.ts`), notes (`notes.ts`, `noteOps.ts`), chat contract (`chat.ts`), client tools (`tools.ts`), split-view workspace (`workspace.ts`), lh:// links (`lhlink.ts`, `open.ts`), the quote resolver and glyph geometry from spike S7 (`normalize.ts`, `glyphs.ts`, `doc.ts`).
-- `src/components/`: login, projects, project home, the pane bar and view picker, reader (`reader/`), notes (`notes/`, TipTap), chat (`chat/`), collections, iPad panels (`Panel.tsx`).
+- `src/lib/`: API client (`api.ts`), live channel (`live.ts`), data hooks (`data.ts`), notes (`notes.ts`, `noteOps.ts`), chat contract (`chat.ts`), client tools (`tools.ts`), the tabbed workspace (`workspace.ts`, spec 12), palette commands (`commands.ts`), full screen and the chat dock (`ui.ts`), lh:// links (`lhlink.ts`, `open.ts`), the quote resolver and glyph geometry from spike S7 (`normalize.ts`, `glyphs.ts`, `doc.ts`).
+- `src/components/`: login, projects, project home, the tab bar (`TabBar.tsx`), the ⌘K palette (`Switcher.tsx`), reader (`reader/`), notes (`notes/`, TipTap), chat (`chat/`), collections, iPad panels (`Panel.tsx`).
 - `src/map/`: the Excalidraw map. `mapFile.ts` is the normalizer; the server's `learnhub/tutor/maps.py` is checked byte for byte against it in server CI, so change both together.
 
 ## Run

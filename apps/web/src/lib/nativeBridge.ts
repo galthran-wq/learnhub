@@ -21,6 +21,8 @@ export interface ToNative {
   /** Voice call (S9): before the mic opens, the shell sets AVAudioSession to .playAndRecord / .voiceChat (hardware
    *  echo cancellation); after hang-up it deactivates it. */
   voice_audio_session: { active: boolean };
+  /** Full screen on or off (spec 12): the shell hides the status bar and its own chrome while on. */
+  fullscreen: { active: boolean };
 }
 export type QuoteIn = { source: string; page: number; quote: string; prefix?: string; suffix?: string };
 /** Native → web message types. */
@@ -34,6 +36,11 @@ export interface FromNative {
   selection_changed: (QuoteIn & { prefix?: string; suffix?: string }) | null;
   /** Bottom of the note's ink in note px (0 = no ink): the note keeps writing room below it. */
   ink_extent: { h: number };
+  /** Hardware-keyboard tab shortcuts the shell catches (spec 12): ⌘1–9 (9 = last), Ctrl+Tab / ⌘⇧] (1) and
+   *  Ctrl+Shift+Tab / ⌘⇧[ (-1), ⌘W. */
+  tab_select: { index: number };
+  tab_step: { dir: 1 | -1 };
+  tab_close: Record<string, never>;
 }
 
 type WK = { postMessage: (env: unknown) => Promise<Reply> };

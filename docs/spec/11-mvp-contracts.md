@@ -16,6 +16,14 @@ Routes:
 - `/p/:project/collections/:name`
 - `/p/:project/chat/:chatId?` chat panel (on PC it's the side panel; on iPad a panel route)
 
+## Workspace tabs (added 2026-12-05, spec 12)
+The PC workspace (and the iPad's full-screen web app) shows files as tabs: one tab per file, Home pinned first, one or two tabs on screen side by side. Details in [12](12-tabs-floating-chat-fullscreen.md).
+- **URL:** unchanged routes. The URL follows the focused side's tab; opening a route shows its file's tab (opening one if needed). The tab set, order, sides, focus and divider are kept per project in `localStorage` `lh.layout.<project>` (`{tabs: [{id, view}], sides: [tab id], focus, split, recent: [tab id]}`; the older `{panes, active, split}` is still read).
+- **Links** (`lh://`, page chips, map links) and the client tools reuse the file's tab, else open a new tab (§Client tools: `navigate`, `highlight` and `annotate` use the book's reader if it is on screen, else open its tab).
+- **`get_view_state` and `view_state`** describe the focused side's tab when it is a book, else the first book on screen; with no book on screen, `{source: null, page: null, visible_pages: [], view: <kind>, path?}`.
+- **Chat dock:** docked (side panel) or floating (card), per device in `localStorage` `lh.chatDock` `{mode, x, y, w, h}`.
+- **Hotkeys (web):** Alt+1…9 (9 = last), Alt+[ / Alt+], Alt+W, Alt+\ (split), Alt+J (dock/float), ⌘K / Ctrl+K (palette), ⌘J / Ctrl+J (tutor), F / Esc (full screen), matched by `KeyboardEvent.code`.
+
 ## Chat over the project WebSocket
 Client → server request `chat_send`:
 ```
@@ -132,6 +140,7 @@ Envelope as on the WebSocket: `{id, type, payload}` → `{id, ok: true, result}`
   - `walkthrough {active, step, total, title?}`: the chat panel reports walkthrough state; the shell shows "Step 2 of 6 ‹ › ×" over the reader. Send `{active: false}` when it ends.
   - `focus_changed {focused}` (a text input got/lost focus) and `focus_reader {}` (Esc): keyboard plumbing.
   - `note_view {path, column: 720}` / `note_view {path: null}` (only with `lhHost.noteInk`): a note is laid out for native ink (`path` = `notes/…/<slug>.md`), or none is any more. The shell puts its ink layer over that note (files per §Notes, Note ink) and removes it on `null`, a reload or another route.
+  - `fullscreen {active}` (added 2026-12-05, spec 12): the web app entered or left full screen (F, Esc, the palette). WKWebView has no Fullscreen API, so the web only hides its own chrome; the shell hides the status bar (`prefersStatusBarHidden`) and any chrome of its own while `active`, and shows them again on `false`, a reload or a new page load.
 - **Native → web:** the shell calls `window.lhBridge.receive(env)`; requests return a value or a Promise (timeout 5 s on the shell's side), events have `id: ""`.
   - `ask_tutor {quotes: [{source, page, quote, prefix?, suffix?}]}` (chat panel): add the quote cards to the composer and focus it.
   - `insert_quote {source, page, quote, prefix?, suffix?}` (note panel): insert a quote block with an `lh://source` citation at the cursor.
@@ -139,6 +148,11 @@ Envelope as on the WebSocket: `{id, type, payload}` → `{id, ok: true, result}`
   - `focus_input {}` / `blur_input {}` (⌘L toggles between the chat input and the reader).
   - Events: `view_changed {source, page, visible_pages, visible?, active_annotation?}` (fields as in `get_view_state`), `selection_changed {source, page, quote, prefix, suffix}` or `null`.
   - `ink_extent {h}` event (note panel with `noteInk`): the bottom of the note's ink in note px (0 = no ink), sent after `note_view` and whenever it changes by more than 1 px. The note grows to `h` + 480.
+  - **Tab shortcuts** (added 2026-12-05, spec 12; full-screen web app). WKWebView never receives ⌘-digits, Ctrl+Tab or ⌘W, so the shell registers them as `UIKeyCommand`s (with `wantsPriorityOverSystemBehavior = true`, discoverability titles for the ⌘-hold overlay) and forwards each press as a request; the web replies `{ok: true}`:
+    - `tab_select {index}`: ⌘1 … ⌘9 → `index` 1 … 9; 1–8 are the tabs after Home in bar order, 9 is the last tab.
+    - `tab_step {dir}`: Ctrl+Tab and ⌘⇧] → `dir: 1`; Ctrl+Shift+Tab and ⌘⇧[ → `dir: -1` (wraps).
+    - `tab_close {}`: ⌘W closes the focused tab (Home stays).
+    - The shell sends them also while a text field has focus (`focus_changed`), like a browser does. Other keys (⌘K, ⌘J, F, Esc, Alt+…) reach the web view as normal key events and need nothing from the shell.
 - "New note" from a selection is created by the shell (a note file per §Notes with `anchor`, body = a quote block) and opened in the second pane at `/p/:project/notes/<path>?host=ipad`.
 
 ## Bookmarks

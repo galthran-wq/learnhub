@@ -2,7 +2,7 @@
 // A long generated book with varied page sizes; after each Back the scroll position and current page are sampled
 // for 2 s (every frame) and must settle on the target without moving again.
 import { expect, test, type Page, type WebSocketRoute } from "@playwright/test";
-import { newProject, putFile, uploadBook } from "./env";
+import { newProject, paletteOpen, paletteRun, putFile, uploadBook } from "./env";
 
 let project = "";
 let source = "";
@@ -181,17 +181,13 @@ test("a page typed while the book is still scrolling is the page you get", async
   await expectSettled(page, 33);
 });
 
-test("back after switching the pane to a map and returning", async ({ page }) => {
+test("back after switching to a map's tab and returning", async ({ page }) => {
   const toMap = async () => {
-    await page.locator(".switcher").click();
-    await page.locator("[data-switcher-menu] input").fill("side");
-    await page.locator('[data-switcher-menu] [data-switch="Side"]').click();
+    await paletteOpen(page, "side", "Side");
     await expect(page.locator("[data-map-canvas]")).toBeVisible({ timeout: 30_000 });
   };
   const toBook = async () => {
-    await page.locator(".switcher").click();
-    await page.locator("[data-switcher-menu] input").fill("Recursion");
-    await page.locator(`[data-switcher-menu] [data-switch="${TITLE}"]`).first().click();
+    await paletteOpen(page, "Recursion", TITLE);
     await expect(page.locator("[data-reader]:not([data-active=false]) .textLayer[data-ready='1']").first()).toBeVisible();
   };
   await openAt(page, 28);
@@ -213,7 +209,7 @@ test("back after switching the pane to a map and returning", async ({ page }) =>
 
 test("split with the same book twice: back in one pane does not move the other", async ({ page }) => {
   await openAt(page, 17);
-  await page.click("[data-split]");
+  await paletteRun(page, "duplicate", "tab.duplicate"); // a second tab of the book, in split
   await expect(page.locator("[data-pane]")).toHaveCount(2);
   const P0 = '[data-pane="0"]', P1 = '[data-pane="1"]';
   await expect(page.locator(`${P1} .textLayer[data-ready='1']`).first()).toBeVisible();
