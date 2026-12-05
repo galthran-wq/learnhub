@@ -316,7 +316,7 @@ function useAppCommands() {
       { id: "tutor.toggle", group: "Tutor", title: "Show or hide the tutor", keywords: "chat", keys: "Mod+J", run: toggleTutor },
       { id: "tutor.dock", group: "Tutor", title: "Float the tutor", keywords: "chat floating card", keys: "Alt+J", when: () => chatDock.get().mode === "docked", run: () => { toggleDock(); if (!chat.get().open) setChatOpen(true); } },
       { id: "tutor.undock", group: "Tutor", title: "Dock the tutor", keywords: "chat side panel", keys: "Alt+J", when: () => chatDock.get().mode === "floating", run: () => { toggleDock(); if (!chat.get().open) setChatOpen(true); } },
-      { id: "tutor.new", group: "Tutor", title: "New chat", keywords: "tutor conversation", run: async () => { if (fs()) setFsChat(true); else setChatOpen(true); await newChat(); setTimeout(() => document.getElementById("tutor-input")?.focus(), 60); } },
+      { id: "tutor.new", group: "Tutor", title: "New chat", keywords: "tutor conversation", slash: { name: "new" }, run: async () => { if (fs()) setFsChat(true); else setChatOpen(true); await newChat(); setTimeout(() => document.getElementById("tutor-input")?.focus(), 60); } },
       {
         id: "tutor.history", group: "Tutor", title: "Chat history", keywords: "all chats conversations open",
         children: async () => {
@@ -328,7 +328,7 @@ function useAppCommands() {
         },
       },
       {
-        id: "tutor.model", group: "Tutor", title: "Switch model", keywords: "tutor llm", when: () => (chat.get().tutor?.models?.length ?? 0) > 1,
+        id: "tutor.model", group: "Tutor", title: "Switch model", keywords: "tutor llm", slash: { name: "model", args: "<name>" }, when: () => (chat.get().tutor?.models?.length ?? 0) > 1,
         children: () => {
           const s = chat.get(), cur = chatModel(s, s.activeId);
           return (s.tutor?.models ?? []).map((m) => ({ id: `model.${m.id}`, group: "Models", title: m.name || m.id, hint: m.id, checked: m.id === cur, run: () => void setModel(m.id) }));

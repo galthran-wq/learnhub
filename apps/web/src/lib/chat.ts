@@ -8,6 +8,9 @@
 // Steering: a message sent while the tutor answers goes to the running turn. It shows as "queued" under the answer
 // until the turn reads it (chat_steer); then the answer so far is frozen above it and the rest streams below. One the
 // turn never read (steers_unused) is sent as a turn of its own, or put back in the composer after a stop or an error.
+// Compaction (/compact [instructions]): chat_compact {chat_id, instructions?} → {chat_id, status: started|queued}; the
+// event chat_compact {chat_id, status: queued|running|done|error, compaction?, message?} follows (also for automatic
+// ones). The chat shows a divider after the message `upto`; GET chats/{id} lists them in `compactions`.
 // REST: GET/POST /api/p/{p}/chats, GET/PATCH /api/p/{p}/chats/{id} ({model}), GET /api/tutor.
 import { api, type ChatSummary } from "./api";
 import { device } from "./host";
@@ -32,7 +35,11 @@ export interface ChatMsg {
   voice?: boolean;
   /** A walkthrough step control press (Next / Back / End), shown as a divider; `to` is the step it moved to. */
   control?: { action: WalkAction; to?: Walkthrough };
+  /** Assistant: input tokens of the turn's first model request (how full the context was). */
+  context?: number;
 }
+/** A summary that replaced the messages up to `upto` in the model's context (contract 11 §Compaction). */
+export interface Compaction { kind: "manual" | "auto"; upto: string; text: string; tokens_before?: number; tokens_after?: number; instructions?: string; at?: string }
 export type WalkAction = "next" | "prev" | "exit";
 interface Turn { turnId: string; text: string; tools: ToolLine[]; error?: { code: string; message: string } }
 export interface TutorModel { id: string; name: string; provider?: string; price_in: number | null; price_out: number | null; vision: boolean | null; tools: boolean | null }
@@ -54,11 +61,13 @@ interface ChatState {
   models: Record<string, string>; // chat id → its tutor model (from the chat header)
   newModel: string | null; // the model picked for the new chat that has no id yet
   restore: string | null; // text of unread steers to put back in the composer (after a stop or an error)
+  compactions: Record<string, Compaction[]>; // chat id → its compactions, oldest first
+  compacting: Record<string, "queued" | "running" | undefined>; // a /compact on its way
 }
 
 export const chat = createStore<ChatState>({
   project: null, open: innerWidth >= 1280, chats: null, activeId: null, messages: {}, turns: {}, pendingNew: [], tray: [], walk: null, tutor: null,
-  models: {}, newModel: null, restore: null,
+  models: {}, newModel: null, restore: null, compactions: {}, compacting: {},
 });
 const set = (f: (s: ChatState) => Partial<ChatState>) => chat.set((s) => ({ ...s, ...f(s) }));
 
@@ -94,6 +103,7 @@ export function normalizeMessage(m: any): ChatMsg {
     stopped: !!m?.stopped, error: m?.error && typeof m.error === "object" ? m.error : undefined, at: m?.at, turnId: m?.turn_id,
     steer: m?.steer ? "taken" : undefined,
     ...(m?.voice ? { voice: true } : {}),
+    ...(typeof m?.context === "number" ? { context: m.context } : {}),
     // older chats stored presses the same way (a user message with `walkthrough`), just without `to`
     ...(role === "user" && ["next", "prev", "exit"].includes(m?.walkthrough) ? { control: { action: m.walkthrough, ...(m.to && typeof m.to === "object" ? { to: m.to } : {}) } } : {}),
   };
@@ -101,7 +111,7 @@ export function normalizeMessage(m: any): ChatMsg {
 
 export function setChatProject(project: string) {
   if (chat.get().project === project) return;
-  set(() => ({ project, chats: null, activeId: null, messages: {}, turns: {}, pendingNew: [], walk: null, models: {}, newModel: null }));
+  set(() => ({ project, chats: null, activeId: null, messages: {}, turns: {}, pendingNew: [], walk: null, models: {}, newModel: null, compactions: {}, compacting: {} }));
   void loadChats();
   void loadTutor();
   const l = live(project);
@@ -118,6 +128,19 @@ export function setChatProject(project: string) {
     if (!p.chat_id || typeof p.title !== "string") return;
     if (!chat.get().chats?.some((c) => c.id === p.chat_id)) { void loadChats(); return; }
     set((s) => ({ chats: s.chats!.map((c) => (c.id === p.chat_id ? { ...c, title: p.title } : c)) }));
+  });
+  l.on("chat_compact", (p) => {
+    const id = p.chat_id as string;
+    if (!id) return;
+    const st = p.status as string;
+    set((s) => ({ compacting: { ...s.compacting, [id]: st === "queued" || st === "running" ? st : undefined } }));
+    if (st === "done" && p.compaction) {
+      const c = normalizeCompaction(p.compaction);
+      if (c) set((s) => ({ compactions: { ...s.compactions, [id]: [...(s.compactions[id] ?? []).filter((x) => x.upto !== c.upto || x.at !== c.at), c] } }));
+    } else if (st === "error" && compactOwn.delete(id)) {
+      set((s) => ({ messages: { ...s.messages, [id]: [...(s.messages[id] ?? []), { id: mid(), role: "system", text: p.message || "Could not compact the chat.", error: { code: "compact", message: p.message ?? "" } }] } }));
+    }
+    if (st === "done") compactOwn.delete(id);
   });
   // an error ends the turn at once (a turn that never started gets no chat_done); a later chat_done replaces it
   l.on("chat_error", (p) => {
@@ -220,7 +243,7 @@ async function reloadChat(id: string, turnId: string) {
     const c = await api.chat(p, id);
     const msgs = (c.messages ?? []).map(normalizeMessage);
     if (!msgs.some((m) => m.turnId === turnId)) return;
-    set((s) => ({ messages: { ...s.messages, [id]: [...msgs, ...(s.messages[id] ?? []).filter((m) => m.steer === "queued")] } }));
+    set((s) => ({ compactions: { ...s.compactions, [id]: compactionsOf(c) }, messages: { ...s.messages, [id]: [...msgs, ...(s.messages[id] ?? []).filter((m) => m.steer === "queued")] } }));
   } catch { /* keep what we have */ }
 }
 
@@ -264,7 +287,7 @@ export async function openChat(id: string | null) {
   try {
     const c = await api.chat(p, id);
     const msgs = (c.messages ?? []).map(normalizeMessage);
-    set((s) => ({ messages: { ...s.messages, [id]: msgs }, models: c.model ? { ...s.models, [id]: c.model } : s.models }));
+    set((s) => ({ messages: { ...s.messages, [id]: msgs }, compactions: { ...s.compactions, [id]: compactionsOf(c) }, models: c.model ? { ...s.models, [id]: c.model } : s.models }));
     const lastAssistant = [...msgs].reverse().find((m) => m.role === "assistant");
     if (lastAssistant) updateWalk(id, lastAssistant);
     else if (chat.get().walk?.chatId === id) set(() => ({ walk: null }));
@@ -300,6 +323,64 @@ export async function setModel(model: string) {
   if (!s.project || !id) return;
   try { await api.setChatModel(s.project, id, model); }
   catch { /* a chat the server doesn't have yet: its first chat_send carries the model */ }
+}
+
+function normalizeCompaction(c: any): Compaction | null {
+  if (!c || typeof c.upto !== "string" || typeof c.text !== "string") return null;
+  return { kind: c.kind === "auto" ? "auto" : "manual", upto: c.upto, text: c.text, tokens_before: c.tokens_before, tokens_after: c.tokens_after, instructions: c.instructions, at: c.at };
+}
+const compactionsOf = (c: { compactions?: unknown[] }) => (Array.isArray(c.compactions) ? c.compactions.map(normalizeCompaction).filter((x): x is Compaction => !!x) : []);
+
+const compactOwn = new Set<string>(); // chats this tab asked to compact (their errors show in the chat)
+
+/** `/compact [instructions]`: summarize the chat so far for the model (contract 11 §Compaction). While the tutor
+ *  answers, the server queues it until the turn ends. */
+export async function compact(instructions = "") {
+  const s = chat.get();
+  const id = s.activeId;
+  const note = (text: string, error = false) => {
+    const m: ChatMsg = { id: mid(), role: "system", text, ...(error ? { error: { code: "compact", message: text } } : {}) };
+    if (id) set((st) => ({ messages: { ...st.messages, [id]: [...(st.messages[id] ?? []), m] } }));
+    else set((st) => ({ pendingNew: [...st.pendingNew, m] }));
+  };
+  if (!s.project || !id || !(s.messages[id] ?? []).some((m) => m.role === "assistant")) return note("Nothing to compact yet: this chat has no answers.");
+  if (s.compacting[id]) return;
+  compactOwn.add(id);
+  set((st) => ({ compacting: { ...st.compacting, [id]: "running" } }));
+  try {
+    const r = await live(s.project).request("chat_compact", { chat_id: id, ...(instructions.trim() ? { instructions: instructions.trim() } : {}) });
+    if (r.status === "queued") set((st) => ({ compacting: { ...st.compacting, [id]: st.compacting[id] && "queued" } }));
+  } catch (e: any) {
+    compactOwn.delete(id);
+    set((st) => ({ compacting: { ...st.compacting, [id]: undefined } }));
+    note(e?.code === "unknown_type" ? "This server can't compact chats yet." : errorText(e ?? {}), true);
+  }
+}
+
+/** How full the chat's context is: the last turn's input tokens, or the estimate after a later compaction. */
+export function contextSize(s: ChatState, id: string | null): { tokens: number; compacted: boolean } | null {
+  if (!id) return null;
+  const msgs = s.messages[id] ?? [];
+  const k = msgs.map((m) => m.role === "assistant" && typeof m.context === "number").lastIndexOf(true);
+  const comps = s.compactions[id] ?? [];
+  const last = comps[comps.length - 1];
+  if (last && last.tokens_after != null) {
+    const at = msgs.findIndex((m) => m.id === last.upto);
+    // written after the last answer: by position (a manual one), or by time (an automatic one after that turn)
+    if (k < 0 || at >= k || (!!last.at && !!msgs[k].at && last.at > msgs[k].at!)) return { tokens: last.tokens_after, compacted: true };
+  }
+  return k >= 0 ? { tokens: msgs[k].context!, compacted: false } : null;
+}
+
+/** "34k", "1.2k", "800". */
+export const fmtTokens = (n: number) => (n >= 10_000 ? `${Math.round(n / 1000)}k` : n >= 1000 ? `${(n / 1000).toFixed(1).replace(/\.0$/, "")}k` : String(n));
+
+/** A note in the chat from the app itself (not sent to the tutor), e.g. the /help list. */
+export function addNote(text: string) {
+  const id = chat.get().activeId;
+  const m: ChatMsg = { id: mid(), role: "system", text };
+  if (id) set((st) => ({ messages: { ...st.messages, [id]: [...(st.messages[id] ?? []), m] } }));
+  else set((st) => ({ pendingNew: [...st.pendingNew, m] }));
 }
 
 export function addQuote(q: ChatQuote) {

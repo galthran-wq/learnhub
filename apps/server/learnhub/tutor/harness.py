@@ -9,8 +9,9 @@ request, broadcast as `chat_steer`, and stored between the assistant text before
 
 A turn: the user message and the assistant message are written to `chats/<id>.jsonl` inside `Workspace.ai_turn`, so
 the turn, and everything its tools changed, is one `ai: …` commit. Costs go to the ledger; caps are checked before
-each turn. After a chat has been idle for `memory_idle_seconds`, MEMORY.md is consolidated from it (and long chats
-get a summary for the model), see `consolidate`.
+each turn. After a chat has been idle for `memory_idle_seconds`, MEMORY.md is consolidated from it, see
+`consolidate`. Long chats are compacted into a summary for the model (compact.py: after a turn, or `/compact` as
+`chat_compact {chat_id, instructions?}`).
 """
 
 from __future__ import annotations
@@ -44,6 +45,7 @@ from ..hub import Conn, ToolError
 from ..util import now_iso
 from ..workspace import Conflict
 from . import chats as chatmod
+from . import compact as compactmod
 from .ledger import CostCapReached, Ledger, responses_usage, run_cost
 from .links import link_pages
 from .models import Models
@@ -76,7 +78,6 @@ class NotConfigured(Exception):
 
 class Consolidated(BaseModel):
     memory: str
-    summary: str | None = None
 
 
 @dataclass
@@ -161,6 +162,8 @@ class Tutor:
         self.idle: dict[tuple[str, str], asyncio.TimerHandle | asyncio.Task] = {}
         state.hub.on("chat_send", self.on_chat_send)
         state.hub.on("chat_stop", self.on_chat_stop)
+        state.hub.on("chat_compact", self.on_chat_compact)
+        self.compact_locks: dict[tuple[str, str], asyncio.Lock] = {}  # compact.py: one compaction per chat at a time
 
     # ---------------------------------------------------------------------------------------------- config
     @property
@@ -430,6 +433,48 @@ class Tutor:
         cur.task.cancel()
         return {"stopped": True}
 
+    async def on_chat_compact(self, conn: Conn, p: dict) -> dict:
+        """`/compact [instructions]` (compact.py): reply `{chat_id, status: "started"|"queued"}` at once; the result
+        is broadcast as `chat_compact`. While the chat's turn runs, the compaction waits for it to end."""
+        ws = self.st.workspace(conn.project)
+        chat_id = p.get("chat_id")
+        if not isinstance(chat_id, str) or not _valid_chat_id(chat_id):
+            raise ToolError("bad_request", "bad chat_id")
+        instructions = " ".join(str(p.get("instructions") or "").split())[:2000] or None
+        if not self.configured:
+            raise ToolError("not_configured", NOT_CONFIGURED)
+        try:
+            self.ledger.check()
+        except CostCapReached as e:
+            raise ToolError("cost_cap", str(e)) from e
+        chat = chatmod.load(ws, chat_id)
+        if chat is None or not chat.messages:
+            raise ToolError("nothing_to_compact", "This chat has no messages to compact yet.")
+        cur = self.running.get((conn.project, chat_id))
+        if cur is None and not compactmod.since_summary_has(chat):
+            raise ToolError("nothing_to_compact", "Nothing new to compact since the last summary.")
+        status = "queued" if cur is not None else "started"
+        self.st.spawn(self._compact_now(ws, chat_id, instructions, cur.task if cur is not None else None))
+        return {"chat_id": chat_id, "status": status}
+
+    async def _compact_now(self, ws, chat_id: str, instructions: str | None, wait: asyncio.Task | None) -> None:
+        base = {"chat_id": chat_id}
+        if wait is not None:
+            await self.emit(ws.project, "chat_compact", {**base, "status": "queued"})
+            await asyncio.wait([wait])
+        await self.emit(ws.project, "chat_compact", {**base, "status": "running"})
+        try:
+            entry = await compactmod.compact(self, ws, chat_id, kind="manual", instructions=instructions)
+        except (compactmod.NothingToCompact, CostCapReached, LookupError, NotConfigured) as e:
+            await self.emit(ws.project, "chat_compact", {**base, "status": "error", "message": str(e)})
+            return
+        except Exception as e:
+            log.exception("compaction failed")
+            msg = f"Could not compact: {_error_text(e)}"
+            await self.emit(ws.project, "chat_compact", {**base, "status": "error", "message": msg})
+            return
+        await self.emit(ws.project, "chat_compact", {**base, "status": "done", "compaction": compactmod.public(entry)})
+
     # ---------------------------------------------------------------------------------------------- one turn
     async def run_turn(
         self,
@@ -613,6 +658,9 @@ class Tutor:
                                              *self.models.prices(model_id),
                                              *self.models.cache_prices(model_id))  # fmt: skip
                         assistant["cost"] = cost
+                        if responses and responses[0].usage.input_tokens:
+                            # how full the context is: the first request's input (system prompt, tools, history)
+                            assistant["context"] = responses[0].usage.input_tokens
                         self.ledger.add({
                             "project": project, "chat": chat.id, "turn": turn_id, "kind": "turn", "model": model_id,
                             **usage, "cost": cost, "cost_source": how,
@@ -624,6 +672,9 @@ class Tutor:
                         chat.model = latest.model
                     if latest is not None and latest.titled:  # titled or renamed meanwhile (title_chat, PATCH)
                         chat.title, chat.titled = latest.title, True
+                    if latest is not None:  # a compaction written meanwhile (compact.py) is kept
+                        chat.entries.extend(e for e in latest.entries
+                                            if e.get("type") == "summary" and e not in chat.entries)  # fmt: skip
                     await turn.put(chatmod.chat_path(chat.id), chat.dumps())
         except Exception as e:  # the commit itself failed
             log.exception("could not save the turn")
@@ -641,6 +692,8 @@ class Tutor:
             done["steers_unused"] = [{"id": m["id"], "text": m["text"]} for m in unused]
         await self.emit(project, "chat_done", done)
         self._schedule_consolidation(ws, chat.id)
+        if not error and compactmod.needs_auto(chat, self.s.tutor_history_messages):
+            self.st.spawn(compactmod.auto_compact(self, ws, chat.id))
         if first and not error and not chat.titled and assistant.get("text"):
             self.st.spawn(self.title_chat(ws, chat.id))
 
@@ -807,19 +860,16 @@ class Tutor:
         return "\n".join(out)
 
     def _history(self, chat: chatmod.Chat, exclude: str | None = None) -> list[ModelMessage]:
-        """The chat so far for the model: the recent messages, and before them the summary of older ones. An
+        """The chat so far for the model: the latest summary (compact.py) and the messages after it. An
         assistant message's tool calls are replayed compactly (clipped arguments; the result as its one-line summary
         and the id or path it made), so a follow-up like "move that highlight" knows what "that" is."""
-        msgs = [m for m in chat.messages if m.get("id") != exclude and (m.get("text") or m.get("tools"))]
-        n = self.s.tutor_history_messages
+        # after a compaction (compact.py): its summary, then only the messages after it
+        summ, msgs = compactmod.window(chat, self.s.tutor_history_messages, exclude)
         out: list[ModelMessage] = []
-        if len(msgs) > n:
-            summ = chat.latest("summary")
-            if summ:
-                out.append(ModelRequest(parts=[UserPromptPart(content="Summary of the earlier conversation:\n"
-                                                                      + summ["text"])]))  # fmt: skip
-                out.append(ModelResponse(parts=[TextPart(content="Understood.")]))
-            msgs = msgs[-n:]
+        if summ:
+            out.append(ModelRequest(parts=[UserPromptPart(content="Summary of the earlier conversation:\n"
+                                                                  + summ["text"])]))  # fmt: skip
+            out.append(ModelResponse(parts=[TextPart(content="Understood.")]))
         while msgs and msgs[0].get("role") != "user":
             msgs = msgs[1:]
         for m in msgs:
@@ -925,8 +975,9 @@ class Tutor:
         self.idle[key] = asyncio.get_running_loop().call_later(self.s.memory_idle_seconds, fire)
 
     async def consolidate(self, ws, chat_id: str) -> str | None:
-        """Rewrite MEMORY.md from the chat's messages since the last consolidation (and summarize long chats).
-        One `ai: memory …` commit. Returns the commit sha (None if nothing to do)."""
+        """Rewrite MEMORY.md from the chat's messages since the last consolidation (long chats are summarized for
+        the model by compact.py, not here). One `ai: memory …` commit. Returns the commit sha (None if nothing
+        to do)."""
         if not self.configured or (ws.project, chat_id) in self.running:
             return None
         chat = chatmod.load(ws, chat_id)
@@ -945,10 +996,7 @@ class Tutor:
         transcript = "\n\n".join(f"{m['role'].upper()} ({m.get('at', '')}): {m.get('text', '')}" for m in new)
         got = ws.read("MEMORY.md")
         memory = got[0].decode("utf-8", "replace") if got else "# Memory\n"
-        want_summary = len(chat.messages) > self.s.tutor_history_messages
-        prompt = (f"Current MEMORY.md:\n{memory}\n\nTranscript:\n" + fence(transcript[-60_000:], kind="chat")
-                  + ("\n\nAlso write `summary`: the whole conversation so far, for the tutor." if want_summary else
-                     "\n\nLeave `summary` empty."))  # fmt: skip
+        prompt = f"Current MEMORY.md:\n{memory}\n\nTranscript:\n" + fence(transcript[-60_000:], kind="chat")
         try:
             agent = Agent(output_type=Consolidated, instructions=CONSOLIDATE, name="memory")
             res = await agent.run(prompt, model=self.model(self.s.tutor_memory_model, memory=True),
@@ -969,8 +1017,6 @@ class Tutor:
             chat = chatmod.load(ws, chat_id) or chat
             if text + "\n" != memory:
                 await turn.put("MEMORY.md", (text + "\n").encode())
-            if want_summary and out.summary:
-                chat.entries.append({"type": "summary", "upto": ids[-1], "text": out.summary.strip(), "at": now_iso()})
             chat.entries.append({"type": "memory", "upto": ids[-1], "at": now_iso()})
             await turn.put(chatmod.chat_path(chat_id), chat.dumps())
         return turn.commit

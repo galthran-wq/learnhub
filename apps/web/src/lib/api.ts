@@ -128,7 +128,7 @@ export const api = {
   async setVoiceSettings(body: Partial<VoiceSettings>) { return json<SettingsResponse>(await req("PUT", "/api/settings/voice", { json: body })); },
   async ttsVoices() { return json<{ voices: TtsVoice[] }>(await req("GET", "/api/voice/voices")); },
   async chats(p: string) { return json<ChatSummary[]>(await req("GET", `/api/p/${encodeURIComponent(p)}/chats`)); },
-  async chat(p: string, id: string) { return json<{ id: string; title: string; model?: string; messages: unknown[] }>(await req("GET", `/api/p/${encodeURIComponent(p)}/chats/${encodeURIComponent(id)}`)); },
+  async chat(p: string, id: string) { return json<{ id: string; title: string; model?: string; messages: unknown[]; compactions?: unknown[] }>(await req("GET", `/api/p/${encodeURIComponent(p)}/chats/${encodeURIComponent(id)}`)); },
   async newChat(p: string, source?: string, model?: string) { return json<ChatSummary>(await req("POST", `/api/p/${encodeURIComponent(p)}/chats`, { json: { ...(source ? { source } : {}), ...(model ? { model } : {}) } })); },
   /** The chat's tutor model (the picker in the chat header); new chats default to the last one picked. */
   async setChatModel(p: string, id: string, model: string) { return json<ChatSummary>(await req("PATCH", `/api/p/${encodeURIComponent(p)}/chats/${encodeURIComponent(id)}`, { json: { model } })); },
