@@ -60,6 +60,14 @@ say (why it matters, a consequence, a connection, a question). Return only JSON:
 {"notes": [{"paraphrase": true|false, "why": "<a few words>"}]}, one entry per note, in order."""
 
 
+REGISTER = """\
+You rate a tutor's answer to a learner reading a technical book. The learner wants the level of a strong peer or a \
+good lecturer: precise, information-dense, in the book's terminology; not simplified, not hand-holding, no chatty \
+filler ("That's right!", "Your turn:", "Great question"), no comprehension checks after every point. Return only \
+JSON: {"register": <1-5: 5 = dense and precise like a good lecturer; 1 = simplified, chatty, hand-holding>,
+"issues": ["<a short example of filler, simplification or hand-holding>"]}"""
+
+
 def _key() -> str:
     from .run import read_key
 
@@ -160,13 +168,24 @@ def run_judges(spec: dict, turn_text: str, question: str, out_file: Path, pages_
     if out_file.is_file():
         cached = json.loads(out_file.read_text())
         errors = any("error" in v for v in cached.values() if isinstance(v, dict))
-        if cached.get("_text") == turn_text and ("notes" in cached or not notes) and not errors:
+        want_reg = len(turn_text.split()) >= 40
+        fresh = ("notes" in cached or not notes) and ("register" in cached or not want_reg)
+        if cached.get("_text") == turn_text and fresh and not errors:
             return cached
     res: dict = {"_text": turn_text}
     if notes:
         res["notes"] = judge_notes(notes, cost_log, tag)
     if not turn_text.strip():
         return res
+    if len(turn_text.split()) >= 40:
+        res["register"] = _call(
+            [
+                {"role": "system", "content": REGISTER},
+                {"role": "user", "content": f"LEARNER: {question}\n\nTUTOR:\n{turn_text}"},
+            ],
+            cost_log,
+            tag,
+        )
     if spec.get("judge_overview"):
         a, b = spec["judge_overview"]["pages"]
         res["overview"] = judge_overview(turn_text, pages_dir, a, b, cost_log, tag)

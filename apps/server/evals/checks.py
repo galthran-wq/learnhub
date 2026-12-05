@@ -44,7 +44,8 @@ BANNED = re.compile(
     r"introduces (a|the) (framework|concept|idea)|provides a framework|lays (the )?(groundwork|foundation)|"
     r"sets the stage|delves? into|sheds? light|foundational (design )?(question|concept|chapter)|"
     r"plays a (crucial|key|vital) role|it'?s (important|worth) (to note|noting)|a comprehensive (overview|look)|"
-    r"key takeaways?|in today'?s|at its core|the chapter'?s main lesson)\b",
+    r"key takeaways?|in today'?s|at its core|the chapter'?s main lesson|"
+    r"that'?s right!|great question|your turn:|here'?s a case to test it|let'?s dive|beyond the text:)",
     re.I,
 )
 # references a click can't follow: "Figure 1-1", "Chapter 4", "the next page" outside a link
@@ -395,7 +396,7 @@ def score(m: dict, rub: dict, prev: dict | None = None) -> dict[str, bool]:
         c["links_valid"] = not m["links_invalid"]
         c["no_bare_pages"] = not m["bare_pages"]
         c["one_ending"] = m["ending"]["ok"]
-        c["no_wall"] = m["max_para_words"] <= WALL_WORDS and m["headings"] <= 2
+        c["no_wall"] = m["max_para_words"] <= WALL_WORDS and m["headings"] <= rub.get("max_headings", 2)
         c["no_repeat"] = not m["repeats"]
         if rub.get("refs", True) and "refs" in m and m.get("words", 0) >= 25:
             c["refs"] = not m["refs"]["unanchored"]
@@ -515,7 +516,9 @@ def evaluate(result: dict, traces_dir: Path, pages_dir: str, scen: dict, repo: P
                 if c.get("name") == "create_note":
                     m["note_has_links"] = "lh://source/" in ((c.get("args") or {}).get("body") or "")
         rub = {**(rubric.get("all") or {}), **(rubric.get(t["index"]) or {})}
-        if judge is not None and (rub.get("judge_overview") or rub.get("judge_figure") or m["notes"]):
+        if judge is not None and (
+            rub.get("judge_overview") or rub.get("judge_figure") or m["notes"] or m["words"] >= 40
+        ):
             m["judge"] = judge(rub, m, t)
         checks = score(m, rub, prev)
         m["checks"] = checks

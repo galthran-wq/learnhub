@@ -32,7 +32,9 @@ SCENARIOS: list[dict] = [
         "turns": [{"say": "explain me chapter 1. what's here?"}],
         "rubric": {
             0: {
-                "max_words": 450,
+                "max_words": 650,
+                "max_headings": 6,
+                "max_questions": 0,
                 "chapter_read": [25, 45, 0.6],
                 "need_links": True,
                 "tools_any": [["outline"]],
@@ -282,7 +284,9 @@ SCENARIOS: list[dict] = [
             0: {
                 "tools_any": [["outline"]],
                 "chapter_read": [91, 127, 0.6],
-                "max_words": 450,
+                "max_words": 650,
+                "max_headings": 6,
+                "max_questions": 0,
                 "need_links": True,
                 "link_pages_any": list(range(91, 128)),
                 "min_highlights": 3,
@@ -363,12 +367,20 @@ SCENARIOS.append(
 SCENARIOS += [
     {
         "id": "tour-after-overview",
-        "title": "Explain chapter 1, then a tour of it, then Next (re-reading, recaps, stacked marks)",
+        "title": "Explain chapter 1, then walk me through it step by step, then Next (re-reads, recaps, marks)",
         "aspects": ["context", "walkthrough", "highlight", "links"],
         "view": {"page": 41},
-        "turns": [{"say": "Explain me chapter 1"}, {"say": "Can you make me a tour?"}, {"next": True}],
+        "turns": [{"say": "Explain me chapter 1"}, {"say": "walk me through it step by step"}, {"next": True}],
         "rubric": {
-            0: {"chapter_read": [25, 45, 0.6], "min_highlights": 3, "no_banned": True},
+            0: {
+                "chapter_read": [25, 45, 0.6],
+                "min_highlights": 3,
+                "no_banned": True,
+                "max_words": 650,
+                "max_headings": 6,
+                "max_questions": 0,
+                "skill": "tour",
+            },
             1: {"skill": "walkthrough", "max_rereads": 1, "no_recap": True, "max_words": 200},
             2: {"max_rereads": 1, "no_recap": True, "max_words": 200, "need_highlight": True},
         },
@@ -385,7 +397,9 @@ SCENARIOS += [
                 "min_highlights": 3,
                 "no_banned": True,
                 "need_links": True,
-                "max_words": 450,
+                "max_words": 650,
+                "max_headings": 6,
+                "max_questions": 0,
                 "judge_overview": {"pages": [25, 45], "min_specifics": 8},
             }
         },

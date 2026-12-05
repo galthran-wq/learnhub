@@ -57,7 +57,7 @@ from .providers import base_url as provider_base_url
 from .providers import split as split_provider
 from .quotes import display_text
 from .sandbox import Sandbox
-from .skills import load_skills, slash_command
+from .skills import load_skills, route_skill, slash_command
 from .steering import Steering, steer_processor
 from .tools import TOOLS, Deps, fence
 
@@ -189,13 +189,15 @@ class Tutor:
         name = name or self.s.tutor_model
         provider, bare = split_provider(name)
         if provider is not None:  # `venice:<id>` and the like (providers.py): an OpenAI-compatible endpoint
-            from pydantic_ai.models.openai import OpenAIChatModel
             from pydantic_ai.providers.openai import OpenAIProvider
+
+            from .venice import VeniceChatModel
 
             pkey = provider_key(self.s, provider)
             if not pkey:
                 raise NotConfigured(f"{provider.label} not configured: add {provider.env}")
-            return OpenAIChatModel(
+            # a one-hour cache breakpoint on the system prompt (venice.py)
+            return VeniceChatModel(
                 bare, provider=OpenAIProvider(base_url=provider_base_url(self.s, provider), api_key=pkey)
             )
         key = (self.s.openrouter_api_key or "").strip()
@@ -560,7 +562,8 @@ class Tutor:
                     # the text since it (the assistant message the turn is stored as from there)
                     deps.text_offset = lambda: len("".join(text_parts[_since_steer(steering) :]).lstrip())
                     skills = self.skills(ws)
-                    deps.skill = slash_command(user["text"], skills) or chat.active_skill()
+                    deps.skill = (slash_command(user["text"], skills) or chat.active_skill()
+                                  or route_skill(user["text"], skills))  # fmt: skip
                     prev_wt = next((m.get("walkthrough") for m in reversed(chat.messages)
                                     if m.get("role") == "assistant"), None)  # fmt: skip
                     if prev_wt and prev_wt.get("active"):

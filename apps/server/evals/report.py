@@ -119,6 +119,12 @@ def digest(root: Path, scores: dict) -> str:
     return "\n".join(lines)
 
 
+def _mean_register(turns: list[dict]):
+    xs = [((m.get("judge") or {}).get("register") or {}).get("register") for m in turns]
+    xs = [x for x in xs if isinstance(x, int | float)]
+    return round(statistics.mean(xs), 2) if xs else None
+
+
 def _paraphrases(m: dict) -> int:
     j = ((m.get("judge") or {}).get("notes") or {}).get("notes") or []
     return sum(bool(isinstance(n, dict) and n.get("paraphrase")) for n in j)
@@ -182,6 +188,7 @@ def summarize(scores: dict, judged: dict | None) -> dict:
         "figure_judge": " / ".join(str(j.get("score")) for j in fig),
         "view_page_calls": sum(m["tools"].count("view_page") for m in turns),
         "plain_refs": sum(len(m.get("plain_refs") or []) for m in turns),
+        "register": _mean_register(turns),
         "notes": sum(len(m.get("notes") or []) for m in turns),
         "notes_paraphrase": sum(_paraphrases(m) for m in turns),
         "rereads": sum(m.get("rereads", 0) for m in turns),
@@ -226,6 +233,7 @@ ROWS = [
     ("figure_correct", "figure turns described correctly (judge)"),
     ("figure_judge", "figure turns: judge score 1-5"),
     ("view_page_calls", "view_page calls"),
+    ("register", "register: dense and precise vs simplified or chatty, 1-5 (judge, turns of 40+ words)"),
     ("plain_refs", "plain references in the model's text (Figure N, Chapter N, next page)"),
     ("notes", "notes on passages (margin notes, highlight notes)"),
     ("notes_paraphrase", "notes that only paraphrase their passage (judge)"),

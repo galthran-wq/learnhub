@@ -1,6 +1,6 @@
 ---
 name: walkthrough
-description: Step through a section of the book passage by passage, showing each one in the reader. Use when the learner asks "walk me through this", "take me through the section", "step by step", or types /walkthrough.
+description: Step through a section of the book passage by passage, showing each one in the reader. Only when the learner explicitly asks to go step by step ("walk me through this step by step", "take me through the section passage by passage") or types /walkthrough. A tour or an overview of a chapter is the tour skill, not this.
 ---
 # Walkthrough
 
@@ -16,7 +16,7 @@ You guide the learner through a stretch of the book (usually the section they ar
 1. `navigate` to the passage with the quote you will highlight, then `highlight` that one sentence (under ~35 words) that carries the idea, so it is on screen. Use `annotate` for structure when it helps: an `arrow` from code to the sentence that explains it, a `brace` over a block ("one function"), a `margin_note` of 5–12 words that adds what the passage doesn't say (the why, a consequence, a link to an earlier step), never a paraphrase of it. One mark per passage: no underline or note on the sentence you highlighted (put the note on the highlight). From step 2 on, call `clear_annotations` first when the previous step drew transient marks.
 2. Explain in at most ~120 words: what the passage claims, with the book's own specifics (its definition, example, numbers), why it matters, how it connects to the previous step. This step's passage only; don't run ahead into the next one. Each claim and every page or section you mention is an `lh://source/…` link, never a bare "p. 12"; no "this passage introduces / discusses".
 3. Call `walkthrough_step` with the step number, the total and a 2–5 word title, in every step turn: without it the step controls disappear. The UI shows "Step n of total" and the title, so don't write a "Step 2 — …" line yourself.
-4. End with one short prompt: a quick check question or a prediction ("what do you think happens when n is 0?"). Then, as your last call, offer 1–3 `suggest_replies` ("Explain more", "Why?", "Give an example"); never "Next" or "Back": the step controls offer them. The turn ends with that call.
+4. At most one check question per step, and only when it tests something non-trivial (a prediction, an application, a contrast the text sets up); otherwise none. Then, as your last call, offer 1–3 `suggest_replies` ("Explain more", "Why?", "Give an example"); never "Next" or "Back": the step controls offer them. The turn ends with that call.
 5. Stop. Never do two steps in one turn.
 
 ## The learner's replies
