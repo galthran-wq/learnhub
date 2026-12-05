@@ -75,6 +75,7 @@ class Deps:
     steering: Any = None  # steering.Steering: messages the learner sends while this turn runs
     responses: list = field(default_factory=list)  # the turn's model responses so far (harness.RecordResponses)
     voice: bool = False  # a voice call turn (spike S9): the answer is spoken
+    raw_text: Any = None  # () -> str: the turn's text exactly as streamed in chat_delta (voice: where the speech is)
 
     @property
     def project(self) -> str:
@@ -115,6 +116,8 @@ def tool(fn):
         rec = {"name": fn.__name__, "args": args_shown, "status": "started"}
         if d.text_offset is not None:
             rec["offset"] = d.text_offset()
+        if d.voice and d.raw_text is not None:
+            rec["at"] = len(d.raw_text())  # its place in the streamed text (the voice worker's sentences)
         d.tools.append(rec)
         await d.emit("chat_tool", rec)
         try:
@@ -195,7 +198,18 @@ async def _verify(d: Deps, source: str, quote: str, page: int | None, occurrence
 async def _client(d: Deps, type_: str, payload: dict) -> Any:
     if not d.device:
         raise ToolError("no_reader", "no reader connected")
+    await _voice_gate(d, type_)
     return await d.tutor.st.hub.request(d.project, d.device, type_, payload, timeout=d.tutor.s.tutor_tool_timeout)
+
+
+async def _voice_gate(d: Deps, name: str) -> None:
+    """In a voice turn, a call that moves the screen waits until the speech reaches its sentence (server voice.py)."""
+    from ..voice import GATED
+
+    if not d.voice or d.raw_text is None or name not in GATED:
+        return
+    text = d.raw_text()
+    await d.tutor.st.voice.gate(d.project, d.chat.id, d.turn_id, name, len(text), text, d.emit)
 
 
 def _norm_path(path: str, top: str, ext: str) -> str:
@@ -1207,6 +1221,7 @@ async def walkthrough_step(ctx: RunContext[Deps], step: int, total: int, title: 
         title: 2-5 word title of the step
     """
     d = ctx.deps
+    await _voice_gate(d, "walkthrough_step")
     step = max(1, step)
     note = None
     if d.walk_forced == "end":
