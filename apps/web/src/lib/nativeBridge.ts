@@ -50,6 +50,8 @@ export interface ToNative {
   ink_undo: { action: "undo" | "redo" };
   /** The web app's session ended (401) or the user logged out: the shell shows its login screen. */
   auth_required: { logout?: boolean };
+  /** Full screen on or off (spec 12): the shell hides the status bar and its own chrome while on. */
+  fullscreen: { active: boolean };
 }
 /** Native → web message types. */
 export interface FromNative {
@@ -66,6 +68,11 @@ export interface FromNative {
   ink_select: { phase: "begin" | "change" | "end"; x: number; y: number };
   /** A Pencil tap where nothing is drawn: click at (x, y), viewport px (WebKit's own recognizers ignore the Pencil). */
   ink_tap: { x: number; y: number };
+  /** Hardware-keyboard tab shortcuts the shell catches (spec 12): ⌘1–9 (9 = last), Ctrl+Tab / ⌘⇧] (1) and
+   *  Ctrl+Shift+Tab / ⌘⇧[ (-1), ⌘W. */
+  tab_select: { index: number };
+  tab_step: { dir: 1 | -1 };
+  tab_close: Record<string, never>;
 }
 
 type WK = { postMessage: (env: unknown) => Promise<Reply> };

@@ -74,8 +74,8 @@ test("iPad app: the PC workspace with the pdf.js reader; ink layers reported to 
   // no ink PNG in the app: the shell draws the live ink
   await expect(page.locator(".page img.ink")).toHaveCount(0);
 
-  // the Pencil tools sit in the pane's bar; the tool goes to the shell
-  await expect(page.locator("[data-ink-tools] [data-ink-tool]")).toHaveCount(5);
+  // the Pencil strip floats over the page (ui-v4); the tool goes to the shell
+  await expect(page.locator("[data-ink-strip] [data-ink-tool]")).toHaveCount(5);
   await expect.poll(() => last(page, "ink_tool")).toMatchObject({ tool: "pen" });
 
   // the layout: the scroller, every page in content px, the zoom, the ink files' versions
@@ -126,7 +126,7 @@ test("iPad app: the PC workspace with the pdf.js reader; ink layers reported to 
   await page.locator("[data-layout-btn]").click();
   await page.locator('[data-layout="two"]').click();
   // the open menu floats over the pages: the shell hides ink under it
-  await expect.poll(async () => ((await last(page, "ink_layout"))?.occluders ?? []).length).toBeGreaterThan(1); // + the undo capsule
+  await expect.poll(async () => ((await last(page, "ink_layout"))?.occluders ?? []).length).toBeGreaterThan(2); // + the undo capsule and the strip
   await expect.poll(async () => { const r = (await layoutOf(page, "reader"))?.pages.rects ?? []; return r.length >= 8 && r[1] === r[5] && r[4] > r[0]; }).toBe(true);
   await expectLayoutMatchesDom(page);
 
@@ -138,7 +138,7 @@ test("iPad app: the PC workspace with the pdf.js reader; ink layers reported to 
   await page.locator("[data-next-page]").click();
   await expect.poll(async () => (await layoutOf(page, "reader"))?.pages.first).toBeGreaterThan(1);
   await expectLayoutMatchesDom(page);
-  await expect.poll(async () => ((await last(page, "ink_layout"))?.occluders ?? []).length).toBe(1); // only the undo capsule
+  await expect.poll(async () => ((await last(page, "ink_layout"))?.occluders ?? []).length).toBe(2); // only the undo capsule and the strip
   await page.screenshot({ path: `${SCREENS}/ipad-app-pages.png` });
   await page.locator('[data-layout-btn]').click();
   await page.locator('[data-nav-mode="scroll"]').click();
@@ -154,8 +154,8 @@ test("iPad app: the Pencil tool strip, Pencil taps and selection, pointer select
   // the selected tool again: its options float under the bar (Goodnotes style), reported as an occluder
   await tool("pen").click();
   await expect(page.locator('[data-ink-options="pen"]')).toBeVisible();
-  await expect.poll(async () => ((await last(page, "ink_layout"))?.occluders ?? []).length).toBeGreaterThanOrEqual(2); // options + undo
-  await page.locator('[data-ink-options] [data-ink-color="#dc2626"]').click();
+  await expect.poll(async () => ((await last(page, "ink_layout"))?.occluders ?? []).length).toBeGreaterThanOrEqual(3); // options + strip + undo
+  await page.locator('[data-ink-strip] [data-ink-color="#dc2626"]').click();
   await page.locator('[data-ink-options] [data-ink-width="3.5"]').click();
   await expect.poll(() => last(page, "ink_tool")).toEqual({ tool: "pen", color: "#dc2626", width: 3.5, eraser: "stroke" });
   await page.screenshot({ path: `${SCREENS}/ipad-app-pen-options.png` });
@@ -182,6 +182,12 @@ test("iPad app: the Pencil tool strip, Pencil taps and selection, pointer select
   await emit(page, "ink_palette", {});
   await expect(page.locator('[data-ink-options="pen"]')).toBeVisible();
   await tool("pen").click(); // closes the options
+
+  // Done hides the strip (the Pencil still draws); the Pencil button in the undo capsule brings it back
+  await page.locator("[data-ink-done]").click();
+  await expect(page.locator("[data-ink-strip]")).toHaveCount(0);
+  await page.locator("[data-ink-strip-open]").click();
+  await expect(page.locator("[data-ink-strip]")).toBeVisible();
 
   // undo / redo: enabled by the shell, sent to it
   await expect(page.locator("[data-ink-undo-btn]")).toBeDisabled();
@@ -226,7 +232,7 @@ test("iPad app: a note reports its column to the shell and keeps writing room be
   await page.goto(`/p/${project}/notes/inked.md`);
   await expect(page.locator("[data-note-editor]")).toContainText("Paragraph 40");
   await expect(page.locator("#note-ink")).toHaveCount(0);
-  await expect(page.locator("[data-ink-tools]")).toBeVisible();
+  await expect(page.locator("[data-ink-strip]")).toBeVisible();
 
   const dom = () => page.evaluate(() => {
     const el = document.getElementById("note-view")!, col = document.getElementById("note")!.parentElement!; // the unzoomed wrapper
@@ -251,6 +257,6 @@ test("iPad app: a note reports its column to the shell and keeps writing room be
   await page.screenshot({ path: `${SCREENS}/ipad-app-note.png` });
 
   // a second pane: the book next to the note, each with its own scroller in the layout
-  await page.locator("[data-split]").click();
+  await page.keyboard.press("Alt+Backslash");
   await expect.poll(async () => ((await last(page, "ink_layout"))?.scrollers ?? []).length).toBeGreaterThanOrEqual(1);
 });

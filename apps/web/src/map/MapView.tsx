@@ -16,7 +16,7 @@ import { openTarget, openUrl } from "@/lib/open";
 import { useProject } from "@/lib/project";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
-import { readers, showIn, paneIndex, type Pane } from "@/lib/workspace";
+import { readers, type Pane } from "@/lib/workspace";
 import { PaneBar } from "@/components/PaneBar";
 import { Button, Empty, Spinner, Tip, popoverCls } from "@/components/ui";
 import { linkFor, mathImage, parseMap, serializeScene, type LhLink, type MapScene } from "./mapFile";
@@ -214,7 +214,6 @@ export default function MapView({ pane, project, path }: { pane?: Pane; project:
   const open = useCallback((link: string) => {
     const t = parseLh(link);
     if (!t) { openUrl(link, pane?.id); return; }
-    if (t.kind === "map" && pane) { showIn(paneIndex(pane.id), { kind: "map", path: t.path }, { label: "", sticky: true }); return; }
     openTarget(t, pane?.id);
   }, [pane]);
   const onLinkOpen = useCallback((el: any, ev: CustomEvent) => {

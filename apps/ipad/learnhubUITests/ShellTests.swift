@@ -18,28 +18,28 @@ final class ShellTests: AppUITestCase {
         debug("nav /p/ci/read/book")
         waitPane("reader:")
         XCTAssertTrue(web.buttons["Zoom in"].waitForExistence(timeout: 10), "the reader's toolbar")
-        for t in ["Pen", "Highlighter", "Eraser", "Lasso (move ink)"] {
-            XCTAssertTrue(web.buttons[t].exists, "Pencil tool \(t) in the bar")
+        for t in ["Pen", "Highlighter", "Eraser", "Lasso (move ink)", "Done"] {
+            XCTAssertTrue(el(t).exists, "Pencil strip: \(t)")
         }
-        XCTAssertTrue(web.buttons["Undo ink"].exists)
+        XCTAssertTrue(el("Undo ink").exists)
         XCTAssertFalse(app.otherElements["PKPaletteView"].exists, "no PencilKit tool picker")
         // a finger tap on a tool reaches the shell
-        web.buttons["Highlighter"].tap()
+        el("Highlighter").tap()
         waitStatus(5) { ($0["tool"] as? String) == "highlighter" }
         XCTAssertEqual(status["tool"] as? String, "highlighter")
-        web.buttons["Pen"].tap()
-        web.buttons["Pen"].tap()   // the selected tool again: its options
-        XCTAssertTrue(web.buttons["Size 3"].waitForExistence(timeout: 5), "the pen's options float under the bar")
+        el("Pen").tap()
+        el("Pen").tap()   // the selected tool again: its options
+        XCTAssertTrue(el("Size 3").waitForExistence(timeout: 5), "the pen's options float under the strip")
         shot("shell-1c-reader-pen-options")
-        web.buttons["Pen"].tap()
+        el("Pen").tap()
 
-        // two panes and the chat: the PC workspace
-        web.buttons["Split"].tap()
-        XCTAssertTrue(web.buttons["Close pane"].firstMatch.waitForExistence(timeout: 10))
-        web.buttons["Tutor"].firstMatch.tap()
+        // two sides and the chat: the PC workspace
+        debug("split")
+        XCTAssertTrue(el("Close split").waitForExistence(timeout: 10))
+        if el("Tutor").exists { el("Tutor").tap() }
         sleep(2)
         shot("shell-1d-split-chat")
-        web.buttons["Close pane"].firstMatch.tap()
+        debug("split")
 
         // the session survives a relaunch: no login screen
         app.terminate()
@@ -50,7 +50,7 @@ final class ShellTests: AppUITestCase {
 
         // the web app's Log out: back to the native login
         debug("nav /")
-        let logout = web.buttons["Log out"]
+        let logout = el("Log out")
         XCTAssertTrue(logout.waitForExistence(timeout: 20))
         logout.tap()
         XCTAssertTrue(app.secureTextFields["passwordField"].waitForExistence(timeout: 15), "native login after the web's Log out")

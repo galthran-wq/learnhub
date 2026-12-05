@@ -21,8 +21,10 @@ struct RootView: View {
             LoginView()
         case .shell:
             ShellView(api: model.api, outbox: model.outbox, transport: model.transport,
-                      onAuthLost: { model.logout(keepOutbox: true, revoke: false) })
+                      onAuthLost: { model.logout(keepOutbox: true, revoke: false) },
+                      onFullscreen: { model.fullscreen = $0 })
                 .ignoresSafeArea()
+                .statusBarHidden(model.fullscreen)
                 .id(model.api.base.absoluteString + (model.api.token ?? ""))
         }
     }
@@ -33,10 +35,12 @@ struct ShellView: UIViewControllerRepresentable {
     let outbox: Outbox
     let transport: APIOutboxTransport
     let onAuthLost: () -> Void
+    let onFullscreen: (Bool) -> Void
 
     func makeUIViewController(context: Context) -> ShellViewController {
         let vc = ShellViewController(api: api, outbox: outbox, transport: transport)
         vc.onAuthLost = onAuthLost
+        vc.onFullscreen = onFullscreen
         return vc
     }
 

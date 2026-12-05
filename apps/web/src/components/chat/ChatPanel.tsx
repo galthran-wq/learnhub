@@ -1,13 +1,15 @@
 // The conversation with the tutor, written like a document rather than a messenger (ui-v3): no bubbles for the
 // tutor, quote cards with page chips, a quote tray, New chat and the chat list. PC: the side panel; iPad: a panel route.
 import { useEffect, useRef, useState } from "react";
-import { ArrowUp, ChevronDown, ChevronLeft, ChevronRight, History, Mic, MicOff, Phone, PhoneOff, Square, SquarePen, Volume2, X } from "lucide-react";
+import { ArrowUp, ChevronDown, ChevronLeft, ChevronRight, History, MessageSquare, Mic, MicOff, Minus, PanelRight, Phone, PhoneOff, PictureInPicture2, Square, SquarePen, Volume2, X } from "lucide-react";
 import { chat, chatModel, errorText, loadChats, newChat, openChat, removeQuote, send, setChatOpen, setModel, showChat, stop, takeRestore, walkStep, type ChatMsg, type ChatQuote, type ToolLine, type TutorModel } from "@/lib/chat";
-import { device, shell } from "@/lib/host";
+import { coarse, device, shell } from "@/lib/host";
 import { openTarget, openUrl } from "@/lib/open";
 import { useProject } from "@/lib/project";
 import { useStore } from "@/lib/store";
 import { toast } from "@/lib/toast";
+import { bumpMarks, chatDock, FLOAT_MIN_H, FLOAT_MIN_W, setChatMin, setFloatRect, setFsChat, toggleDock, tutorMarks, ui } from "@/lib/ui";
+import { keyLabel } from "@/lib/commands";
 import { cn, shortDate, trunc } from "@/lib/utils";
 import { clearCallError, hangUp, loadVoiceConfig, resumeAudio, setMuted, startCall, voice } from "@/lib/voice";
 import { Button, Tip } from "../ui";
@@ -19,8 +21,12 @@ const CHAT_W = 380, CHAT_W_MIN = 320, CHAT_W_KEY = "lh.chatWidth";
 const clampChatWidth = (w: number) => Math.round(Math.max(CHAT_W_MIN, Math.min(w, Math.max(CHAT_W_MIN, innerWidth * 0.6))));
 const storedChatWidth = () => clampChatWidth(Number(localStorage.getItem(CHAT_W_KEY)) || CHAT_W);
 
-export function ChatPanel({ project, variant = "side" }: { project: string; variant?: "side" | "panel" }) {
+/** `floating` (spec 12): a card over the content instead of the docked side panel (always so in full screen). */
+export function ChatPanel({ project, variant = "side", floating = false }: { project: string; variant?: "side" | "panel"; floating?: boolean }) {
   const d = useProject();
+  const fl = variant === "side" && floating;
+  const dock = useStore(chatDock);
+  const fullscreen = useStore(ui, (u) => u.fullscreen);
   const s = useStore(chat);
   const [text, setText] = useState("");
   const [history, setHistory] = useState(false);
@@ -58,8 +64,8 @@ export function ChatPanel({ project, variant = "side" }: { project: string; vari
     setText("");
     if (input.current) input.current.style.height = "auto";
   };
-  const onLink = (href: string) => openUrl(href);
-  const openQuote = (q: ChatQuote) => openTarget({ kind: "source", source: q.source, page: q.page, quote: q.quote });
+  const onLink = (href: string) => { openUrl(href); if (href.includes("q=")) bumpMarks(); };
+  const openQuote = (q: ChatQuote) => { openTarget({ kind: "source", source: q.source, page: q.page, quote: q.quote }); bumpMarks(); };
   const lastAssistant = [...msgs].reverse().find((m) => m.role === "assistant");
   const srcTitle = (sid: string) => d.sources?.find((x) => x.id === sid)?.title;
   const [width, setWidthState] = useState(storedChatWidth);
@@ -75,17 +81,78 @@ export function ChatPanel({ project, variant = "side" }: { project: string; vari
     addEventListener("pointerup", up);
   };
 
+  // ---------------------------------------------------------------- floating card: drag, resize, out of the way
+  const [anim, setAnim] = useState(false); // slide (a move out of the tutor's way), not while dragging
+  const gesture = (e: React.PointerEvent, kind: string) => {
+    if (e.button !== 0) return;
+    if (kind === "move" && (e.target as HTMLElement).closest("button,input,select,textarea,a,[role=combobox],[data-no-drag]")) return;
+    e.preventDefault();
+    const start = { x: e.clientX, y: e.clientY, r: { x: dock.x, y: dock.y, w: dock.w, h: dock.h } };
+    const move = (ev: PointerEvent) => {
+      const dx = ev.clientX - start.x, dy = ev.clientY - start.y, r0 = start.r;
+      let { x, y, w, h } = r0;
+      if (kind === "move") { x += dx; y += dy; }
+      else {
+        if (kind.includes("e")) w = r0.w + dx;
+        if (kind.includes("s")) h = r0.h + dy;
+        if (kind.includes("w")) { w = Math.max(FLOAT_MIN_W, r0.w - dx); x = r0.x + r0.w - w; }
+        if (kind.includes("n")) { h = Math.max(FLOAT_MIN_H, r0.h - dy); y = r0.y + r0.h - h; }
+      }
+      setFloatRect({ x, y, w, h }, false);
+    };
+    const up = () => {
+      removeEventListener("pointermove", move); removeEventListener("pointerup", up); removeEventListener("pointercancel", up);
+      document.body.style.userSelect = ""; document.body.style.cursor = "";
+      setFloatRect(chatDock.get(), true);
+    };
+    document.body.style.userSelect = "none";
+    document.body.style.cursor = kind === "move" ? "grabbing" : getComputedStyle(e.currentTarget).cursor;
+    setAnim(false);
+    addEventListener("pointermove", move); addEventListener("pointerup", up); addEventListener("pointercancel", up);
+  };
+  // the tutor marked a passage (a spot, a highlight, page annotations): if the card covers it, slide to the nearest
+  // place that covers nothing, else scroll the reader so the passage clears the card
+  const marks = useStore(tutorMarks);
+  useEffect(() => {
+    if (!fl || dock.min || !marks.seq) return;
+    const ts = [450, 1300].map((ms) => setTimeout(() => avoidMarks(marks.hl, () => { setAnim(true); setTimeout(() => setAnim(false), 400); }), ms));
+    return () => ts.forEach(clearTimeout);
+  }, [marks.seq]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const close = () => (fullscreen ? setFsChat(false) : setChatOpen(false));
+  const busy = !!turn;
+  const resize = ["n", "s", "e", "w", "ne", "nw", "se", "sw"];
+  const rcls: Record<string, string> = {
+    n: "inset-x-3 -top-1 h-2 cursor-ns-resize", s: "inset-x-3 -bottom-1 h-2 cursor-ns-resize", e: "inset-y-3 -right-1 w-2 cursor-ew-resize", w: "inset-y-3 -left-1 w-2 cursor-ew-resize",
+    ne: "-right-1 -top-1 size-4 cursor-nesw-resize", sw: "-bottom-1 -left-1 size-4 cursor-nesw-resize", nw: "-left-1 -top-1 size-4 cursor-nwse-resize", se: "-bottom-1 -right-1 size-4 cursor-nwse-resize",
+  };
+
   return (
-    <aside id="tutor" data-chat-panel style={variant === "side" ? { "--chat-w": `${width}px` } as React.CSSProperties : undefined}
-      className={cn("relative flex h-full flex-col bg-white", variant === "side" ? "w-[var(--chat-w)] shrink-0 border-l border-stone-200 max-lg:absolute max-lg:inset-y-0 max-lg:right-0 max-lg:z-40 max-lg:w-[360px] max-lg:shadow-2xl" : "w-full")}>
-      {variant === "side" && (
+    <>
+    {fl && dock.min && (
+      <button id="chat-pill" data-chat-pill onClick={() => setChatMin(false)} aria-label="Restore the tutor"
+        className="card-in fixed z-[55] flex items-center gap-2 rounded-full border border-stone-200 bg-white py-2 pl-3 pr-3.5 text-[13px] font-medium text-stone-800 shadow-lg hover:bg-stone-50"
+        style={{ left: dock.x + dock.w, top: dock.y, transform: "translateX(-100%)" }}>
+        <MessageSquare className="size-4 text-stone-500" />Tutor
+        {busy && <span className="size-1.5 animate-pulse rounded-full bg-indigo-500" aria-label="Answering" />}
+        {s.walk && <span className="tabular-nums text-stone-400">{s.walk.step}/{s.walk.total}</span>}
+      </button>
+    )}
+    <aside id="tutor" data-chat-panel data-chat-mode={variant === "side" ? (fl ? "floating" : "docked") : undefined}
+      style={fl ? { left: dock.x, top: dock.y, width: dock.w, height: dock.h } : variant === "side" ? { "--chat-w": `${width}px` } as React.CSSProperties : undefined}
+      className={cn("flex flex-col bg-white",
+        fl ? cn("fixed z-[55] rounded-2xl border border-stone-200 shadow-[0_24px_64px_-12px_rgba(0,0,0,0.28)]", dock.min && "hidden", anim && "transition-[left,top] duration-300 ease-out")
+          : variant === "side" ? "relative h-full w-[var(--chat-w)] shrink-0 border-l border-stone-200 max-lg:absolute max-lg:inset-y-0 max-lg:right-0 max-lg:z-40 max-lg:w-[360px] max-lg:shadow-2xl" : "relative h-full w-full")}>
+      {fl && resize.map((k) => <div key={k} data-resize={k} onPointerDown={(e) => gesture(e, k)} className={cn("absolute z-40", rcls[k], coarse && (k.length === 2 ? "!size-7" : k === "n" || k === "s" ? "!h-4" : "!w-4"))} style={{ touchAction: "none" }} />)}
+      {variant === "side" && !fl && (
         <div role="separator" aria-orientation="vertical" aria-label="Resize the tutor panel" id="chat-resize" onPointerDown={startResize} onDoubleClick={() => setWidth(CHAT_W)}
           title="Drag to resize, double-click to reset"
           className="group absolute inset-y-0 -left-1.5 z-30 w-3 cursor-col-resize max-lg:hidden">
           <span className="absolute inset-y-0 left-[5px] w-[2px] bg-transparent transition-colors group-hover:bg-indigo-300 group-active:bg-indigo-400" />
         </div>
       )}
-      <div className="flex h-12 shrink-0 items-center gap-1 border-b border-stone-200 px-2">
+      <div className={cn("flex h-12 shrink-0 items-center gap-1 border-b border-stone-200 px-2", fl && "cursor-grab rounded-t-2xl active:cursor-grabbing")}
+        data-chat-header onPointerDown={fl ? (e) => gesture(e, "move") : undefined} style={fl ? { touchAction: "none" } : undefined}>
         {history ? (
           <><Button size="icon-sm" onClick={() => setHistory(false)} aria-label="Back to the chat"><ChevronLeft /></Button><span className="font-medium">All chats</span></>
         ) : (
@@ -95,8 +162,16 @@ export function ChatPanel({ project, variant = "side" }: { project: string; vari
         <div className="flex-1" />
         {!history && (s.tutor?.models?.length ?? 0) > 1 && <ModelPicker models={s.tutor!.models!} value={chatModel(s, id)} onChange={(m) => void setModel(m)} />}
         {v.config && !inCall && <Tip label="Voice call with the tutor"><Button size="icon-sm" id="voice-call" onClick={() => void call()} aria-label="Start a voice call"><Phone /></Button></Tip>}
-        <Button size="sm" id="new-chat" onClick={() => { void newChat(); setHistory(false); setTimeout(() => input.current?.focus(), 50); }}><SquarePen />New chat</Button>
-        {variant === "side" && <Button size="icon-sm" onClick={() => setChatOpen(false)} aria-label="Close tutor"><X /></Button>}
+        {fl
+          ? <Tip label="New chat"><Button size="icon-sm" id="new-chat" aria-label="New chat" onClick={() => { void newChat(); setHistory(false); setTimeout(() => input.current?.focus(), 50); }}><SquarePen /></Button></Tip>
+          : <Button size="sm" id="new-chat" onClick={() => { void newChat(); setHistory(false); setTimeout(() => input.current?.focus(), 50); }}><SquarePen />New chat</Button>}
+        {variant === "side" && !fullscreen && (
+          <Tip label={`${fl ? "Dock to the side" : "Float over the page"}  ${keyLabel("Alt+J")}`}>
+            <Button size="icon-sm" id="chat-dock" aria-label={fl ? "Dock the tutor" : "Float the tutor"} onClick={toggleDock} className="text-stone-400">{fl ? <PanelRight /> : <PictureInPicture2 />}</Button>
+          </Tip>
+        )}
+        {fl && <Tip label="Minimise"><Button size="icon-sm" id="chat-min" aria-label="Minimise the tutor" onClick={() => setChatMin(true)} className="text-stone-400"><Minus /></Button></Tip>}
+        {variant === "side" && <Button size="icon-sm" onClick={close} aria-label="Close tutor"><X /></Button>}
       </div>
       {inCall && <CallBar chatTitle={v.chatId && v.chatId !== id ? (s.chats?.find((c) => c.id === v.chatId)?.title || "another chat") : null} onShowChat={() => { if (v.chatId) { void openChat(v.chatId); setHistory(false); } }} />}
 
@@ -154,7 +229,37 @@ export function ChatPanel({ project, variant = "side" }: { project: string; vari
         </div>
       </form>
     </aside>
+    </>
   );
+}
+
+/** Move the floating card off the tutor's newest marks (the spot, highlight `hl`, page annotations, the walkthrough
+ *  pill): to the nearest spot in the window that covers none; failing that, scroll the reader so they clear it. */
+function avoidMarks(hl: string | undefined, slide: () => void) {
+  const card = chatDock.get();
+  const sel = ["[data-viewer] [data-spot]", "[data-viewer] [data-ann]", "[data-viewer] [data-margin-note]", "#walk-pill", hl ? `[data-hl="${CSS.escape(hl)}"]` : ""].filter(Boolean).join(", ");
+  const els = [...document.querySelectorAll<HTMLElement>(sel)];
+  const rects = els.map((e) => e.getBoundingClientRect()).filter((r) => r.width && r.height && r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth);
+  const pad = 12, E = 16;
+  const hits = (c: { x: number; y: number; w: number; h: number }) => rects.filter((r) => r.right + pad > c.x && r.left - pad < c.x + c.w && r.bottom + pad > c.y && r.top - pad < c.y + c.h);
+  const covered = hits(card);
+  if (!covered.length) return;
+  const xs = [card.x, E, innerWidth - card.w - E, ...rects.flatMap((r) => [r.left - pad - card.w, r.right + pad])];
+  const ys = [card.y, 56, innerHeight - card.h - E, ...rects.flatMap((r) => [r.top - pad - card.h, r.bottom + pad])];
+  let best: { x: number; y: number; d: number } | null = null;
+  for (const x0 of xs) for (const y0 of ys) {
+    const x = Math.max(E / 2, Math.min(x0, innerWidth - card.w - E / 2)), y = Math.max(E / 2, Math.min(y0, innerHeight - card.h - E / 2));
+    if (hits({ ...card, x, y }).length) continue;
+    const dd = Math.hypot(x - card.x, y - card.y);
+    if (!best || dd < best.d) best = { x, y, d: dd };
+  }
+  if (best) { slide(); setFloatRect({ ...card, x: best.x, y: best.y }, false); return; }
+  // nowhere free: scroll the passage above the card (card low on screen) or below it
+  const r = covered[0];
+  const viewer = els.find((e) => e.getBoundingClientRect().top === r.top)?.closest<HTMLElement>("[data-viewer]");
+  if (!viewer) return;
+  const low = card.y + card.h / 2 > innerHeight / 2;
+  viewer.scrollBy({ top: low ? r.bottom + pad - card.y : r.top - pad - (card.y + card.h), behavior: "smooth" });
 }
 
 /** The assistant's text with its tool-call groups where they happened. */

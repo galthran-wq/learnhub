@@ -160,6 +160,19 @@ export async function selectText(page: Page, pageNo: number, phrase: string, roo
   if (!ok) throw new Error(`phrase not found on page ${pageNo}: ${phrase}`);
 }
 
+/** Open a file from the ⌘K palette (spec 12): its tab, or a new one. */
+export async function paletteOpen(page: Page, query: string, title: string) {
+  await page.keyboard.press("ControlOrMeta+k");
+  await page.locator("[data-palette] input").fill(query);
+  await page.locator(`[data-palette] [data-switch="${title}"]`).first().click();
+}
+/** Run a palette command by id (lib/commands.ts). */
+export async function paletteRun(page: Page, query: string, id: string) {
+  await page.keyboard.press("ControlOrMeta+k");
+  await page.locator("[data-palette] input").fill(query);
+  await page.locator(`[data-palette] [data-command="${id}"]`).click();
+}
+
 export async function shot(page: Page, name: string) {
   await page.screenshot({ path: path.join(SCREENS, `${name}-${test_project()}.png`) });
 }

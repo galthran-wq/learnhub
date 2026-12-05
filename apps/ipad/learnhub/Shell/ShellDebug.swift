@@ -6,6 +6,7 @@ import WebKit
 /// the last ink command (`inkStatus`, `<seq>|<json>`). Commands:
 ///
 ///   nav PATH                 the web app goes to PATH (its router)
+///   split                    the web app splits into two sides, or back to one (Alt+\\)
 ///   ink SEQ dump [P]         geometry of pane P (index in id order, default 0): canvas vs scroll view, the DOM's pages
 ///                            and note in window pt, strokes per layer, input state
 ///   ink SEQ seed P [W]       a magenta stroke under every marker of every laid-out page (MarkerLayout) or, for a note,
@@ -98,6 +99,8 @@ extension ShellViewController: UITextFieldDelegate {
         let p = cmd.split(separator: " ").map(String.init)
         guard let first = p.first else { return }
         switch first {
+        case "split":
+            js("window.lhInk && window.lhInk.split(); return true") { _ in }
         case "nav":
             js("history.pushState(null, '', p); dispatchEvent(new PopStateEvent('popstate')); return true", ["p": p.count > 1 ? p[1] : "/"]) { _ in }
         case "ink":

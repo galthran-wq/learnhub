@@ -1,6 +1,6 @@
 // Two-page spreads and Pages navigation in the PC reader, plus readers kept alive when the pane shows another view.
 import { expect, test, type Page, type WebSocketRoute } from "@playwright/test";
-import { api, makePdf, newProject, putFile, redDotPng, SCREENS } from "./env";
+import { api, makePdf, newProject, paletteOpen, paletteRun, putFile, redDotPng, SCREENS } from "./env";
 
 let project = "";
 let source = "";
@@ -38,7 +38,7 @@ async function open(page: Page, w: number, h = 1000, path = `/p/${project}/read/
 }
 async function ready(page: Page) {
   await expect(page.locator(".textLayer[data-ready='1']").first()).toBeVisible();
-  if (await page.locator("#tutor").isVisible()) await page.click("#chat-toggle"); // the pane gets the full width
+  if (await page.locator("#tutor").isVisible()) await page.click(`#tutor [aria-label="Close tutor"]`); // the pane gets the full width
   await expect(page.locator("#tutor")).toHaveCount(0);
 }
 async function setLayout(page: Page, opts: { layout?: "auto" | "single" | "two"; cover?: boolean; nav?: "scroll" | "pages" }) {
@@ -114,7 +114,7 @@ test("Auto: two-up in a wide pane, single in a narrow one and in split panes; bo
 
   // split panes on a wide screen: each pane decides from its own width
   await page.setViewportSize({ width: 1800, height: 1000 });
-  await page.click("[data-split]");
+  await paletteRun(page, "duplicate", "tab.duplicate"); // the same book on both sides
   await expect(page.locator("[data-pane]")).toHaveCount(2);
   await expect(reader(page, 0)).toHaveAttribute("data-spread", "single");
   await expect(reader(page, 1)).toHaveAttribute("data-spread", "single");
@@ -127,7 +127,7 @@ test("Auto: two-up in a wide pane, single in a narrow one and in split panes; bo
   await expect(reader(page, 0)).toHaveAttribute("data-spread", "two");
   await expect(reader(page, 1)).toHaveAttribute("data-spread", "single");
   await page.screenshot({ path: `${SCREENS}/spreads-split-${info.project.name}.png` });
-  await page.click('[data-pane="1"] [data-close-pane]');
+  await page.click('#pane-divider [data-close-pane]');
 });
 
 test("Pages mode: fit page, flips with keys and edge clicks, selection still works, navigate lands on the spread", async ({ page }, info) => {
@@ -363,17 +363,13 @@ test("a pane switched to a map and back keeps the reader: same offset, zoom and 
   const s0 = await seqs();
   expect(s0.length).toBeGreaterThan(0);
 
-  // the pane shows a map
-  await page.locator('[data-pane="0"] .switcher:visible').click();
-  await page.locator("[data-switcher-menu] input").fill("plan");
-  await page.locator('[data-switcher-menu] [data-switch="Plan"]').click();
+  // the map's tab
+  await paletteOpen(page, "plan", "Plan");
   await expect(page.locator('[data-pane="0"]')).toHaveAttribute("data-pane-kind", "map");
   await expect(page.locator("[data-map-canvas]")).toBeVisible({ timeout: 30_000 });
 
-  // and the book again: instant, same place, nothing re-rendered
-  await page.locator('[data-pane="0"] .switcher:visible').click();
-  await page.locator("[data-switcher-menu] input").fill("recursion");
-  await page.locator("[data-switcher-menu] [data-switch]").first().click();
+  // and the book's tab again: instant, same place, nothing re-rendered
+  await page.locator("[data-tab-title]").first().click();
   await expect(page.locator('[data-pane="0"]')).toHaveAttribute("data-pane-kind", "source");
   await expect(reader(page)).toBeVisible();
   const after = await page.locator("[data-viewer]").evaluate((e) => ({ top: e.scrollTop, left: e.scrollLeft }));

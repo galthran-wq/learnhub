@@ -9,6 +9,8 @@ final class AppModel: ObservableObject {
     }
 
     @Published var phase: Phase = .login
+    /// The web app is in full screen (the status bar hides).
+    @Published var fullscreen = false
     @Published private(set) var api: API
     let outbox: Outbox
     private(set) var transport: APIOutboxTransport
@@ -59,6 +61,7 @@ final class AppModel: ObservableObject {
         api = API(base: old.base, token: nil, device: old.device)
         if !keepOutbox { outbox.clear() }
         ShellViewController.clearWebData {}
+        fullscreen = false
         phase = .login
     }
 }

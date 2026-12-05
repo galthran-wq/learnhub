@@ -1,23 +1,34 @@
-// PC workspace: up to two panes side by side (draggable divider, swap by dragging a pane's bar), each with its
-// own view and back pill; the chat is its own side panel. The URL follows the active pane (contract routes).
-import { lazy, Suspense, useEffect, useRef } from "react";
+// PC workspace (spec 12): the tab bar on top, one or two tabs on screen side by side (draggable divider, swap), each
+// with its own back pill; the chat docked on the right or floating over the content; full screen hides the chrome.
+// The URL follows the focused tab (contract routes). Every tab's content is a child of one container, in a stable
+// order, so switching, swapping or moving a tab between sides never remounts it (readers keep their place).
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { ArrowLeftRight, MessageSquare, Minimize2, X } from "lucide-react";
 import type { Route } from "@/lib/router";
 import { go, href } from "@/lib/router";
-import { ProjectProvider, useProject } from "@/lib/project";
-import { chat, openChat, setChatOpen, setChatProject, setCurrentSourceGetter, toggleChat } from "@/lib/chat";
+import { ProjectProvider, useProject, viewTitle } from "@/lib/project";
+import { chat, chatModel, loadChats, newChat, openChat, setChatOpen, setChatProject, setCurrentSourceGetter, setModel } from "@/lib/chat";
+import { keyLabel, registerCommands, type Command } from "@/lib/commands";
+import { coarse } from "@/lib/host";
+import { native } from "@/lib/nativeBridge";
 import { useStore } from "@/lib/store";
-import { registerClientTools, reportViewState } from "@/lib/tools";
-import { activePane, enterProject, readers, setActive, setSplit, useLayout, ws, type Pane, type View } from "@/lib/workspace";
-import { cn } from "@/lib/utils";
-import { openSwitcher, addRecent } from "./Switcher";
+import { activeReader, registerClientTools, reportViewState } from "@/lib/tools";
+import { chatDock, setFsChat, setFullscreen, toggleDock, toggleFullscreen, toggleTutor, ui } from "@/lib/ui";
+import {
+  activePane, closePane, closeTab, duplicateTab, enterProject, HOME, openInTab, placeTab, readers, selectTabIndex, setFocus, setSplit, shownTabs, stepTab, swapPanes,
+  toggleSplit, useLayout, ws, type Pane, type View,
+} from "@/lib/workspace";
+import { cn, shortDate } from "@/lib/utils";
+import { addRecent, openSwitcher, Palette, togglePalette } from "./Switcher";
 import { ChatPanel } from "./chat/ChatPanel";
 import { ProjectHome } from "./ProjectHome";
 import { BackPill } from "./BackPill";
 import { CollectionView } from "./CollectionView";
-import { Empty, Spinner } from "./ui";
+import { Empty, Spinner, Tip } from "./ui";
 import { Reader } from "./reader/Reader";
 import { NoteView } from "./notes/NoteView";
 import { PaneBar } from "./PaneBar";
+import { TabBar, tabDrag } from "./TabBar";
 
 const MapView = lazy(() => import("@/map/MapView"));
 
@@ -45,9 +56,15 @@ export function Workspace({ route }: { route: Route }) {
   return <ProjectProvider project={project}><WorkspaceInner route={route} project={project} /></ProjectProvider>;
 }
 
+/** A text field or an editor has the keyboard: single-key shortcuts (F, Esc) stand back. */
+const typing = (t: EventTarget | null) => !!(t as HTMLElement | null)?.closest?.("input,textarea,select,[contenteditable=true],[contenteditable=''],.ProseMirror");
+
 function WorkspaceInner({ route, project }: { route: Route; project: string }) {
+  const d = useProject();
   const layout = useLayout();
   const chatOpen = useStore(chat, (c) => c.open);
+  const { fullscreen, fsChat } = useStore(ui);
+  const dockMode = useStore(chatDock, (c) => c.mode);
 
   // route -> layout (chat routes keep the layout and open the chat panel). A URL this workspace wrote itself
   // (layout -> URL below) is skipped: by the time its route arrives the layout may have moved on (a back jump,
@@ -67,47 +84,73 @@ function WorkspaceInner({ route, project }: { route: Route; project: string }) {
     enterProject(project, viewFromRoute(route));
   }, [project, JSON.stringify(route)]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // layout -> URL (push when the view changes, replace for page moves)
+  // layout -> URL (push when the focused tab changes, replace for page moves)
   const lastKey = useRef("");
   useEffect(() => {
     if (route.name === "chat" && lastKey.current === "") { lastKey.current = "chat"; return; }
     if (ws.get().project !== project) return;
-    const l = ws.get().layout; // fresh: the route effect above may have changed it in this commit
-    const v = l.panes[l.active]?.view;
-    if (!v) return;
+    const v = activePane().view; // fresh: the route effect above may have changed the layout in this commit
     const url = href(routeFromView(project, v));
     const k = v.kind === "source" ? `s:${v.source}` : JSON.stringify(v);
     const cur = location.pathname + location.search;
     if (url !== cur.replace(/[?&]host=ipad/, "")) { written.current = url; go(url, { replace: k === lastKey.current }); }
     lastKey.current = k;
     addRecent(project, v);
-    document.title = `${titleOf(v)} · learnhub`;
-  }, [layout, project]); // eslint-disable-line react-hooks/exhaustive-deps
+    document.title = `${viewTitle(d, v)} · learnhub`;
+  }, [layout, project, d.sources]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => registerClientTools(project), [project]);
   useEffect(() => {
     setCurrentSourceGetter(() => {
       const a = activePane();
-      const v = a.view.kind === "source" ? a.view : ws.get().layout.panes.find((p) => p.view.kind === "source")?.view;
+      const v = a.view.kind === "source" ? a.view : shownTabs().find((p) => p.view.kind === "source")?.view;
       return v?.kind === "source" ? v.source : undefined;
     });
     const t = setInterval(reportViewState, 3000);
     return () => clearInterval(t);
   }, []);
 
-  // keyboard: ⌘J chat, ⌘K picker for the active pane
+  // keyboard (spec 12): ⌘J tutor, ⌘K palette; Alt+1–9, Alt+[ ], Alt+W tabs, Alt+\ split, Alt+J dock/float (matched
+  // by KeyboardEvent.code: Option on a Mac types characters); F full screen, Esc leaves it
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
       const mod = e.metaKey || e.ctrlKey;
-      if (mod && e.key.toLowerCase() === "j") { e.preventDefault(); toggleChat(); }
-      if (mod && e.key.toLowerCase() === "k") { e.preventDefault(); openSwitcher.set(openSwitcher.get() ? null : activePane().id); }
+      if (mod && !e.altKey && !e.shiftKey && e.code === "KeyJ") { e.preventDefault(); toggleTutor(); return; }
+      if (mod && !e.altKey && !e.shiftKey && e.code === "KeyK") { e.preventDefault(); togglePalette(); return; }
+      if (e.altKey && !mod) {
+        const m = /^Digit([1-9])$/.exec(e.code);
+        if (m && !e.shiftKey) selectTabIndex(Number(m[1]));
+        else if (e.code === "BracketLeft") stepTab(-1);
+        else if (e.code === "BracketRight") stepTab(1);
+        else if (e.code === "KeyW" && !e.shiftKey) closeTab(activePane().id);
+        else if (e.code === "Backslash") toggleSplit();
+        else if (e.code === "KeyJ" && !e.shiftKey) toggleDock();
+        else return;
+        e.preventDefault();
+        return;
+      }
+      if (mod || e.altKey || e.defaultPrevented || typing(e.target)) return;
+      if (e.code === "KeyF" && !e.shiftKey && !(e.target as HTMLElement)?.closest?.(".excalidraw")) { e.preventDefault(); toggleFullscreen(); }
+      else if (e.key === "Escape" && ui.get().fullscreen && !document.querySelector("[data-palette],[data-tab-menu],[role=dialog]")) { e.preventDefault(); setFullscreen(false); }
     };
     addEventListener("keydown", k);
     return () => removeEventListener("keydown", k);
   }, []);
 
+  // the iPad shell forwards ⌘1–9, Ctrl+Tab / ⌘⇧[ ], ⌘W (WKWebView never sees them; contract 11 §iPad bridge)
+  useEffect(() => {
+    const offs = [
+      native.on("tab_select", (p) => { selectTabIndex(Number(p?.index) || 1); return { ok: true }; }),
+      native.on("tab_step", (p) => { stepTab(Number(p?.dir) < 0 ? -1 : 1); return { ok: true }; }),
+      native.on("tab_close", () => { closeTab(activePane().id); return { ok: true }; }),
+    ];
+    return () => offs.forEach((f) => f());
+  }, []);
+
+  useAppCommands();
+
   const main = useRef<HTMLDivElement>(null);
-  const two = layout.panes.length === 2;
+  const two = layout.sides.length === 2;
   const startDrag = (e: React.PointerEvent) => {
     e.preventDefault();
     const box = main.current!.getBoundingClientRect();
@@ -118,48 +161,103 @@ function WorkspaceInner({ route, project }: { route: Route; project: string }) {
     addEventListener("pointerup", up);
   };
 
+  // what is mounted: the tabs on screen and the books used most recently (kept alive, hidden), in a stable order
+  const order = useRef(new Map<string, number>());
+  const alive = useRef<string[]>([]);
+  const readyBook = (t: Pane) => t.view.kind === "source" && d.sources?.find((s) => s.id === (t.view as { source: string }).source)?.status === "ready";
+  const shown = shownTabs(layout);
+  const recentBooks = layout.recent.map((id) => layout.tabs.find((t) => t.id === id)).filter((t): t is Pane => !!t && readyBook(t) && !layout.sides.includes(t.id));
+  alive.current = [...shown.map((t) => t.id), ...recentBooks.slice(0, KEEP_BOOKS).map((t) => t.id)];
+  for (const id of alive.current) if (!order.current.has(id)) order.current.set(id, order.current.size);
+  const mounted = layout.tabs.filter((t) => alive.current.includes(t.id)).sort((a, b) => order.current.get(a.id)! - order.current.get(b.id)!);
+
+  const showChat = fullscreen ? fsChat : chatOpen;
   return (
-    <div className="flex h-full" id="workspace">
-      <main ref={main} className="relative flex min-w-0 flex-1">
-        {layout.panes.map((p, i) => (
-          <div key={p.id} className="contents">
-            {i === 1 && (
-              <div role="separator" aria-orientation="vertical" id="pane-divider" onPointerDown={startDrag} onDoubleClick={() => setSplit(0.5)}
-                className="relative z-40 w-px shrink-0 cursor-col-resize bg-stone-200 before:absolute before:inset-y-0 before:-left-1.5 before:w-3 before:content-[''] hover:bg-indigo-300" />
-            )}
-            <section data-pane={i} data-pane-kind={p.view.kind} onPointerDownCapture={() => setActive(i)}
-              className={cn("relative flex min-w-0 flex-col", two ? "" : "flex-1")} style={two ? { width: `${(i === 0 ? layout.split : 1 - layout.split) * 100}%` } : undefined}>
-              <PaneView pane={p} project={project} />
-              <BackPill pane={p} />
-            </section>
-          </div>
-        ))}
-      </main>
-      {chatOpen && <ChatPanel project={project} />}
+    <div className="flex h-full flex-col" id="workspace" data-fullscreen={fullscreen ? "" : undefined}>
+      {!fullscreen && <TabBar />}
+      <div className="relative flex min-h-0 flex-1">
+        <main ref={main} className="relative flex min-w-0 flex-1">
+          {mounted.map((t) => {
+            const side = layout.sides.indexOf(t.id);
+            const vis = side >= 0;
+            return (
+              <section key={t.id} data-tab-panel={t.id} data-pane={vis ? side : undefined} data-pane-kind={vis ? t.view.kind : undefined} data-focused={vis && side === layout.focus ? "" : undefined}
+                onPointerDownCapture={vis ? () => setFocus(side) : undefined}
+                className={cn("relative min-w-0 flex-col", vis ? "flex" : "hidden", vis && !two && "flex-1")}
+                style={vis ? { order: side * 2, width: two ? `${(side === 0 ? layout.split : 1 - layout.split) * 100}%` : undefined } : undefined}>
+                <TabContent tab={t} project={project} visible={vis} />
+                {vis && <BackPill pane={t} />}
+              </section>
+            );
+          })}
+          {two && (
+            <div role="separator" aria-orientation="vertical" id="pane-divider" onPointerDown={startDrag} onDoubleClick={() => setSplit(0.5)} style={{ order: 1, touchAction: "none" }}
+              className="group relative z-40 w-px shrink-0 cursor-col-resize bg-stone-200 before:absolute before:inset-y-0 before:-left-1.5 before:w-3 before:content-[''] hover:bg-indigo-300">
+              {/* the split's own controls, on the divider: shown on hover (always with touch) */}
+              <div onPointerDown={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}
+                className={cn("absolute left-1/2 top-1/2 flex -translate-x-1/2 -translate-y-1/2 cursor-default flex-col gap-0.5 rounded-full border border-stone-200 bg-white p-0.5 shadow-md transition-opacity",
+                  coarse ? "opacity-90" : "opacity-0 focus-within:opacity-100 group-hover:opacity-100")}>
+                <Tip label="Swap sides" side="right"><button data-swap aria-label="Swap sides" onClick={swapPanes} className={cn("flex items-center justify-center rounded-full text-stone-500 hover:bg-stone-100 hover:text-stone-900", coarse ? "size-10" : "size-7")}><ArrowLeftRight className="size-3.5" /></button></Tip>
+                <Tip label={`Close split  ${keyLabel("Alt+\\")}`} side="right"><button data-close-pane aria-label="Close split" onClick={() => closePane(1 - layout.focus)} className={cn("flex items-center justify-center rounded-full text-stone-500 hover:bg-stone-100 hover:text-stone-900", coarse ? "size-10" : "size-7")}><X className="size-3.5" /></button></Tip>
+              </div>
+            </div>
+          )}
+          <DropZone two={two} split={layout.split} />
+        </main>
+        {showChat && <ChatPanel project={project} floating={fullscreen || dockMode === "floating"} />}
+      </div>
+      <Palette onOpen={(v) => openInTab(v)} />
+      {fullscreen && <FullscreenControls chatShown={showChat} />}
     </div>
   );
-
-  function titleOf(v: View) { return v.kind === "home" ? "Home" : v.kind === "source" ? v.source : v.kind === "collection" ? v.name : v.path.split("/").pop()!; }
 }
 
-/** Books kept alive per pane (the shown one included); older ones are released and reopen at their saved spot. */
-const KEEP_BOOKS = 3;
+/** Books kept alive besides the tabs on screen (the most recently used); older ones reopen at their saved spot. */
+const KEEP_BOOKS = 4;
 
-function PaneView({ pane, project }: { pane: Pane; project: string }) {
+/** Where a dragged tab will land: the tinted half of the content. */
+function DropZone({ two, split }: { two: boolean; split: number }) {
+  const over = useStore(tabDrag, (t) => (t?.over?.kind === "side" ? t.over.side : null));
+  if (over === null) return null;
+  const left = over === 0 ? 0 : two ? split : 0.5, width = over === 0 ? (two ? split : 0.5) : two ? 1 - split : 0.5;
+  return (
+    <div data-drop-side={over} className="pointer-events-none absolute inset-y-0 z-50 p-2" style={{ left: `${left * 100}%`, width: `${width * 100}%` }}>
+      <div className="flex h-full items-center justify-center rounded-xl border-2 border-dashed border-indigo-300 bg-indigo-50/70 text-[13px] font-medium text-indigo-700 backdrop-blur-[1px]">
+        {over === 0 ? "Show on the left" : "Show on the right"}
+      </div>
+    </div>
+  );
+}
+
+/** Full screen: a small control in the top right, shown on mouse movement or a tap, hidden after a moment. */
+function FullscreenControls({ chatShown }: { chatShown: boolean }) {
+  const [shown, setShown] = useState(true);
+  useEffect(() => {
+    let t = setTimeout(() => setShown(false), 2500);
+    const wake = () => { setShown(true); clearTimeout(t); t = setTimeout(() => setShown(false), 2500); };
+    addEventListener("mousemove", wake);
+    addEventListener("pointerdown", wake);
+    return () => { clearTimeout(t); removeEventListener("mousemove", wake); removeEventListener("pointerdown", wake); };
+  }, []);
+  const btn = "flex size-9 items-center justify-center rounded-full text-stone-600 hover:bg-stone-100 hover:text-stone-900";
+  return (
+    <div data-fs-controls data-shown={shown ? "" : undefined}
+      className={cn("fixed right-3 top-3 z-[60] flex items-center gap-0.5 rounded-full border border-stone-200 bg-white/95 p-0.5 shadow-lg backdrop-blur transition-opacity duration-300", shown ? "opacity-100" : "opacity-0 hover:opacity-100 focus-within:opacity-100")}>
+      {!chatShown && <button aria-label="Open the tutor" title={`Tutor  ${keyLabel("Mod+J")}`} id="fs-chat" className={btn} onClick={() => setFsChat(true)}><MessageSquare className="size-4" /></button>}
+      <button aria-label="Leave full screen" title="Leave full screen  Esc" id="fs-exit" className={btn} onClick={() => setFullscreen(false)}><Minimize2 className="size-4" /></button>
+    </div>
+  );
+}
+
+function TabContent({ tab, project, visible }: { tab: Pane; project: string; visible: boolean }) {
   const d = useProject();
-  const v = pane.view;
-  // the pane's recent books stay mounted (hidden) so switching to a note or map and back is instant
-  const alive = useRef<string[]>([]);
-  if (v.kind === "source" && d.sources?.find((x) => x.id === v.source)?.status === "ready")
-    alive.current = [v.source, ...alive.current.filter((x) => x !== v.source)].slice(0, KEEP_BOOKS);
-  alive.current = alive.current.filter((x) => d.sources?.some((s) => s.id === x && s.status === "ready") ?? true);
-  const showing = v.kind === "source" ? v.source : null;
-  const books = alive.current.map((sid) => {
-    const s = d.sources?.find((x) => x.id === sid);
-    return s ? <Reader key={pane.id + sid} pane={pane} project={project} source={s} active={sid === showing} /> : null;
-  });
-  const shown = showing !== null && alive.current.includes(showing);
-  return <>{books}{!shown && <PaneContent pane={pane} project={project} />}</>;
+  const v = tab.view;
+  if (v.kind === "source") {
+    const s = d.sources?.find((x) => x.id === v.source);
+    if (s?.status === "ready") return <Reader key={tab.id + v.source} pane={tab} project={project} source={s} active={visible} />;
+  }
+  if (!visible) return null;
+  return <PaneContent pane={tab} project={project} />;
 }
 
 function PaneContent({ pane, project }: { pane: Pane; project: string }) {
@@ -171,8 +269,7 @@ function PaneContent({ pane, project }: { pane: Pane; project: string }) {
       const s = d.sources?.find((x) => x.id === v.source);
       if (!d.sources) return <><PaneBar pane={pane} /><Empty><Spinner /></Empty></>;
       if (!s) return <><PaneBar pane={pane} /><Empty>This book is not in the project.</Empty></>;
-      if (s.status !== "ready") return <><PaneBar pane={pane} /><Empty>{s.status === "processing" ? <span className="flex items-center gap-2"><Spinner />Preparing the book: reading its pages and contents…</span> : `Could not read this PDF: ${s.error ?? "unknown error"}`}</Empty></>;
-      return <Reader key={pane.id + v.source} pane={pane} project={project} source={s} />;
+      return <><PaneBar pane={pane} /><Empty>{s.status === "processing" ? <span className="flex items-center gap-2"><Spinner />Preparing the book: reading its pages and contents…</span> : `Could not read this PDF: ${s.error ?? "unknown error"}`}</Empty></>;
     }
     case "note": return <NoteView key={pane.id + v.path} pane={pane} project={project} path={v.path} />;
     case "map": return (
@@ -182,6 +279,57 @@ function PaneContent({ pane, project }: { pane: Pane; project: string }) {
     );
     case "collection": return <><PaneBar pane={pane} /><div className="min-h-0 flex-1"><CollectionView project={project} name={v.name} paneId={pane.id} /></div></>;
   }
+}
+
+/** The workspace's commands for the palette (spec 12); the hotkeys above run the same functions. */
+function useAppCommands() {
+  useEffect(() => {
+    const l = () => ws.get().layout;
+    const fs = () => ui.get().fullscreen;
+    const notHome = () => activePane().id !== HOME;
+    const list: Command[] = [
+      { id: "tab.next", group: "Tabs", title: "Next tab", keys: "Alt+]", run: () => stepTab(1) },
+      { id: "tab.prev", group: "Tabs", title: "Previous tab", keys: "Alt+[", run: () => stepTab(-1) },
+      { id: "tab.close", group: "Tabs", title: "Close tab", keys: "Alt+W", when: notHome, run: () => closeTab(activePane().id) },
+      { id: "tab.split", group: "Tabs", title: "Split view", keywords: "side by side two panes", keys: "Alt+\\", when: () => l().sides.length < 2, run: toggleSplit },
+      { id: "tab.unsplit", group: "Tabs", title: "Close split", keys: "Alt+\\", when: () => l().sides.length === 2, run: toggleSplit },
+      { id: "tab.swap", group: "Tabs", title: "Swap sides", when: () => l().sides.length === 2, run: swapPanes },
+      { id: "tab.duplicate", group: "Tabs", title: "Duplicate tab in split", keywords: "same book twice", when: notHome, run: () => { const id = duplicateTab(activePane().id); if (id) placeTab(id, l().sides.length === 2 ? 1 - l().focus : 1); } },
+      { id: "view.fullscreen", group: "View", title: "Full screen", keys: "F", when: () => !fs(), run: () => setFullscreen(true) },
+      { id: "view.fullscreen.exit", group: "View", title: "Leave full screen", keys: "Esc", when: fs, run: () => setFullscreen(false) },
+      { id: "tutor.toggle", group: "Tutor", title: "Show or hide the tutor", keywords: "chat", keys: "Mod+J", run: toggleTutor },
+      { id: "tutor.dock", group: "Tutor", title: "Float the tutor", keywords: "chat floating card", keys: "Alt+J", when: () => chatDock.get().mode === "docked", run: () => { toggleDock(); if (!chat.get().open) setChatOpen(true); } },
+      { id: "tutor.undock", group: "Tutor", title: "Dock the tutor", keywords: "chat side panel", keys: "Alt+J", when: () => chatDock.get().mode === "floating", run: () => { toggleDock(); if (!chat.get().open) setChatOpen(true); } },
+      { id: "tutor.new", group: "Tutor", title: "New chat", keywords: "tutor conversation", run: async () => { if (fs()) setFsChat(true); else setChatOpen(true); await newChat(); setTimeout(() => document.getElementById("tutor-input")?.focus(), 60); } },
+      {
+        id: "tutor.history", group: "Tutor", title: "Chat history", keywords: "all chats conversations open",
+        children: async () => {
+          await loadChats();
+          return (chat.get().chats ?? []).map((c) => ({
+            id: `chat.${c.id}`, group: "Chats", title: c.title || "Untitled chat", hint: c.updated ? shortDate(Date.parse(c.updated)) : undefined, checked: c.id === chat.get().activeId,
+            run: () => { if (fs()) setFsChat(true); else setChatOpen(true); void openChat(c.id); },
+          }));
+        },
+      },
+      {
+        id: "tutor.model", group: "Tutor", title: "Switch model", keywords: "tutor llm", when: () => (chat.get().tutor?.models?.length ?? 0) > 1,
+        children: () => {
+          const s = chat.get(), cur = chatModel(s, s.activeId);
+          return (s.tutor?.models ?? []).map((m) => ({ id: `model.${m.id}`, group: "Models", title: m.name || m.id, hint: m.id, checked: m.id === cur, run: () => void setModel(m.id) }));
+        },
+      },
+      {
+        id: "reader.page", group: "Reader", title: "Go to page", when: () => !!activeReader(),
+        query: (q) => {
+          const m = /^(?:p\.?|page|go to page)?\s*(\d{1,5})$/i.exec(q);
+          const r = activeReader();
+          return m && r ? { id: "reader.page.n", group: "Reader", title: `Go to page ${m[1]}`, run: () => void r.navigate(Number(m[1])) } : null;
+        },
+      },
+      { id: "app.palette", group: "View", title: "Search and commands", keys: "Mod+K", when: () => false, run: () => openSwitcher.set(true) },
+    ];
+    return registerCommands(list);
+  }, []);
 }
 
 export { readers };

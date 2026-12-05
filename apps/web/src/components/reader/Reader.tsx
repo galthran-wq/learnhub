@@ -22,9 +22,9 @@ import { inkHost } from "@/lib/host";
 import { round, scrollport, useInkScroller, usePinch } from "@/lib/ink";
 import { toast } from "@/lib/toast";
 import { clean, cn, newId, nowIso } from "@/lib/utils";
-import { pushBack, readers, readerState, updateView, useLayout, type Pane, type QuoteHints, type ReaderHandle } from "@/lib/workspace";
+import { pushBack, readers, readerState, shownTabs, updateView, useLayout, type Pane, type QuoteHints, type ReaderHandle } from "@/lib/workspace";
 import { PaneBar } from "../PaneBar";
-import { InkFloating, InkToolButtons } from "../InkTools";
+import { InkFloating } from "../InkTools";
 import { Button, Spinner, Tip, popoverCls } from "../ui";
 import { PageView } from "./PageView";
 import { AnnLayer, CrossArrows, qkey, type Geo } from "./AnnLayer";
@@ -586,7 +586,7 @@ export function Reader({ pane, project, source, active = true }: Props) {
   }, [doc, active, pane.id]);
 
   // walkthrough keys: only the first reader pane reacts
-  const firstReader = active && layout.panes.find((p) => p.view.kind === "source")?.id === pane.id;
+  const firstReader = active && shownTabs(layout).find((p) => p.view.kind === "source")?.id === pane.id;
   useEffect(() => {
     if (!walk || !firstReader) return;
     const k = (e: KeyboardEvent) => {
@@ -631,8 +631,7 @@ export function Reader({ pane, project, source, active = true }: Props) {
   };
 
   // ---------------------------------------------------------------- Pages mode: keys, wheel, swipe, edge zones
-  const paneIdx = layout.panes.findIndex((p) => p.id === pane.id);
-  const isActive = active && (layout.panes.length < 2 || layout.active === paneIdx);
+  const isActive = active && layout.sides[layout.focus] === pane.id;
   const keyCtx = useRef({ walk: !!walk, firstReader, isActive }); keyCtx.current = { walk: !!walk, firstReader, isActive };
   useEffect(() => {
     if (!pagesMode || !doc) return;
@@ -881,7 +880,7 @@ export function Reader({ pane, project, source, active = true }: Props) {
   const coarse = matchMedia("(pointer: coarse)").matches;
   return (
     <div className={cn("relative min-h-0 flex-1 flex-col", active ? "flex" : "hidden")} data-reader={id} data-active={active ? undefined : "false"} data-spread={two ? "two" : "single"} data-nav={prefs.nav} data-cover={two ? String(prefs.cover) : undefined}>
-      {active && <PaneBar pane={pane} tools={tools} center={<InkToolButtons />} right={right} />}
+      {active && <PaneBar pane={pane} tools={tools} right={right} />}
       <div className="relative flex min-h-0 flex-1">
         {active && <InkFloating />}
         {side && (

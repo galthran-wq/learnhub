@@ -4,6 +4,7 @@ import { api } from "./api";
 import { annotationsFile, annRefs, type AnnItem } from "./annotations";
 import { live, ToolError } from "./live";
 import { openTarget } from "./open";
+import { bumpMarks } from "./ui";
 import { newId, nowIso } from "./utils";
 import { activePane, readers, readerState, ws, type QuoteHints, type ReaderHandle } from "./workspace";
 
@@ -19,7 +20,8 @@ async function readerFor(source: string, page?: number): Promise<ReaderHandle> {
   return r;
 }
 
-function activeReader(): ReaderHandle | undefined {
+/** The reader of the focused tab, else the first one on screen. */
+export function activeReader(): ReaderHandle | undefined {
   const a = activePane();
   return [...readers.values()].find((r) => r.paneId === a.id) ?? [...readers.values()][0];
 }
@@ -56,6 +58,7 @@ export function registerClientTools(project: string): () => void {
       if (!p?.source) throw new ToolError("bad_request", "navigate needs a source");
       const r = await readerFor(p.source, p.page);
       const res = await r.navigate(p.page ?? 1, p.quote, { spot: true, prefix: p.prefix, suffix: p.suffix, rects: p.rects });
+      if (res.rects?.length) bumpMarks();
       return { ok: true, page: res.page, ...(p.quote ? { found: !!res.rects?.length } : {}) };
     }),
 
@@ -72,6 +75,7 @@ export function registerClientTools(project: string): () => void {
         created: nowIso(), author: "ai",
       };
       await api.records(project, annotationsFile(p.source), [{ op: "add", id, record }]);
+      bumpMarks(id);
       return { ok: true, annotation_id: id };
     }),
 
@@ -93,7 +97,7 @@ export function registerClientTools(project: string): () => void {
         if (found) ok.push({ ...it, id: newId("a") });
       }
       readerState.set((s) => ({ ...s, anns: { ...s.anns, [p.source]: [...(s.anns[p.source] ?? []), ...ok] } }));
-      if (targets.length) r.reveal(targets);
+      if (targets.length) { r.reveal(targets); bumpMarks(); }
       return { ok: true, ...(missing.length ? { missing } : {}) };
     }),
 

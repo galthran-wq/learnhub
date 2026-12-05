@@ -16,9 +16,9 @@ import { openTarget, openUrl } from "@/lib/open";
 import { useProject } from "@/lib/project";
 import { toast } from "@/lib/toast";
 import { nowIso, slugify } from "@/lib/utils";
-import { showIn, paneIndex, type Pane } from "@/lib/workspace";
+import { setTabView, type Pane } from "@/lib/workspace";
 import { PaneBar } from "../PaneBar";
-import { InkFloating, InkToolButtons } from "../InkTools";
+import { InkFloating } from "../InkTools";
 import { Empty, Spinner } from "../ui";
 import { folderLabel, folderOf, MoveMenu } from "./Folders";
 import { NoteEditor, type NoteEditorHandle } from "./NoteEditor";
@@ -196,10 +196,10 @@ export function NoteView({ pane, project, path, bare }: { pane?: Pane; project: 
   const meta = doc && (
     <div className="mb-6 mt-1 flex h-7 items-center gap-x-1.5 overflow-hidden whitespace-nowrap text-[13px] text-stone-500" data-note-meta>
       <MoveMenu folders={d.folders} current={folder} align="start" onMove={async (f) => {
-        await save();
-        try { const np = await moveNote(project, path, f, d.notePaths); if (pane) showIn(paneIndex(pane.id), { kind: "note", path: np }); toast(`Moved to ${folderLabel(f)}`); }
-        catch (e) { toast(`Could not move: ${(e as Error).message}`); }
-      }} trigger={<button id="note-folder" className="flex items-center gap-1 rounded px-1 hover:bg-stone-100 hover:text-stone-800"><FolderIcon className="size-3.5" />{folderLabel(folder)}</button>} />
+          await save();
+          try { const np = await moveNote(project, path, f, d.notePaths); if (pane) setTabView(pane.id, { kind: "note", path: np }); toast(`Moved to ${folderLabel(f)}`); }
+          catch (e) { toast(`Could not move: ${(e as Error).message}`); }
+        }} trigger={<button id="note-folder" className="flex items-center gap-1 rounded px-1 hover:bg-stone-100 hover:text-stone-800"><FolderIcon className="size-3.5" />{folderLabel(folder)}</button>} />
       <span className="text-stone-300">·</span>
       {anchor
         ? <button id="note-anchor" onClick={() => openTarget({ kind: "source", source: anchor.source, page: anchor.page, quote: anchor.quote }, pane?.id)} className="flex min-w-0 items-center gap-1 truncate rounded px-1 text-indigo-600 hover:bg-stone-100">
@@ -244,7 +244,7 @@ export function NoteView({ pane, project, path, bare }: { pane?: Pane; project: 
 
   const content = inkHost ? <div className="relative flex min-h-0 flex-1 flex-col"><InkFloating />{body}</div> : body;
   if (bare || !pane) return <div className="flex h-full min-h-0 flex-col">{content}</div>;
-  return <div className="flex min-h-0 flex-1 flex-col"><PaneBar pane={pane} center={<InkToolButtons />} />{content}</div>;
+  return <div className="flex min-h-0 flex-1 flex-col"><PaneBar pane={pane} />{content}</div>;
 }
 
 /** The note's ink layer from the iPad: <slug>.ink.png + .ink.json ({w, h, scale} or S1's {size: {w, h}}). */

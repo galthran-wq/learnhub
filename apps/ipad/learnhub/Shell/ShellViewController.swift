@@ -28,6 +28,8 @@ final class ShellViewController: UIViewController, WKNavigationDelegate, WKUIDel
     private(set) var ink: InkController!
     private(set) var webView: ShellWebView!
     var onAuthLost: (() -> Void)?
+    /// The web app's full screen (spec 12): the status bar hides while on.
+    var onFullscreen: ((Bool) -> Void)?
     private(set) var isLoaded = false
     private let errorView = UIStackView()
     private let errorLabel = UILabel()
@@ -52,6 +54,10 @@ final class ShellViewController: UIViewController, WKNavigationDelegate, WKUIDel
         bridge.on("ink_layout") { [weak self] p in self?.ink.applyLayout(p); return ["ok": true] }
         bridge.on("ink_tool") { [weak self] p in self?.ink.setTool(p); return ["ok": true] }
         bridge.on("ink_undo") { [weak self] p in self?.ink.undo(p["action"] as? String ?? "undo"); return ["ok": true] }
+        bridge.on("fullscreen") { [weak self] p in
+            self?.onFullscreen?((p["active"] as? Bool) ?? false)
+            return ["ok": true]
+        }
         bridge.on("auth_required") { [weak self] _ in
             DispatchQueue.main.async { self?.onAuthLost?() }
             return ["ok": true]
@@ -141,6 +147,27 @@ final class ShellViewController: UIViewController, WKNavigationDelegate, WKUIDel
         ink?.detach()
         VoiceAudio.shared.release(ownedBy: bridge)
     }
+
+    // MARK: tab shortcuts (spec 12): WKWebView never gets ⌘-digits, Ctrl+Tab or ⌘W, so the shell forwards them
+
+    override var keyCommands: [UIKeyCommand]? {
+        var cmds: [UIKeyCommand] = (1...9).map { i in
+            let c = UIKeyCommand(title: i == 9 ? "Last tab" : "Tab \(i)", action: #selector(lhTabSelect(_:)), input: "\(i)", modifierFlags: .command)
+            return c
+        }
+        cmds.append(UIKeyCommand(title: "Next tab", action: #selector(lhTabNext), input: "\t", modifierFlags: .control))
+        cmds.append(UIKeyCommand(title: "Previous tab", action: #selector(lhTabPrev), input: "\t", modifierFlags: [.control, .shift]))
+        cmds.append(UIKeyCommand(title: "Next tab", action: #selector(lhTabNext), input: "]", modifierFlags: [.command, .shift]))
+        cmds.append(UIKeyCommand(title: "Previous tab", action: #selector(lhTabPrev), input: "[", modifierFlags: [.command, .shift]))
+        cmds.append(UIKeyCommand(title: "Close tab", action: #selector(lhTabClose), input: "w", modifierFlags: .command))
+        for c in cmds { c.wantsPriorityOverSystemBehavior = true }
+        return cmds
+    }
+
+    @objc func lhTabSelect(_ c: UIKeyCommand) { bridge.emit("tab_select", ["index": Int(c.input ?? "1") ?? 1]) }
+    @objc func lhTabNext() { bridge.emit("tab_step", ["dir": 1]) }
+    @objc func lhTabPrev() { bridge.emit("tab_step", ["dir": -1]) }
+    @objc func lhTabClose() { bridge.emit("tab_close", [String: Any]()) }
 
     static let viewportScript = """
     (function () {

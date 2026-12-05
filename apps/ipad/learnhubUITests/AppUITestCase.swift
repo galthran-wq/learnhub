@@ -77,6 +77,9 @@ class AppUITestCase: XCTestCase {
 
     var web: XCUIElement { app.webViews.firstMatch }
 
+    /// A web element by its accessibility label, whatever its role (aria-pressed buttons are toggles).
+    func el(_ label: String) -> XCUIElement { web.descendants(matching: .any).matching(NSPredicate(format: "label == %@", label)).firstMatch }
+
     /// Login (if needed), the web app loaded, then `path` in the web app's router.
     func open(_ path: String) {
         loginIfNeeded()

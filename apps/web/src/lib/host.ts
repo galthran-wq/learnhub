@@ -12,6 +12,9 @@ export const shell = window.lhHost?.host === "ipad";
  *  and doesn't show the ink PNGs itself. */
 export const inkHost = shell && window.lhHost?.ink === true;
 
+/** Touch-first sizing (44 px targets): the iPad shell, or any coarse pointer (the iPad's full-screen web app). */
+export const coarse = shell || matchMedia("(pointer: coarse)").matches;
+
 function browserDevice() {
   // one name per tab, so the server routes client tools to the tab that sent the chat message
   let d = sessionStorage.getItem("lh.device");

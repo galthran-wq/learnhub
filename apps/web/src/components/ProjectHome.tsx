@@ -5,7 +5,7 @@ import { api } from "@/lib/api";
 import { useProject } from "@/lib/project";
 import { createFolder, createNote } from "@/lib/noteOps";
 import { mapTitleFromPath, newMapText } from "@/lib/maps";
-import { showIn, paneIndex, type Pane, type View } from "@/lib/workspace";
+import { openInTab, sideOf, type Pane, type View } from "@/lib/workspace";
 import { toast } from "@/lib/toast";
 import { cn, slugify } from "@/lib/utils";
 import { NotesTree } from "./notes/Folders";
@@ -18,7 +18,7 @@ export function lastPage(project: string, source: string): number | null {
 
 export function ProjectHome({ pane, onOpen }: { pane?: Pane; onOpen?: (v: View) => void }) {
   const d = useProject();
-  const open = onOpen ?? ((v: View) => showIn(paneIndex(pane!.id), v));
+  const open = onOpen ?? ((v: View) => openInTab(v, { side: Math.max(0, sideOf(pane!.id)) }));
   const file = useRef<HTMLInputElement>(null);
   const [uploads, setUploads] = useState<{ name: string; progress: number; error?: string }[]>([]);
   const [adding, setAdding] = useState<null | string>(null);

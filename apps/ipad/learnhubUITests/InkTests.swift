@@ -96,27 +96,27 @@ final class InkTests: AppUITestCase {
 
         // two-up spreads and Pages mode (the reader's own toolbar)
         app.webViews.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Fit' OR label MATCHES '[0-9]+%'")).firstMatch.tap()
-        app.webViews.buttons["Page layout"].tap()
-        app.webViews.buttons["Two-up"].tap()
+        el("Page layout").tap()
+        el("Two-up").tap()
         tapAway()
         sleep(2)
         d = ink("dump 0")
         let pages = (d["pages"] as? [[String: Any]] ?? []).map { rect($0["domWin"]) }
         XCTAssertTrue(pages.count >= 2 && abs(pages[0].minY - pages[1].minY) < 1 && pages[1].minX > pages[0].maxX, "two pages side by side: \(pages)")
         restCheck("1j-two-up", minPages: 2)
-        app.webViews.buttons["Page layout"].tap()
-        app.webViews.buttons["Pages"].tap()
+        el("Page layout").tap()
+        el("Pages").tap()
         tapAway()
         sleep(2)
         restCheck("1k-pages", minPages: 2)
-        app.webViews.buttons["Next spread"].tap()
+        el("Next spread").tap()
         sleep(2)
         d = ink("dump 0")
         XCTAssertGreaterThan(((d["pages"] as? [[String: Any]])?.first?["n"] as? Int) ?? 0, 1, "flipped")
         restCheck("1l-pages-next", minPages: 2)
-        app.webViews.buttons["Page layout"].tap()
-        app.webViews.buttons["Scroll"].tap()
-        app.webViews.buttons["Auto"].tap()
+        el("Page layout").tap()
+        el("Scroll").tap()
+        el("Auto").tap()
         tapAway()
         ink("clear 0")
         ink("flush")
@@ -233,7 +233,9 @@ final class InkTests: AppUITestCase {
     func test3_NoteInkInAPaneNextToTheBook() throws {
         continueAfterFailure = true
         launch()
-        open("/p/ci/notes/ink-align.md")
+        open("/p/ci/read/markers")
+        waitPane("reader:")
+        debug("nav /p/ci/notes/ink-align.md")
         waitPane("note:")
         ink("tool pen")
         ink("clear note:")
@@ -261,9 +263,7 @@ final class InkTests: AppUITestCase {
         XCTAssertEqual(meta["layer"] as? String, "ink-align")
 
         // the book in a second pane: two scrollers, two ink layers, both aligned
-        app.webViews.buttons["Split"].tap()
-        sleep(2)
-        debug("nav /p/ci/read/markers")
+        debug("split")   // the other side shows the tab used before: the book
         waitPane("reader:", minSurfaces: 2)
         let s = waitStatus(20) { (($0["panes"] as? [[String: Any]]) ?? []).count == 2 }
         XCTAssertEqual(((s["panes"] as? [[String: Any]]) ?? []).count, 2, "a pane each: \(s)")
@@ -273,7 +273,7 @@ final class InkTests: AppUITestCase {
         ink("clear reader:")
         ink("clear note:")
         ink("flush")
-        app.webViews.buttons["Close pane"].firstMatch.tap()
+        debug("split")
     }
 
     // MARK: checks
