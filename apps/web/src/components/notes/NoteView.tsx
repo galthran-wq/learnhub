@@ -30,6 +30,12 @@ export const COLUMN = 720;
 export const WRITING_ROOM = 480;
 const ABS = /^(?:[a-z]+:|\/)/i;
 
+/** Per note, across mounts: a tab switch unmounts the view, and its last save (the flush on leave) can still be in
+ *  flight when the note opens again. The new view waits for it before loading (else it showed the older text and its
+ *  next save hit a false "changed elsewhere"), and the echo of a version any view of this note wrote is ignored. */
+const saves = new Map<string, { pending: Promise<unknown> | null; own: Set<string> }>();
+const savesOf = (key: string) => { let e = saves.get(key); if (!e) saves.set(key, (e = { pending: null, own: new Set() })); return e; };
+
 export function NoteView({ pane, project, path, bare }: { pane?: Pane; project: string; path: string; bare?: boolean }) {
   const d = useProject();
   const [doc, setDoc] = useState<NoteDoc | null>(null);
@@ -54,7 +60,9 @@ export function NoteView({ pane, project, path, bare }: { pane?: Pane; project: 
   const dir = path.split("/").slice(0, -1).join("/");
   const resolveSrc = useCallback((src: string) => (ABS.test(src) ? src : fileUrl(project, `${dir}/${src}`)), [project, dir]);
 
+  const shared = savesOf(`${project}:${path}`);
   const load = useCallback(async () => {
+    while (shared.pending) await shared.pending; // a save from this note's previous view (a tab switch) lands first
     const r = await api.read(project, path).catch(() => null);
     if (!r) { setMissing(true); return; }
     const parsed = parseNote(r.text, noteTitleFromPath(path));
@@ -65,14 +73,14 @@ export function NoteView({ pane, project, path, bare }: { pane?: Pane; project: 
     setDoc(parsed);
     setMissing(false);
     setEditorKey((k) => k + 1);
-  }, [project, path]);
+  }, [project, path]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { void load(); }, [load]);
 
   // live: someone else changed this note; reload when we have nothing unsaved (otherwise the save will 412).
   // Our own saves echo back as file_changed, often before the PUT's response: wait for a save in flight, then
   // ignore any version we wrote ourselves, so saving never reloads (remounts) the editor under the caret.
   const inflight = useRef<Promise<unknown> | null>(null);
-  const ownShas = useRef(new Set<string>());
+  const ownShas = useRef(shared.own);
   useLive(project, "file_changed", async (p: { path: string; sha: string | null }) => {
     if (p.path !== path) return;
     while (inflight.current) await inflight.current;
@@ -106,6 +114,7 @@ export function NoteView({ pane, project, path, bare }: { pane?: Pane; project: 
     let release!: () => void;
     const gate = new Promise<void>((res) => { release = res; });
     inflight.current = gate;
+    shared.pending = gate;
     try {
       const r = await api.write(project, path, text, sha.current, "text/markdown");
       ownShas.current.add(r.sha);
@@ -116,7 +125,19 @@ export function NoteView({ pane, project, path, bare }: { pane?: Pane; project: 
     } catch (e) {
       if (e instanceof Conflict && e.current !== null) {
         const theirs = parseNote(e.current, base.current.meta.title);
-        const mineBody = editor.current?.getMarkdown() ?? "";
+        const mineBody = editor.current?.getMarkdown() ?? latestMd.current ?? "";
+        // not a real change from elsewhere: the same text we based our edits on (only its metadata moved), or already
+        // exactly ours: take its version and save ours on top (nothing of theirs is lost)
+        if (theirs.body.trim() === base.current.body.trim() || theirs.body.trim() === mineBody.trim()) {
+          sha.current = e.sha!;
+          base.current = theirs;
+          if (theirs.body.trim() === mineBody.trim() && titleRef.current === theirs.meta.title) { setSaving("idle"); return; }
+          dirty.current = true;
+          if (inflight.current === gate) inflight.current = null;
+          if (shared.pending === gate) shared.pending = null;
+          release();
+          return save();
+        }
         // only the title changed here: reapply it on top of their version
         if (mineBody.trim() === base.current.body.trim()) {
           base.current = theirs;
@@ -133,9 +154,10 @@ export function NoteView({ pane, project, path, bare }: { pane?: Pane; project: 
       else { dirty.current = true; setSaving("error"); timer.current = setTimeout(() => void save(), 4000); }
     } finally {
       if (inflight.current === gate) inflight.current = null;
+      if (shared.pending === gate) shared.pending = null;
       release();
     }
-  }, [compose, project, path]);
+  }, [compose, project, path]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const changed = useCallback(() => {
     if (editor.current) latestMd.current = editor.current.getMarkdown();

@@ -1,7 +1,7 @@
 // Tabs (spec 12): ⌘K opens files as tabs (or switches), close, reorder by drag, split by dragging a tab onto the
 // content, hotkeys and the iPad's bridge messages, reload restores the tabs and the split, links reuse tabs.
 import { expect, test, type Locator, type Page, type WebSocketRoute } from "@playwright/test";
-import { newProject, putFile, SCREENS, uploadBook } from "./env";
+import { getFile, newProject, putFile, SCREENS, uploadBook } from "./env";
 
 let project = "";
 let source = "";
@@ -233,4 +233,34 @@ test("links reuse tabs: a note's link, the tutor's navigate; get_view_state foll
   await expect(page.locator("[data-page-input]")).toHaveValue("1");
   expect(await titles(page)).toEqual(["Study plan", BOOK]);
   expect(await active(page)).toBe(BOOK);
+});
+
+test("a note edited, left for another tab while its save is slow, and reopened: the latest text, no false conflict", async ({ page }) => {
+  await putFile(project, "notes/slow.md", "---\ntitle: Slow save\n---\n\nFirst line.\n", "text/markdown");
+  await page.goto(`/p/${project}`);
+  await palette(page, "Slow save", "Slow save");
+  const ed = page.locator("[data-note-editor]");
+  await expect(ed).toContainText("First line.");
+  await palette(page, "Ideas", "Ideas");
+  await tab(page, "Slow save").click();
+  await expect(ed).toContainText("First line.");
+  // every write of this note takes 1.5 s: the flush on leave is still in flight when the tab comes back
+  await page.route(/\/file\/notes\/slow\.md$/, async (route) => {
+    if (route.request().method() === "PUT") await new Promise((r) => setTimeout(r, 1500));
+    await route.continue();
+  });
+  await ed.click();
+  await page.keyboard.press("ControlOrMeta+End");
+  await page.keyboard.type(" Second part.");
+  await tab(page, "Ideas").click(); // unmounts the note: its last edit is saved on the way out
+  await tab(page, "Slow save").click();
+  // typing on as soon as the note shows (before any live refresh could catch up)
+  await expect(ed).toContainText("First line.");
+  await ed.click();
+  await page.keyboard.press("ControlOrMeta+End");
+  await page.keyboard.type(" Third part.");
+  await expect(ed).toContainText("Second part. Third part."); // it opened with the latest text, not the older one
+  await expect(page.locator("[data-save-state=idle]")).toBeAttached({ timeout: 10_000 });
+  await expect(page.locator("#note-conflict")).toHaveCount(0);
+  await expect.poll(async () => (await getFile(project, "notes/slow.md")) ?? "").toContain("Second part. Third part.");
 });
