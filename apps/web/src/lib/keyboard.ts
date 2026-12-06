@@ -11,33 +11,34 @@ import { createStore, useStore } from "./store";
 /** px of the window's bottom the keyboard covers (0 = none). */
 export const keyboard = createStore<number>(0);
 
-/** px: taller than this is the full on-screen keyboard; lower is iPadOS's compact shortcut bar. */
-export const FULL_KEYBOARD = 140;
-
 function set(px: number) {
   const v = Math.max(0, Math.round(Number(px) || 0));
   if (v === keyboard.get()) return;
   keyboard.set(v);
   document.documentElement.style.setProperty("--kb", `${v}px`);
-  fullKeyboard();
+  typingRoom();
 }
 
-/** The iPad app: a full keyboard typing into the page shortens the app so it ends above it (the shell never shifts the
- *  page). The compact shortcut bar (hardware keyboard, Pencil) floats over the content and only lifts the bottom
- *  overlays; a keyboard for a native field (the shell's own) leaves the page alone. */
-function fullKeyboard() {
+/** The iPad app: while a field in the page has the keyboard, the app ends above the keyboard's strip, the full
+ *  keyboard or the compact shortcut bar of a hardware keyboard alike (the shell never shifts the page). A caret under
+ *  the strip made WebKit scroll the whole page to reveal it on every keystroke; the shell pins the page at the top,
+ *  so each keystroke was a scroll and a jump back, and the tab row, the book and the chat went blank and repainted.
+ *  With nothing in the page typing (the Pencil's bar, a keyboard for a native field) the bar floats over the content
+ *  and only lifts the bottom overlays. */
+function typingRoom() {
   if (!shell) return;
   const v = keyboard.get();
-  const typing = editable(document.activeElement);
-  document.documentElement.style.setProperty("--kb-full", `${v >= FULL_KEYBOARD && typing ? v : 0}px`);
+  const px = `${editable(document.activeElement) ? v : 0}px`;
+  const s = document.documentElement.style;
+  if (s.getPropertyValue("--kb-full") !== px) s.setProperty("--kb-full", px); // a change relayouts the whole app
 }
 const editable = (e: Element | null) =>
   !!e && (e instanceof HTMLTextAreaElement || (e instanceof HTMLInputElement && !["button", "checkbox", "radio", "range", "submit", "file"].includes(e.type)) || (e as HTMLElement).isContentEditable);
 
 if (shell) {
   native.on("keyboard", (p) => { set(p?.bottom ?? 0); return { ok: true }; });
-  addEventListener("focusin", fullKeyboard);
-  addEventListener("focusout", () => setTimeout(fullKeyboard, 0)); // after focus has moved on
+  addEventListener("focusin", typingRoom);
+  addEventListener("focusout", () => setTimeout(typingRoom, 0)); // after focus has moved on
 } else if (window.visualViewport) {
   const vv = window.visualViewport;
   // the layout viewport's bottom not shown (a browser that overlays its keyboard); ignored while pinch-zoomed

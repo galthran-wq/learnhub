@@ -283,8 +283,9 @@ final class ShellViewController: UIViewController, WKNavigationDelegate, WKUIDel
     }
 
     /// The whole page always sits at the top. WebKit's reveal-the-field scroll would push the app up (the tab row off
-    /// the top, empty space at the bottom), even for the compact shortcut bar that covers nothing: the web app ends
-    /// above a full keyboard by itself (`keyboard` → --kb-full) and lifts its bottom overlays above the bar.
+    /// the top, empty space at the bottom): while a field in the page has the keyboard, the web app ends above its
+    /// strip by itself, the full keyboard or the compact shortcut bar (`keyboard` → --kb-full), so the caret is never
+    /// under it and WebKit has nothing to reveal; otherwise it only lifts its bottom overlays above the bar.
     func pinMainScroll() {
         guard let sv = webView?.scrollView else { return }
         if sv.contentOffset != .zero { sv.contentOffset = .zero }

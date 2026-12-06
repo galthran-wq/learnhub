@@ -278,24 +278,31 @@ test("iPad keyboard: the shell's `keyboard` strip lifts the step pill, the back 
   await page.waitForTimeout(600); // the pills' entry animation
   const pill0 = await bottomOf("#walk-pill"), back0 = await bottomOf("#return-chip");
   const send = (bottom: number) => page.evaluate((b) => window.lhBridge!.receive({ id: "", type: "keyboard", payload: { bottom: b } }), bottom);
-  // a full keyboard for something outside the page (a native field): the app keeps its height
+  // a keyboard for something outside the page (a native field), or the shortcut bar with nothing in the page typing
+  // (the Pencil): the app keeps its height
   await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
-  await send(340);
-  await expect.poll(async () => Math.round((await page.locator("#root").boundingBox())!.height)).toBe(vh);
+  for (const kb of [340, 70]) {
+    await send(kb);
+    await expect.poll(async () => Math.round((await page.locator("#root").boundingBox())!.height)).toBe(vh);
+  }
   await send(0);
-  // typing into the page: the compact shortcut bar (about 70 px), then the full keyboard
+  // typing into the page: the compact shortcut bar of a hardware keyboard (about 70 px), then the full keyboard. The
+  // app ends above either (the shell never shifts the page), so the caret is never under them: with the composer
+  // under the bar, WebKit scrolled the whole page to reveal the caret on every keystroke, the shell pinned it back,
+  // and the tab row, the book and the chat went blank and repainted as you typed
   await page.focus("#tutor-input");
   for (const kb of [70, 340]) {
     await send(kb);
     await expect.poll(() => bottomOf("#walk-pill"), { message: `step pill above a ${kb} px keyboard` }).toBeLessThanOrEqual(vh - kb - 8);
     expect(await bottomOf("#return-chip")).toBeLessThanOrEqual((await pill.boundingBox())!.y);
     expect(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--kb").trim())).toBe(`${kb}px`);
-    // the app itself: the compact bar floats over it (full height, nothing pushed off the top); a full keyboard
-    // shortens it so the composer ends above the keys (the shell never shifts the page)
     const root = (await page.locator("#root").boundingBox())!;
     expect(root.y).toBe(0);
-    expect(Math.round(root.height)).toBe(kb >= 140 ? vh - kb : vh);
-    if (kb >= 140) expect(await bottomOf("#tutor-input")).toBeLessThanOrEqual(vh - kb);
+    expect(Math.round(root.height), `the app ends above a ${kb} px keyboard`).toBe(vh - kb);
+    expect(await bottomOf("#tutor-input"), `the composer above a ${kb} px keyboard`).toBeLessThanOrEqual(vh - kb);
+    // keystrokes change nothing more: the app keeps its height
+    await page.keyboard.type("abc");
+    expect(Math.round((await page.locator("#root").boundingBox())!.height)).toBe(vh - kb);
   }
   await page.screenshot({ path: `${SCREENS}/keyboard-lift-${info.project.name}.png` });
   // the floating chat card: inside the room above the keyboard
