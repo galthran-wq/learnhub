@@ -19,13 +19,25 @@ function set(px: number) {
   if (v === keyboard.get()) return;
   keyboard.set(v);
   document.documentElement.style.setProperty("--kb", `${v}px`);
-  // the iPad app: a full keyboard shortens the app so it ends above it (the shell never shifts the page); the compact
-  // shortcut bar (hardware keyboard, Pencil) floats over the content and only lifts the bottom overlays
-  if (shell) document.documentElement.style.setProperty("--kb-full", `${v >= FULL_KEYBOARD ? v : 0}px`);
+  fullKeyboard();
 }
+
+/** The iPad app: a full keyboard typing into the page shortens the app so it ends above it (the shell never shifts the
+ *  page). The compact shortcut bar (hardware keyboard, Pencil) floats over the content and only lifts the bottom
+ *  overlays; a keyboard for a native field (the shell's own) leaves the page alone. */
+function fullKeyboard() {
+  if (!shell) return;
+  const v = keyboard.get();
+  const typing = editable(document.activeElement);
+  document.documentElement.style.setProperty("--kb-full", `${v >= FULL_KEYBOARD && typing ? v : 0}px`);
+}
+const editable = (e: Element | null) =>
+  !!e && (e instanceof HTMLTextAreaElement || (e instanceof HTMLInputElement && !["button", "checkbox", "radio", "range", "submit", "file"].includes(e.type)) || (e as HTMLElement).isContentEditable);
 
 if (shell) {
   native.on("keyboard", (p) => { set(p?.bottom ?? 0); return { ok: true }; });
+  addEventListener("focusin", fullKeyboard);
+  addEventListener("focusout", () => setTimeout(fullKeyboard, 0)); // after focus has moved on
 } else if (window.visualViewport) {
   const vv = window.visualViewport;
   // the layout viewport's bottom not shown (a browser that overlays its keyboard); ignored while pinch-zoomed
