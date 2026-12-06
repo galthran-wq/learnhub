@@ -49,6 +49,7 @@
 }
 
 html, body, #root { height: 100%; overflow: clip; }
+#root { height: calc(100% - var(--kb-full, 0px)); } /* the iPad app: ends above a full keyboard (lib/keyboard.ts) */
 body { margin: 0; overflow: hidden; -webkit-font-smoothing: antialiased; -webkit-text-size-adjust: 100%; @apply bg-stone-50 text-stone-900 font-sans text-ui; }
 button { cursor: pointer; }
 button:disabled { cursor: default; }

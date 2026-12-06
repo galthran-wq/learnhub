@@ -284,6 +284,12 @@ test("iPad keyboard: the shell's `keyboard` strip lifts the step pill, the back 
     await expect.poll(() => bottomOf("#walk-pill"), { message: `step pill above a ${kb} px keyboard` }).toBeLessThanOrEqual(vh - kb - 8);
     expect(await bottomOf("#return-chip")).toBeLessThanOrEqual((await pill.boundingBox())!.y);
     expect(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--kb").trim())).toBe(`${kb}px`);
+    // the app itself: the compact bar floats over it (full height, nothing pushed off the top); a full keyboard
+    // shortens it so the composer ends above the keys (the shell never shifts the page)
+    const root = (await page.locator("#root").boundingBox())!;
+    expect(root.y).toBe(0);
+    expect(Math.round(root.height)).toBe(kb >= 140 ? vh - kb : vh);
+    if (kb >= 140) expect(await bottomOf("#tutor-input")).toBeLessThanOrEqual(vh - kb);
   }
   await page.screenshot({ path: `${SCREENS}/keyboard-lift-${info.project.name}.png` });
   // the floating chat card: inside the room above the keyboard
@@ -294,6 +300,7 @@ test("iPad keyboard: the shell's `keyboard` strip lifts the step pill, the back 
   }
   // hidden: back where they were
   await send(0);
+  await expect.poll(async () => Math.round((await page.locator("#root").boundingBox())!.height)).toBe(vh);
   await expect.poll(async () => Math.abs((await bottomOf("#walk-pill")) - pill0)).toBeLessThan(4);
   expect(Math.abs((await bottomOf("#return-chip")) - back0)).toBeLessThan(4);
 });
