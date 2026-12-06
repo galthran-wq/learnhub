@@ -109,3 +109,25 @@ test("expand a highlight's comment into a note pinned to the passage", async ({ 
   if (await card.getAttribute("data-marker")) await page.getByRole("button", { name: "Open note" }).click(); // a margin marker opens a small card first
   await expect(page.locator("#note-title")).toHaveValue("Note on p. 1");
 });
+
+test("a save whose answer is lost (the iPad app suspended mid-save) is retried without a false conflict", async ({ page }) => {
+  await putFile(project, "notes/lost.md", "---\ntitle: Lost answer\n---\n\nStart.\n", "text/markdown");
+  await page.goto(`/p/${project}/notes/lost.md`);
+  const ed = page.locator("[data-note-editor]");
+  await expect(ed).toContainText("Start.");
+  // the first write reaches the server, but its answer never comes back
+  let dropped = false;
+  await page.route(/\/file\/notes\/lost\.md$/, async (route) => {
+    if (route.request().method() === "PUT" && !dropped) { dropped = true; await route.fetch(); await route.abort("connectionreset"); return; }
+    await route.continue();
+  });
+  await ed.click();
+  await page.keyboard.press("ControlOrMeta+End");
+  await page.keyboard.type(" One.");
+  await expect.poll(() => dropped).toBe(true);
+  await expect.poll(async () => (await getFile(project, "notes/lost.md")) ?? "").toContain("Start. One.");
+  await page.keyboard.type(" Two."); // more typing before the retry
+  await expect(page.locator("[data-save-state=idle]")).toBeAttached({ timeout: 15_000 });
+  await expect(page.locator("#note-conflict")).toHaveCount(0);
+  await expect.poll(async () => (await getFile(project, "notes/lost.md")) ?? "").toContain("Start. One. Two.");
+});

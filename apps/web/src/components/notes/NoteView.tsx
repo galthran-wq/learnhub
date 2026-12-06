@@ -61,12 +61,16 @@ export function NoteView({ pane, project, path, bare }: { pane?: Pane; project: 
   const resolveSrc = useCallback((src: string) => (ABS.test(src) ? src : fileUrl(project, `${dir}/${src}`)), [project, dir]);
 
   const shared = savesOf(`${project}:${path}`);
+  // texts this view sent: a save that reached the server but whose answer was lost (the iPad app suspended mid-save,
+  // a dropped connection) is retried with the old sha and hits a 412 against itself. Our later text includes it.
+  const attempted = useRef(new Set<string>());
   const load = useCallback(async () => {
     while (shared.pending) await shared.pending; // a save from this note's previous view (a tab switch) lands first
     const r = await api.read(project, path).catch(() => null);
     if (!r) { setMissing(true); return; }
     const parsed = parseNote(r.text, noteTitleFromPath(path));
     sha.current = r.sha;
+    attempted.current.clear();
     remoteNewer.current = false;
     base.current = parsed;
     titleRef.current = parsed.meta.title;
@@ -115,6 +119,7 @@ export function NoteView({ pane, project, path, bare }: { pane?: Pane; project: 
     const gate = new Promise<void>((res) => { release = res; });
     inflight.current = gate;
     shared.pending = gate;
+    attempted.current.add(text);
     try {
       const r = await api.write(project, path, text, sha.current, "text/markdown");
       ownShas.current.add(r.sha);
@@ -126,9 +131,9 @@ export function NoteView({ pane, project, path, bare }: { pane?: Pane; project: 
       if (e instanceof Conflict && e.current !== null) {
         const theirs = parseNote(e.current, base.current.meta.title);
         const mineBody = editor.current?.getMarkdown() ?? latestMd.current ?? "";
-        // not a real change from elsewhere: the same text we based our edits on (only its metadata moved), or already
-        // exactly ours: take its version and save ours on top (nothing of theirs is lost)
-        if (theirs.body.trim() === base.current.body.trim() || theirs.body.trim() === mineBody.trim()) {
+        // not a real change from elsewhere: a text this view sent itself (its answer lost), the same text we based our
+        // edits on (only its metadata moved), or already exactly ours: take its version and save ours on top
+        if (attempted.current.has(e.current) || theirs.body.trim() === base.current.body.trim() || theirs.body.trim() === mineBody.trim()) {
           sha.current = e.sha!;
           base.current = theirs;
           if (theirs.body.trim() === mineBody.trim() && titleRef.current === theirs.meta.title) { setSaving("idle"); return; }
