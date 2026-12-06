@@ -192,7 +192,7 @@ export function ProjectHome({ pane, onOpen }: { pane?: Pane; onOpen?: (v: View) 
     { label: "New note folder", icon: <FolderPlus />, id: "new-folder", onSelect: () => void newFolder() },
   ];
   const booksHere = (d.sources ?? []).filter((s) => (s.folder ?? "") === bookFolder);
-  if (bookFolder) booksHere.sort((a, b) => (b.added ?? "").localeCompare(a.added ?? "")); // a folder: newest first
+  if (bookFolder) booksHere.sort((a, b) => (b.added ?? "").localeCompare(a.added ?? "") || b.id.localeCompare(a.id)); // a folder: newest first
   const bookFoldersHere = bookFolder ? [] : (bookFolderList ?? []);
 
   return (

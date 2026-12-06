@@ -9,6 +9,7 @@ let newer = "";
 test.beforeAll(async () => {
   project = await newProject();
   older = (await uploadBook(project, [["Leçon 1: le passé composé", "avec être et avoir"]], "lecon-1.pdf")).id;
+  await new Promise((r) => setTimeout(r, 1100)); // `added` has one-second resolution
   newer = (await uploadBook(project, [["Leçon 2: l'imparfait", "les terminaisons"]], "lecon-2.pdf")).id;
 });
 
