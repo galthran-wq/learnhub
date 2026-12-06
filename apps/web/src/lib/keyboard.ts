@@ -11,11 +11,17 @@ import { createStore, useStore } from "./store";
 /** px of the window's bottom the keyboard covers (0 = none). */
 export const keyboard = createStore<number>(0);
 
+/** px: taller than this is the full on-screen keyboard; lower is iPadOS's compact shortcut bar. */
+export const FULL_KEYBOARD = 140;
+
 function set(px: number) {
   const v = Math.max(0, Math.round(Number(px) || 0));
   if (v === keyboard.get()) return;
   keyboard.set(v);
   document.documentElement.style.setProperty("--kb", `${v}px`);
+  // the iPad app: a full keyboard shortens the app so it ends above it (the shell never shifts the page); the compact
+  // shortcut bar (hardware keyboard, Pencil) floats over the content and only lifts the bottom overlays
+  if (shell) document.documentElement.style.setProperty("--kb-full", `${v >= FULL_KEYBOARD ? v : 0}px`);
 }
 
 if (shell) {

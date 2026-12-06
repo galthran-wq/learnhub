@@ -96,8 +96,8 @@ final class ShellViewController: UIViewController, WKNavigationDelegate, WKUIDel
         wv.allowsLinkPreview = false
         wv.scrollView.contentInsetAdjustmentBehavior = .never
         wv.scrollView.bounces = false
-        // the page never scrolls as a whole (the web app scrolls its own panes): no drag, no scroll bar. WebKit may
-        // still shift it to reveal a focused field above the keyboard; pinMainScroll() limits that to the keyboard
+        // the page never scrolls as a whole (the web app scrolls its own panes): no drag, no scroll bar, and WebKit's
+        // reveal-the-field shift is undone at once (pinMainScroll); the web makes room for a full keyboard itself
         wv.scrollView.isScrollEnabled = false
         wv.scrollView.showsVerticalScrollIndicator = false
         wv.scrollView.showsHorizontalScrollIndicator = false
@@ -282,14 +282,12 @@ final class ShellViewController: UIViewController, WKNavigationDelegate, WKUIDel
         bridge.emit("keyboard", ["bottom": Double(bottom)])
     }
 
-    /// The whole page may be shifted up by at most what the keyboard covers, and never sideways; with no keyboard it
-    /// sits at the top. Otherwise WebKit's reveal-the-field scroll could stay behind (or go further), showing the empty
-    /// space below the app and a page-level scroll bar.
+    /// The whole page always sits at the top. WebKit's reveal-the-field scroll would push the app up (the tab row off
+    /// the top, empty space at the bottom), even for the compact shortcut bar that covers nothing: the web app ends
+    /// above a full keyboard by itself (`keyboard` → --kb-full) and lifts its bottom overlays above the bar.
     func pinMainScroll() {
         guard let sv = webView?.scrollView else { return }
-        let o = sv.contentOffset
-        let y = min(max(0, o.y), keyboardBottom)
-        if o.x != 0 || o.y != y { sv.contentOffset = CGPoint(x: 0, y: y) }
+        if sv.contentOffset != .zero { sv.contentOffset = .zero }
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { failed(error) }
