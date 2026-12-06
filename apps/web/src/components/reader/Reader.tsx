@@ -6,10 +6,10 @@
 // Layout: single pages or two-up spreads (Auto decides from the pane width), scrolled or flipped a row at a time.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import * as Popover from "@radix-ui/react-popover";
-import { ArrowLeft, Bookmark, BookOpenText, Check, ChevronDown, ChevronLeft, ChevronRight, Copy, ListTree, Maximize, MessageSquareText, Minus, Plus, Sparkles, SquarePen, X } from "lucide-react";
+import { ArrowLeft, Bookmark, BookOpenText, Check, ChevronDown, ChevronLeft, ChevronRight, Copy, Highlighter, ListTree, Maximize, MessageSquareText, Minus, Plus, Sparkles, SquarePen, X } from "lucide-react";
 import { api, fileUrl, type SourceInfo } from "@/lib/api";
 import { annotationsFile, annRefs, COLOR_BG, type Ann, type Annotation, type Color } from "@/lib/annotations";
-import { addQuote, chat, setChatOpen, walkStep } from "@/lib/chat";
+import { addQuote, chat, PAGE_QUOTE, setChatOpen, walkStep } from "@/lib/chat";
 import { fromLabel, hasLabel, pageLabel, useLabels } from "@/lib/labels";
 import { toggleFullscreen, toggleTutor, ui } from "@/lib/ui";
 import { useKeyboardLift } from "@/lib/keyboard";
@@ -30,7 +30,8 @@ import { toast } from "@/lib/toast";
 import { clean, cn, newId, nowIso } from "@/lib/utils";
 import { popBack, pushBack, readers, readerState, shownTabs, updateView, useLayout, type Pane, type QuoteHints, type ReaderHandle } from "@/lib/workspace";
 import { InkFloating, InkPencilButton } from "../InkTools";
-import { Button, Spinner, Tip, popoverCls } from "../ui";
+import { Button, MenuItems, Spinner, Tip, popoverCls, type MenuItem } from "../ui";
+import { registerCommands } from "@/lib/commands";
 import { PageView } from "./PageView";
 import { AnnLayer, CrossArrows, qkey, type Geo } from "./AnnLayer";
 import { HighlightList, NoteBox, setPassageDrag, Toc } from "./Side";
@@ -74,6 +75,9 @@ export function Reader({ pane, project, source, active = true }: Props) {
   // the highlight the user last clicked or opened (cleared by a click elsewhere); a hovered comment box wins over it
   const [activeHl, setActiveHl] = useState<string | null>(null);
   const [ghost, setGhost] = useState<null | { page: number; y: number; top: number; side: "left" | "right" }>(null);
+  // the page menu (a right-click, or a two-finger trackpad click on the iPad, on a page or its margin): where it
+  // opened, the page and y (pt) under it, and the selected passage it may highlight
+  const [ctx, setCtx] = useState<null | { x: number; y: number; page: number; py: number; q: { page: number; quote: Quote } | null }>(null);
   const [annRects, setAnnRects] = useState<Record<string, { page: number; rects: Rect[] }>>({});
   const [noteRects, setNoteRects] = useState<Record<string, { page: number; rects: Rect[] }>>({});
   const [geo, setGeo] = useState<Geo>({ rects: new Map(), cols: new Map() });
@@ -143,6 +147,7 @@ export function Reader({ pane, project, source, active = true }: Props) {
     if (!el || !activeRef.current || el.clientWidth < 100) return; // hidden: keep the last real geometry
     setScroll((s) => (s.top === el.scrollTop && s.height === el.clientHeight && s.width === el.clientWidth ? s : { top: el.scrollTop, height: el.clientHeight, width: el.clientWidth }));
     setHover((h) => (h ? null : h));
+    setCtx((c) => (c ? null : c)); // the page menu would float over another spot
   }, []);
   const fitRef = useRef({ fit, fitFor, twoFor, autoTwo }); fitRef.current = { fit, fitFor, twoFor, autoTwo };
   useLayoutEffect(() => {
@@ -625,15 +630,15 @@ export function Reader({ pane, project, source, active = true }: Props) {
 
   // ---------------------------------------------------------------- actions
   const commentFirst = useRef(false); // a highlight made with "Comment" opens with the comment field focused
-  const addHighlight = async (comment = false) => {
+  const addHighlight = async (comment = false, s: { page: number; quote: Quote } | null = sel) => {
     const dd = docRef.current;
-    if (!sel || !dd) return;
-    const r = await dd.resolve(sel.quote, sel.page);
-    const page = r.page ?? sel.page;
+    if (!s || !dd) return;
+    const r = await dd.resolve(s.quote, s.page);
+    const page = r.page ?? s.page;
     const hid = newId("ann");
     const record = {
       kind: "highlight", color: lastColor.current,
-      anchor: { page, quote: sel.quote.exact, ...(sel.quote.prefix ? { prefix: sel.quote.prefix } : {}), ...(sel.quote.suffix ? { suffix: sel.quote.suffix } : {}), rects: r.rects },
+      anchor: { page, quote: s.quote.exact, ...(s.quote.prefix ? { prefix: s.quote.prefix } : {}), ...(s.quote.suffix ? { suffix: s.quote.suffix } : {}), rects: r.rects },
       created: nowIso(), author: "you",
     };
     clearSel();
@@ -657,10 +662,11 @@ export function Reader({ pane, project, source, active = true }: Props) {
     clearSel();
   };
 
-  const noteHere = async (page: number, y: number) => {
+  /** A margin note anchored to the line nearest to y (pt), or with `below`, the first line from y down. */
+  const noteHere = async (page: number, y: number, below = false) => {
     setGhost(null);
     const dd = docRef.current;
-    const line = dd ? await lineAt(dd, page, y) : null;
+    const line = dd ? await lineAt(dd, page, y, below) : null;
     const path = await createNote(project, d.notePaths, { title: `Note on p. ${page}`, anchor: { source: id, page, ...(line ? { quote: line } : {}) } });
     openNoteFromHere(path);
   };
@@ -679,12 +685,18 @@ export function Reader({ pane, project, source, active = true }: Props) {
   useLabels(id); // re-render when the printed labels arrive
   const label = (n: number) => pageLabel(id, n);
   const bookmarks: number[] = useMemo(() => { try { return bmFile ? JSON.parse(bmFile.text).pages ?? [] : []; } catch { return []; } }, [bmFile]);
-  const toggleBookmark = async () => {
-    const next = bookmarks.includes(curPage) ? bookmarks.filter((x) => x !== curPage) : [...bookmarks, curPage].sort((a, b) => a - b);
+  const toggleBookmark = async (p = curPage) => {
+    const next = bookmarks.includes(p) ? bookmarks.filter((x) => x !== p) : [...bookmarks, p].sort((a, b) => a - b);
     const text = JSON.stringify({ v: 1, pages: next }) + "\n";
     try { const r = await api.write(project, `bookmarks/${id}.json`, text, bmFile?.sha ?? null, "application/json"); setBmFile({ text, sha: r.sha }); }
     catch { toast("Bookmarks changed elsewhere; try again."); return; }
-    toast(bookmarks.includes(curPage) ? `Removed the bookmark on p. ${label(curPage)}` : `Bookmarked p. ${label(curPage)}`);
+    toast(bookmarks.includes(p) ? `Removed the bookmark on p. ${label(p)}` : `Bookmarked p. ${label(p)}`);
+  };
+  /** Ask about a whole page: its text goes to the quote tray, like a selected passage does with the selection bar's Ask. */
+  const askPage = async (page: number) => {
+    const dd = docRef.current;
+    const text = dd ? clean((await dd.text(page).catch(() => null))?.text ?? "").slice(0, 4000) : "";
+    addQuote({ source: id, page, quote: text || `Page ${label(page)}`, anchor: PAGE_QUOTE });
   };
   /** ← Back: the newest entry of this tab's back stack (a jump in the book, or the view a link came from). */
   const goBack = () => { if (pane.back.length) popBack(pane.id); };
@@ -793,8 +805,10 @@ export function Reader({ pane, project, source, active = true }: Props) {
     if (hit?.comment) setHover({ id: hit.id, text: hit.comment, x: e.clientX, y: e.clientY }); else setHover((h) => (h ? null : h));
   }, [annotations, annRects, zoom]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // "+ Note here" hint in the outer margin (right of a single page; left or right of a spread's page)
-  const onGutterMove = (e: React.MouseEvent) => {
+  // "+ Note here" hint in the outer margin (right of a single page; left or right of a spread's page). For a mouse or
+  // a trackpad pointer only (the iPad's trackpad too); never for a finger or the Pencil.
+  const onGutterMove = (e: React.PointerEvent) => {
+    if (e.pointerType !== "mouse") { if (ghost) setGhost(null); return; }
     if (narrow || !G || !doc || (e.target as HTMLElement).closest("[data-note-card],[data-margin-note],.page")) { if (ghost && !(e.target as HTMLElement).closest("#margin-ghost")) setGhost(null); return; }
     const box = (e.currentTarget as HTMLElement).getBoundingClientRect();
     const x = e.clientX - box.left, y = e.clientY - box.top;
@@ -899,8 +913,61 @@ export function Reader({ pane, project, source, active = true }: Props) {
     if (x >= r - inner && x <= r + 48) return 1;
     return 0;
   };
-  const down = useRef<{ x: number; y: number; type: string } | null>(null);
-  const onViewerDown = (e: React.PointerEvent) => { down.current = { x: e.clientX, y: e.clientY, type: e.pointerType }; };
+  const down = useRef<{ x: number; y: number; type: string; at: number; sel: boolean } | null>(null);
+  const onViewerDown = (e: React.PointerEvent) => { down.current = { x: e.clientX, y: e.clientY, type: e.pointerType, at: performance.now(), sel: !window.getSelection()?.isCollapsed }; };
+
+  /** The page under a point (the nearest page of the row there, for its margin) and the y on it (pt). */
+  const pageAt = (clientX: number, clientY: number): { page: number; py: number } | null => {
+    const L = layer.current, g = gRef.current, dd = docRef.current;
+    if (!L || !g || !dd || !g.rows.length) return null;
+    const b = L.getBoundingClientRect();
+    const x = clientX - b.left, y = clientY - b.top, z = zoomRef.current;
+    const row = g.rows[navRef.current === "pages" ? Math.min(prowRef.current, g.rows.length - 1) : rowAt(g, y)] ?? g.rows[0];
+    const dist = (n: number) => { const l = g.lefts[n - 1], r = l + dd.sizes[n - 1].w * z; return x < l ? l - x : x > r ? x - r : 0; };
+    const page = row.reduce((a, n) => (dist(n) < dist(a) ? n : a), row[0]);
+    return { page, py: Math.min(dd.sizes[page - 1].h, Math.max(0, (y - g.tops[page - 1]) / z)) };
+  };
+  // the page menu: a right-click (a two-finger trackpad click on the iPad) on a page or its margin. A finger's long
+  // press (text selection on the iPad) and the Pencil keep the system's behaviour, and so do fields, cards and buttons.
+  const onViewerMenu = (e: React.MouseEvent) => {
+    const t = e.target as HTMLElement;
+    if (typingIn(t) || t.closest("button,a,input,textarea,select,[data-note-card],[data-comment-card],[data-margin-note],[data-marker],#margin-ghost")) return;
+    const d0 = down.current, recent = !!d0 && performance.now() - d0.at < 3000;
+    if (recent && d0.type !== "mouse") return;
+    const at = pageAt(e.clientX, e.clientY);
+    if (!at) return;
+    e.preventDefault();
+    setGhost(null); setHover(null);
+    // a right-click that selected the word under it (Safari) is not a selection to act on
+    const s = window.getSelection();
+    const inside = !!s && !s.isCollapsed && !!scroller.current?.contains(s.anchorNode);
+    const had = recent ? d0.sel : inside;
+    if (inside && !had) s!.removeAllRanges();
+    const x = e.clientX, y = e.clientY;
+    setCtx({ x, y, ...at, q: null });
+    if (inside && had) void selectionQuote().then((q) => setCtx((c) => (c && c.x === x && c.y === y ? { ...c, q } : c)));
+  };
+  // the menu opens at the click (a virtual anchor: a point in viewport px)
+  const ctxAnchor = useRef({ getBoundingClientRect: () => DOMRect.fromRect({ x: ctxRef.current?.x ?? 0, y: ctxRef.current?.y ?? 0, width: 0, height: 0 }) });
+  const ctxRef = useRef(ctx); ctxRef.current = ctx;
+  const pageMenu = (c: NonNullable<typeof ctx>): MenuItem[] => {
+    const bm = bookmarks.includes(c.page);
+    return [
+      { id: "note-here", label: "New note here", icon: <SquarePen />, onSelect: () => void noteHere(c.page, c.py) },
+      { id: "ask-page", label: "Ask about this page", icon: <Sparkles />, onSelect: () => void askPage(c.page) },
+      { id: "bookmark-page", label: bm ? "Remove bookmark" : "Bookmark this page", icon: <Bookmark className={cn(bm && "fill-accent text-accent")} />, keys: c.page === curPage ? "B" : undefined, onSelect: () => void toggleBookmark(c.page) },
+      ...(c.q ? ["-" as const, { id: "highlight", label: "Highlight", icon: <Highlighter />, onSelect: () => void addHighlight(false, c.q) }] : []),
+    ];
+  };
+  /** Arrow keys, Home and End move between the menu's items. */
+  const menuKeys = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    const items = [...e.currentTarget.querySelectorAll<HTMLElement>("[role=menuitem]:not(:disabled)")];
+    const i = items.indexOf(document.activeElement as HTMLElement);
+    const to = e.key === "ArrowDown" ? (i + 1) % items.length : e.key === "ArrowUp" ? (i - 1 + items.length) % items.length : e.key === "Home" ? 0 : e.key === "End" ? items.length - 1 : -1;
+    if (to < 0 || !items.length) return;
+    e.preventDefault();
+    items[to].focus();
+  };
   const onViewerClick = (e: React.MouseEvent) => {
     const d0 = down.current;
     if (d0 && Math.hypot(e.clientX - d0.x, e.clientY - d0.y) > 5) return; // a drag (text selection) never flips
@@ -1028,6 +1095,21 @@ export function Reader({ pane, project, source, active = true }: Props) {
     addEventListener("keydown", k);
     return () => removeEventListener("keydown", k);
   }, [isActive]);
+  // ⌘K: "New note on this page" (the focused reader): a margin note at the first line near the top of the view
+  const noteTopRef = useRef<() => void>(() => {});
+  noteTopRef.current = () => {
+    const r = scroller.current?.getBoundingClientRect();
+    const at = r && pageAt(r.left + r.width / 2, r.top + 48);
+    const g = gRef.current, dd = docRef.current;
+    if (!at || !g || !dd) return;
+    // in the gap below a page: the next one
+    const next = at.py >= dd.sizes[at.page - 1].h - 1 && navRef.current !== "pages" ? g.rows[g.rowOf[at.page] + 1]?.[0] : undefined;
+    void noteHere(next ?? at.page, next ? 0 : at.py, true);
+  };
+  useEffect(() => {
+    if (!isActive || !doc) return;
+    return registerCommands([{ id: "reader.note.here", group: "Reader", title: "New note on this page", keywords: "margin note annotate pin", run: () => noteTopRef.current() }]);
+  }, [isActive, doc]);
   // the page and zoom readout: shown briefly while you scroll
   const userScroll = useRef(0);
   useEffect(() => { if (performance.now() - userScroll.current < 800) setReadout((n) => n + 1); }, [curPage]);
@@ -1172,12 +1254,12 @@ export function Reader({ pane, project, source, active = true }: Props) {
             </div>
           </aside>
         )}
-        <div ref={scroller} onScroll={onScroll} onPointerDown={onViewerDown} onClick={(e) => { setActiveHl(null); onViewerClick(e); }} onMouseMove={onViewerMove} onMouseLeave={() => setEdge(0)}
+        <div ref={scroller} onScroll={onScroll} onPointerDown={onViewerDown} onClick={(e) => { setActiveHl(null); onViewerClick(e); }} onMouseMove={onViewerMove} onMouseLeave={() => setEdge(0)} onContextMenu={onViewerMenu}
           onWheel={() => { userScroll.current = performance.now(); }} onTouchMove={() => { userScroll.current = performance.now(); }} onKeyDown={() => { userScroll.current = performance.now(); }}
           onDragStart={(e) => { if (sel) setPassageDrag(e, { source: id, page: sel.page, quote: sel.quote.exact }); }}
           id={`viewer-${pane.id}`} data-viewer data-row={pagesMode ? curRow : undefined} className="min-w-0 flex-1 overflow-auto [-webkit-overflow-scrolling:touch]" style={{ overscrollBehavior: "contain", touchAction: "pan-x pan-y" }}>
           {error ? <div className="p-8 text-center text-ui text-red-700">Could not open the PDF: {error}</div> : !doc ? <div className="flex h-full items-center justify-center"><Spinner /></div> : (
-            <div ref={layer} data-page-layer className="relative will-change-transform" style={{ height: total, width: contentW }} onMouseMove={onGutterMove} onMouseLeave={() => setGhost(null)}>
+            <div ref={layer} data-page-layer className="relative will-change-transform" style={{ height: total, width: contentW }} onPointerMove={onGutterMove} onPointerLeave={() => setGhost(null)}>
               {visible.map((n) => (
                 <PageView key={n} doc={doc} n={n} zoom={zoom} top={tops[n - 1]} left={pageLeft(n)} inkUrl={inkByPage.get(n)} lowRes={!settled.has(n)}
                   onClick={onPageClick} onMove={onPageMove} onLeave={() => setHover(null)}>
@@ -1199,7 +1281,7 @@ export function Reader({ pane, project, source, active = true }: Props) {
                   </div>
                 );
               })()}
-              {ghost && !coarse && (
+              {ghost && (
                 <button id="margin-ghost" onClick={() => noteHere(ghost.page, ghost.y)}
                   className="absolute z-30 flex -translate-y-1/2 items-center gap-1 rounded-md border border-dashed border-stone-300 bg-white/80 px-2 py-0.5 text-meta text-stone-500 hover:border-stone-400 hover:text-stone-800"
                   style={ghost.side === "left" ? { left: pageLeft(ghost.page) - 24, top: ghost.top, transform: "translate(-100%, -50%)" } : { left: pageLeft(ghost.page) + doc.sizes[ghost.page - 1].w * zoom + 24, top: ghost.top }}>
@@ -1215,7 +1297,19 @@ export function Reader({ pane, project, source, active = true }: Props) {
         </div>
       </div>
 
-      {sel && (
+      <Popover.Root open={!!ctx} onOpenChange={(o) => { if (!o) setCtx(null); }}>
+        <Popover.Anchor virtualRef={ctxAnchor} />
+        <Popover.Portal>
+          {ctx && (
+            <Popover.Content id="page-menu" role="menu" aria-label={`Page ${label(ctx.page)}`} align="start" side="bottom" sideOffset={2} collisionPadding={8}
+              className={cn(popoverCls, "w-[230px]")} onMouseDown={(e) => e.preventDefault()} onKeyDown={menuKeys} onCloseAutoFocus={(e) => e.preventDefault()}
+              onContextMenu={(e) => e.preventDefault()}>
+              <MenuItems items={pageMenu(ctx)} close={() => setCtx(null)} />
+            </Popover.Content>
+          )}
+        </Popover.Portal>
+      </Popover.Root>
+      {sel && !ctx && (
         <div role="toolbar" aria-label="Selection" id="sel-menu" onMouseDown={(e) => e.preventDefault()}
           className={cn("card-in fixed z-40 flex items-center gap-px rounded-[10px] bg-stone-800 p-0.5 text-stone-200 shadow-[var(--sh-lg)]", coarse ? "h-11" : "h-8")}
           style={{ top: Math.min(innerHeight - 56, Math.max(56, coarse ? sel.rect.bottom + 14 : sel.rect.top - 42)), left: Math.min(innerWidth - 300, Math.max(8, sel.rect.left + sel.rect.width / 2 - 140)) }}>
@@ -1275,8 +1369,9 @@ async function column(doc: SourceDoc, n: number): Promise<[number, number]> {
   return r > l ? [l, r] : [w * 0.12, w * 0.88];
 }
 
-/** The text of the line nearest to y (pt) on a page, as a quote for a margin note's anchor. */
-async function lineAt(doc: SourceDoc, n: number, y: number): Promise<string | null> {
+/** The text of the line nearest to y (pt) on a page, as a quote for a margin note's anchor; with `below`, the first
+ *  line from y down (the nearest one when none is below). */
+async function lineAt(doc: SourceDoc, n: number, y: number, below = false): Promise<string | null> {
   const td = await doc.text(n);
   const page = await doc.page(n);
   const vt = page.getViewport({ scale: 1 }).transform;
@@ -1288,10 +1383,15 @@ async function lineAt(doc: SourceDoc, n: number, y: number): Promise<string | nu
     const k = Math.round(ly / 3);
     (lines.get(k) ?? lines.set(k, { y: ly, parts: [] }).get(k)!).parts.push({ x, s: it.str });
   }
+  const textOf = (l: { parts: { x: number; s: string }[] }) => clean([...l.parts].sort((a, b) => a.x - b.x).map((p) => p.s).join(" "));
+  if (below) {
+    const first = [...lines.values()].filter((l) => l.y >= y).sort((a, b) => a.y - b.y).map(textOf).find((t) => t.length >= 4);
+    if (first) return first;
+  }
   let best: { y: number; parts: { x: number; s: string }[] } | null = null;
   for (const l of lines.values()) if (!best || Math.abs(l.y - y - 6) < Math.abs(best.y - y - 6)) best = l;
   if (!best || Math.abs(best.y - y) > 60) return null;
-  const text = clean(best.parts.sort((a, b) => a.x - b.x).map((p) => p.s).join(" "));
+  const text = textOf(best);
   return text.length >= 4 ? text : null;
 }
 

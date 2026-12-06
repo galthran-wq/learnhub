@@ -4,7 +4,7 @@
 // window under 900 px) the docked tutor is a bottom sheet over the book. PC: the side panel; iPad shell: a panel route.
 import { Fragment, useEffect, useRef, useState } from "react";
 import { Quote as QuoteIcon, ArrowUp, AudioLines, ChevronDown, ChevronLeft, ChevronRight, Ellipsis, History, MessageSquare, MessageSquarePlus, Mic, Minus, PanelRight, Pencil, PictureInPicture2, Square, SquarePen, Trash2, X } from "lucide-react";
-import { addNote, addQuote, chat, chatModel, compact, contextSize, errorText, fmtTokens, loadChats, newChat, openChat, removeQuote, send, setChatOpen, setModel, showChat, stop, takeRestore, viaProvider, walkStep, type ChatMsg, type ChatQuote, type Compaction, type ToolLine, type TutorModel } from "@/lib/chat";
+import { addNote, addQuote, chat, chatModel, compact, contextSize, errorText, fmtTokens, isPageQuote, loadChats, newChat, openChat, removeQuote, send, setChatOpen, setModel, showChat, stop, takeRestore, viaProvider, walkStep, type ChatMsg, type ChatQuote, type Compaction, type ToolLine, type TutorModel } from "@/lib/chat";
 import { coarse, device, shell } from "@/lib/host";
 import { openTarget, openUrl } from "@/lib/open";
 import { useProject } from "@/lib/project";
@@ -130,6 +130,7 @@ export function ChatPanel({ project, variant = "side", floating = false }: { pro
   const onLink = (href: string) => { openUrl(href); if (href.includes("q=")) bumpMarks(); };
   const openQuote = (q: ChatQuote) => {
     if (q.from === "tutor") { document.querySelector(`[data-msg-id="${q.message_id}"]`)?.scrollIntoView({ block: "center", behavior: "smooth" }); return; }
+    if (isPageQuote(q)) { openTarget({ kind: "source", source: q.source, page: q.page }); return; }
     openTarget({ kind: "source", source: q.source, page: q.page, quote: q.quote }); bumpMarks();
   };
   // selecting text in a tutor answer offers "Quote": it goes to the tray like a book passage
@@ -355,7 +356,7 @@ export function ChatPanel({ project, variant = "side", floating = false }: { pro
         <SlashMenu menu={slash} />
         {s.tray.length > 0 && (
           <div className="mb-2 space-y-1.5" id="quote-tray">
-            <div className="text-meta text-stone-500">Asking about {s.tray.length > 1 ? `${s.tray.length} passages` : "this passage"}. Select more text and choose "Add to question".</div>
+            <div className="text-meta text-stone-500">Asking about {s.tray.length > 1 ? `${s.tray.length} passages` : isPageQuote(s.tray[0]) ? "this page" : "this passage"}. Select more text and choose "Add to question".</div>
             {s.tray.map((q, i) => <QuoteCard key={i} q={q} onOpen={openQuote} onRemove={() => removeQuote(i)} />)}
           </div>
         )}
@@ -527,7 +528,7 @@ export function QuoteCard({ q, onOpen, onRemove }: { q: ChatQuote; onOpen: (q: C
     <div data-quote-card className="group flex items-start gap-2 rounded-lg bg-white px-2 py-2 text-ui leading-snug shadow-[var(--sh-sm)]">
       <button type="button" onClick={() => onOpen(q)} className="min-w-0 flex-1 text-left">
         <Quote className="line-clamp-3">{trunc(q.quote, 220)}</Quote>
-        <span className="mt-1 block pl-3 text-meta font-medium text-accent-strong">{q.from === "tutor" ? "From the tutor's answer" : `p. ${pageLabel(q.source, q.page)}`}</span>
+        <span className="mt-1 block pl-3 text-meta font-medium text-accent-strong">{q.from === "tutor" ? "From the tutor's answer" : isPageQuote(q) ? `The whole page: p. ${pageLabel(q.source, q.page)}` : `p. ${pageLabel(q.source, q.page)}`}</span>
       </button>
       {onRemove && <button type="button" aria-label="Remove quote" onClick={onRemove} className="rounded p-0.5 text-stone-500 hover:bg-stone-100 hover:text-stone-700"><X className="size-3.5" /></button>}
     </div>
