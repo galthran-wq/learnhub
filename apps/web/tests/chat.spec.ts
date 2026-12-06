@@ -278,7 +278,13 @@ test("iPad keyboard: the shell's `keyboard` strip lifts the step pill, the back 
   await page.waitForTimeout(600); // the pills' entry animation
   const pill0 = await bottomOf("#walk-pill"), back0 = await bottomOf("#return-chip");
   const send = (bottom: number) => page.evaluate((b) => window.lhBridge!.receive({ id: "", type: "keyboard", payload: { bottom: b } }), bottom);
-  // the compact shortcut bar (about 70 px), then the full keyboard
+  // a full keyboard for something outside the page (a native field): the app keeps its height
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  await send(340);
+  await expect.poll(async () => Math.round((await page.locator("#root").boundingBox())!.height)).toBe(vh);
+  await send(0);
+  // typing into the page: the compact shortcut bar (about 70 px), then the full keyboard
+  await page.focus("#tutor-input");
   for (const kb of [70, 340]) {
     await send(kb);
     await expect.poll(() => bottomOf("#walk-pill"), { message: `step pill above a ${kb} px keyboard` }).toBeLessThanOrEqual(vh - kb - 8);
