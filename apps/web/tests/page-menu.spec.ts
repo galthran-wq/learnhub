@@ -74,6 +74,9 @@ test("right-click on a page: bookmark, ask about this page, new note here; Esc, 
   if (await page.locator("#tutor").isVisible()) await page.click(`#tutor [aria-label="Close tutor"]`);
   await page.waitForTimeout(500);
   const b2 = (await page.locator('.page[data-page="2"]').boundingBox())!;
+  // the pointer there shows the margin's "+ New note" under it: a right-click on it is a right-click on the margin
+  await page.mouse.move(b2.x + b2.width + 30, b2.y + b2.height * 0.17);
+  await expect(page.locator("#margin-ghost")).toBeVisible();
   await page.mouse.click(b2.x + b2.width + 30, b2.y + b2.height * 0.17, { button: "right" });
   await expect(menu).toBeVisible();
   await menu.locator("[data-menu=note-here]").click();

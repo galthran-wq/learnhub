@@ -931,7 +931,8 @@ export function Reader({ pane, project, source, active = true }: Props) {
   // press (text selection on the iPad) and the Pencil keep the system's behaviour, and so do fields, cards and buttons.
   const onViewerMenu = (e: React.MouseEvent) => {
     const t = e.target as HTMLElement;
-    if (typingIn(t) || t.closest("button,a,input,textarea,select,[data-note-card],[data-comment-card],[data-margin-note],[data-marker],#margin-ghost")) return;
+    // the margin's "+ New note" sits under the pointer in the margin: it opens the menu like the margin itself
+    if (typingIn(t) || (!t.closest("#margin-ghost") && t.closest("button,a,input,textarea,select,[data-note-card],[data-comment-card],[data-margin-note],[data-marker]"))) return;
     const d0 = down.current, recent = !!d0 && performance.now() - d0.at < 3000;
     if (recent && d0.type !== "mouse") return;
     const at = pageAt(e.clientX, e.clientY);
