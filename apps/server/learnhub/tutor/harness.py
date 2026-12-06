@@ -29,6 +29,7 @@ import logging
 import re
 import secrets
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 
 from pydantic_ai import Agent, AgentRunResultEvent, SkipModelRequest
 from pydantic_ai.capabilities import AbstractCapability, ProcessHistory
@@ -46,6 +47,7 @@ from pydantic_ai.messages import (
 )
 from pydantic_ai.usage import UsageLimits
 
+from .. import sources as srcmod
 from ..hub import Conn, ToolError
 from ..util import now_iso
 from ..workspace import Conflict
@@ -869,7 +871,7 @@ class Tutor:
         out = {"book": book, "page": page, "intake": None}
         if not book or "plan" not in skills:
             return out
-        kind = planmod.intake_needed(ws, book)
+        kind = planmod.intake_needed(ws, book, self.s.guide_min_pages)
         if deps.skill == "plan":  # /plan, or the intake still running in this chat
             out["intake"] = kind or ("book" if planmod.project_goal_recorded(ws) else "project")
         else:
@@ -891,13 +893,18 @@ class Tutor:
         parts = [SYSTEM]
         lines = [f"- {s.name}: {s.description}" for s in skills.values()]
         parts.append("## Skills (teaching modes)\n" + ("\n".join(lines) if lines else "(none)"))
+        # the learner's folders on Home and the upload dates, so "everything in the French folder from this week"
+        # can be resolved; top-level books first, then by folder, oldest upload first
         srcs = []
-        base = ws.root / "sources"
-        if base.is_dir():
-            for f in sorted(base.glob("*/source.json")):
-                with contextlib.suppress(ValueError, OSError):
-                    m = json.loads(f.read_text())
-                    srcs.append(f"- {m.get('id')}: {m.get('title')} ({m.get('pages') or '?'} pages, {m.get('status')})")
+        metas = sorted(srcmod.all_meta(ws), key=lambda m: (str(m.get("folder") or ""), str(m.get("added") or ""),
+                                                             str(m.get("id"))))  # fmt: skip
+        for m in metas:
+            line = f"- {m.get('id')}: {m.get('title')} ({m.get('pages') or '?'} pages, {m.get('status')})"
+            if m.get("folder"):
+                line += f" · folder: {m['folder']}"
+            if m.get("added"):
+                line += f" · uploaded {str(m['added'])[:10]}"
+            srcs.append(line)
         parts.append("## Sources in this project\n" + ("\n".join(srcs) if srcs else "(none yet)"))
         got = ws.read("PROJECT.md")
         if got:
@@ -930,6 +937,8 @@ class Tutor:
             with contextlib.suppress(Exception):
                 title = json.loads(ws.read(f"sources/{book}/source.json")[0]).get("title") or book
             parts.append(planmod.intake_note(study["intake"], book, title, has_guide))
+        # last, so the parts above stay cacheable: the date, for "this week" against the upload dates
+        parts.append(f"## Today\n{datetime.now(UTC).strftime('%Y-%m-%d (%A)')}, UTC.")
         return parts
 
     async def _on_screen(self, ws, vs: dict | None) -> str | None:

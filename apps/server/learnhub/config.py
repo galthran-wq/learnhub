@@ -82,6 +82,7 @@ class Settings(BaseSettings):
     guide_chunk_tokens: int = 40_000  # the most book text in one call; longer chapters split at sections
     guide_figures: bool = True  # include up to ~15 figure pages per book as images
     guide_auto: bool = True  # build the guide when a book finishes processing
+    guide_min_pages: int = 20  # shorter PDFs (a handout) get no automatic guide and no automatic intake
     tutor_intake: bool = True  # the intake on the first chat about a book with no recorded goals
     # seconds a client tool waits for the learner's device to come back (an iPad app in the background), once per turn
     tutor_device_grace: float = 45.0

@@ -55,6 +55,7 @@ def settings(tmp_path) -> Settings:
         openrouter_api_key="",
         venice_api_key="",
         tutor_device_grace=0.0,  # an absent device fails at once; test_reconnect.py turns the grace period on
+        guide_min_pages=0,  # the test books are a few pages long; test_book_folders.py checks the threshold
     )
 
 

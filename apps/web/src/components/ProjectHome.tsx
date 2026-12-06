@@ -1,16 +1,17 @@
 // Project home (ui-v4, Goodnotes style): the project's name as a menu, one "+ New", a "Continue reading" card, then
-// books with rendered covers, notes (folders and note cards), maps and collections. Every item has a ⋯ menu:
+// books (folders and covers), notes (folders and note cards), maps and collections. Every item has a ⋯ menu:
 // Open beside, Rename, Move, Delete (with Undo).
 import { shell } from "@/lib/host";
 import { native } from "@/lib/nativeBridge";
 import { pageLabel } from "@/lib/labels";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertCircle, ArrowRight, BookOpen, ChevronDown, ChevronRight, Columns2, Ellipsis, FolderInput, FolderPlus, LayoutGrid, Library, LogOut, Pencil, Plus, Settings, Sparkles, SquarePen, Trash2, Waypoints } from "lucide-react";
 import { api, type SourceInfo } from "@/lib/api";
 import { chat, loadChats, openChat, setChatOpen } from "@/lib/chat";
 import { coverFor } from "@/lib/covers";
 import { coarse } from "@/lib/host";
-import { bookPaths, deleteWithUndo, notePaths, renameBook, renameMap, renameNote, renameProject, trash } from "@/lib/manage";
+import { bookFolders, bookPaths, createBookFolder, deleteBookFolder, deleteWithUndo, moveBook, notePaths, renameBook, renameBookFolder, renameMap, renameNote, renameProject, trash } from "@/lib/manage";
+import { useFileChanges } from "@/lib/data";
 import { mapTitleFromPath, newMapText } from "@/lib/maps";
 import { createFolder, createNote, moveNote } from "@/lib/noteOps";
 import type { NoteEntry } from "@/lib/notes";
@@ -42,6 +43,18 @@ function reviewing(s: SourceInfo): string | null {
   return null;
 }
 
+/** The drag type of a book card dragged onto a book folder. */
+const BOOK_DRAG = "application/x-lh-book";
+
+/** The book folders (sources/folders.json plus the folders books are in), kept fresh. */
+function useBookFolders(project: string, sources: SourceInfo[] | null) {
+  const [folders, setFolders] = useState<string[] | null>(null);
+  const reload = useCallback(() => { bookFolders(project).then(setFolders).catch(() => setFolders([])); }, [project]);
+  useEffect(() => { reload(); }, [reload, sources]);
+  useFileChanges(project, (p) => p === "sources/folders.json", reload);
+  return { folders, reload };
+}
+
 const folderOf = (path: string) => path.split("/").slice(1, -1).join("/");
 const parentOf = (f: string) => f.split("/").slice(0, -1).join("/");
 
@@ -54,6 +67,10 @@ export function ProjectHome({ pane, onOpen }: { pane?: Pane; onOpen?: (v: View) 
   const file = useRef<HTMLInputElement>(null);
   const [uploads, setUploads] = useState<{ name: string; progress: number; error?: string }[]>([]);
   const [folder, setFolder] = useState("");
+  const [bookFolder, setBookFolder] = useState(""); // the book folder open in Books ("" = the top level)
+  const { folders: bookFolderList, reload: reloadBookFolders } = useBookFolders(d.project, d.sources);
+  const [dropOn, setDropOn] = useState<string | null>(null); // the folder (or "" = Books) a dragged book is over
+  useEffect(() => { if (bookFolder && bookFolderList && !bookFolderList.includes(bookFolder)) setBookFolder(""); }, [bookFolder, bookFolderList]);
   const tn = useTutorNotes(d.project);
   const [memOpen, setMemOpen] = useState(false);
 
@@ -61,7 +78,7 @@ export function ProjectHome({ pane, onOpen }: { pane?: Pane; onOpen?: (v: View) 
     for (const f of [...(files ?? [])]) {
       setUploads((u) => [...u, { name: f.name, progress: 0 }]);
       try {
-        const s = await api.upload(d.project, f, (p) => setUploads((u) => u.map((x) => (x.name === f.name ? { ...x, progress: p } : x))));
+        const s = await api.upload(d.project, f, (p) => setUploads((u) => u.map((x) => (x.name === f.name ? { ...x, progress: p } : x))), bookFolder || undefined);
         setUploads((u) => u.filter((x) => x.name !== f.name));
         if (s.existing) toast(`${s.title} is already in this project`);
         d.reloadSources();
@@ -81,9 +98,31 @@ export function ProjectHome({ pane, onOpen }: { pane?: Pane; onOpen?: (v: View) 
     open({ kind: "map", path });
   };
   const newFolder = async () => {
-    const name = await prompt({ title: "New folder", placeholder: "Folder name", ok: "Create" });
+    const name = await prompt({ title: "New note folder", placeholder: "Folder name", ok: "Create" });
     if (name) await createFolder(d.project, folder ? `${folder}/${name.replace(/\//g, "-")}` : name.replace(/\//g, "-"));
   };
+  const newBookFolder = async (): Promise<string | null> => {
+    const name = await prompt({ title: "New book folder", placeholder: "Folder name, e.g. French", ok: "Create" });
+    if (!name) return null;
+    try { const r = await createBookFolder(d.project, name); reloadBookFolders(); return r.name; }
+    catch (e) { toast(`Could not create the folder: ${(e as Error).message}`); return null; }
+  };
+  const toBookFolder = async (s: SourceInfo, f: string) => {
+    if ((s.folder ?? "") === f) return;
+    try { await moveBook(d.project, s.id, f); d.reloadSources(); reloadBookFolders(); toast(f ? `Moved to ${f}` : "Moved out of the folder"); }
+    catch (e) { toast(`Could not move: ${(e as Error).message}`); }
+  };
+  /** Drop targets for a dragged book card: a folder card, or the "Books" crumb (back to the top level). */
+  const dropTarget = (f: string) => ({
+    onDragOver: (e: React.DragEvent) => { if (e.dataTransfer.types.includes(BOOK_DRAG)) { e.preventDefault(); e.dataTransfer.dropEffect = "move"; setDropOn(f); } },
+    onDragLeave: () => setDropOn((cur) => (cur === f ? null : cur)),
+    onDrop: (e: React.DragEvent) => {
+      const id = e.dataTransfer.getData(BOOK_DRAG);
+      setDropOn(null);
+      const s = d.sources?.find((x) => x.id === id);
+      if (s) { e.preventDefault(); void toBookFolder(s, f); }
+    },
+  });
   const closeTabsOf = (match: (v: View) => boolean) => { for (const t of ws.get().layout.tabs) if (match(t.view)) closeTab(t.id); };
 
   const continueId = lastRead(d.project);
@@ -96,7 +135,25 @@ export function ProjectHome({ pane, onOpen }: { pane?: Pane; onOpen?: (v: View) 
     { label: "Open beside", icon: <Columns2 />, id: "open-beside", onSelect: () => beside({ kind: "source", source: s.id, page: lastPage(d.project, s.id) ?? undefined }) },
     { label: "Rename", icon: <Pencil />, id: "rename", onSelect: async () => { const t = await prompt({ title: "Rename book", value: s.title }); if (t && t !== s.title) { try { await renameBook(d.project, s.id, t); d.reloadSources(); } catch (e) { toast(`Could not rename: ${(e as Error).message}`); } } } },
     "-",
+    { heading: "Move to folder" },
+    ...(bookFolderList ?? []).filter((f) => f !== s.folder).map((f) => ({ label: f, icon: <FolderInput />, id: `book-move-to-${f}`, onSelect: () => void toBookFolder(s, f) })),
+    ...(s.folder ? [{ label: "Top level", sub: "Out of the folder", icon: <FolderInput />, id: "book-move-to-root", onSelect: () => void toBookFolder(s, "") }] : []),
+    { label: "New folder…", icon: <FolderPlus />, id: "book-move-to-new", onSelect: async () => { const f = await newBookFolder(); if (f) await toBookFolder(s, f); } },
+    "-",
     { label: "Delete", icon: <Trash2 />, danger: true, id: "delete", onSelect: () => void deleteWithUndo(d.project, bookPaths(s.id), s.title, () => { closeTabsOf((v) => v.kind === "source" && v.source === s.id); d.reloadSources(); }) },
+  ];
+  const bookFolderMenu = (f: string, count: number): MenuItem[] => [
+    { label: "Open", icon: <FolderInput />, id: "open", onSelect: () => setBookFolder(f) },
+    { label: "Rename", icon: <Pencil />, id: "rename", onSelect: async () => {
+      const t = await prompt({ title: "Rename folder", value: f });
+      if (!t || t === f) return;
+      try { const r = await renameBookFolder(d.project, f, t); if (bookFolder === f) setBookFolder(r.name); d.reloadSources(); reloadBookFolders(); }
+      catch (e) { toast(`Could not rename: ${(e as Error).message}`); }
+    } },
+    "-",
+    { label: count ? "Delete (move its books out first)" : "Delete", icon: <Trash2 />, danger: true, disabled: count > 0, id: "delete", onSelect: () => {
+      deleteBookFolder(d.project, f).then(() => { reloadBookFolders(); toast(`Deleted the folder “${f}”`); }).catch((e) => toast((e as Error).message));
+    } },
   ];
   const noteMenu = (n: NoteEntry): MenuItem[] => {
     const cur = folderOf(n.path);
@@ -131,8 +188,12 @@ export function ProjectHome({ pane, onOpen }: { pane?: Pane; onOpen?: (v: View) 
     { label: "Add book", sub: "Upload a PDF", icon: <BookOpen />, id: "add-book", onSelect: () => file.current?.click() },
     { label: "New note", icon: <SquarePen />, id: "new-note", onSelect: () => void newNote() },
     { label: "New map", icon: <Waypoints />, id: "new-map", onSelect: () => void newMap() },
-    { label: "New folder", icon: <FolderPlus />, id: "new-folder", onSelect: () => void newFolder() },
+    { label: "New book folder", icon: <FolderPlus />, id: "new-book-folder", onSelect: () => void newBookFolder() },
+    { label: "New note folder", icon: <FolderPlus />, id: "new-folder", onSelect: () => void newFolder() },
   ];
+  const booksHere = (d.sources ?? []).filter((s) => (s.folder ?? "") === bookFolder);
+  if (bookFolder) booksHere.sort((a, b) => (b.added ?? "").localeCompare(a.added ?? "")); // a folder: newest first
+  const bookFoldersHere = bookFolder ? [] : (bookFolderList ?? []);
 
   return (
     <div className="h-full overflow-auto bg-[#fbfaf8]" id="project-home">
@@ -146,10 +207,26 @@ export function ProjectHome({ pane, onOpen }: { pane?: Pane; onOpen?: (v: View) 
 
         {cont && <ContinueCard s={cont} onOpen={() => open({ kind: "source", source: cont.id, page: lastPage(d.project, cont.id) ?? undefined })} />}
 
-        <SecHead title="Books" count={d.sources?.length} />
+        <SecHead title={bookFolder ? <span className="flex items-center gap-1.5"><button {...dropTarget("")} className={cn("rounded-md font-semibold text-stone-500 hover:text-stone-900", dropOn === "" && "bg-accent-soft text-accent", coarse && "-my-2 min-h-11 px-1")} data-book-crumb-up onClick={() => setBookFolder("")}>Books</button><ChevronRight className="size-4 text-stone-500" /><span data-book-folder-title>{bookFolder}</span></span> : "Books"}
+          count={bookFolder ? booksHere.length : d.sources?.length} />
         {d.sources === null ? <Spinner /> : (
           <Grid>
-            {d.sources.map((s) => {
+            {bookFoldersHere.map((f) => {
+              const n = d.sources!.filter((s) => s.folder === f).length;
+              return (
+                <Item key={`folder:${f}`} data={{ "data-book-folder": f, ...(dropOn === f ? { "data-drop": "" } : {}) }} dnd={dropTarget(f)} name={f} sub="Folder" menu={bookFolderMenu(f, n)} onOpen={() => setBookFolder(f)} bare>
+                  <div className="flex aspect-[3/4] items-end">
+                    <div className={cn("relative aspect-[5/4] w-full rounded-[2px_8px_8px_8px]", dropOn === f && "ring-2 ring-accent ring-offset-2")}>
+                      <div className="absolute left-0 top-0 h-[14%] w-2/5 rounded-t-md bg-[#d6cfc2]" />
+                      <div className="absolute inset-x-0 bottom-0 top-[10%] rounded-[2px_8px_8px_8px] bg-gradient-to-b from-[#e9e1d2] to-[#ddd3c1] shadow-[var(--sh-sm)]" />
+                      <BookOpen className="absolute bottom-3 right-3 size-4 text-stone-500" />
+                      <span className="absolute bottom-2.5 left-3 text-meta text-stone-700" data-book-count>{n} book{n === 1 ? "" : "s"}</span>
+                    </div>
+                  </div>
+                </Item>
+              );
+            })}
+            {booksHere.map((s) => {
               const lp = lastPage(d.project, s.id);
               const pct = lp && s.pages ? Math.round((lp / s.pages) * 100) : 0;
               return (
@@ -157,6 +234,7 @@ export function ProjectHome({ pane, onOpen }: { pane?: Pane; onOpen?: (v: View) 
                   sub={s.status === "processing" ? "Preparing…" : s.status === "error" ? "Could not read this PDF" : lp ? `p. ${pageLabel(s.id, lp)} · ${pct}%` : `${s.pages ?? "?"} pages`}
                   note={reviewing(s)}
                   menu={s.status === "processing" ? undefined : bookMenu(s)}
+                  dnd={s.status === "processing" ? undefined : { draggable: true, onDragStart: (e) => { e.dataTransfer.setData(BOOK_DRAG, s.id); e.dataTransfer.effectAllowed = "move"; }, onDragEnd: () => setDropOn(null) }}
                   onOpen={() => open({ kind: "source", source: s.id, page: lp ?? undefined })}>
                   <Cover s={s} progress={pct} />
                 </Item>
@@ -175,7 +253,7 @@ export function ProjectHome({ pane, onOpen }: { pane?: Pane; onOpen?: (v: View) 
             <button id="upload-btn" onClick={() => file.current?.click()} className="group min-w-0 text-left">
               <div className="flex aspect-[3/4] items-center justify-center rounded-md border-[1.5px] border-dashed border-stone-300 text-stone-500 transition-colors group-hover:border-accent group-hover:text-accent"><Plus className="size-6" /></div>
               <div className="mt-2.5 text-ui font-medium">Add book</div>
-              <div className="text-meta text-stone-500">PDF</div>
+              <div className="text-meta text-stone-500">{bookFolder ? `PDF, in ${bookFolder}` : "PDF"}</div>
             </button>
           </Grid>
         )}
@@ -281,9 +359,9 @@ function SecHead({ title, count, action }: { title: React.ReactNode; count?: num
 const Grid = ({ children }: { children: React.ReactNode }) => <div className="mb-11 grid grid-cols-[repeat(auto-fill,minmax(150px,1fr))] items-start gap-x-6 gap-y-7">{children}</div>;
 
 /** A card on Home: a thumbnail (cover, note page, folder, map), the name, a subline and the ⋯ menu. */
-function Item({ name, sub, note, menu, onOpen, children, data, bare }: { name: string; sub: string; note?: string | null; menu?: MenuItem[]; onOpen: () => void; children: React.ReactNode; data?: Record<string, string>; bare?: boolean }) {
+function Item({ name, sub, note, menu, onOpen, children, data, bare, dnd }: { name: string; sub: string; note?: string | null; menu?: MenuItem[]; onOpen: () => void; children: React.ReactNode; data?: Record<string, string>; bare?: boolean; dnd?: React.HTMLAttributes<HTMLDivElement> & { draggable?: boolean } }) {
   return (
-    <div className="group relative min-w-0" {...data}>
+    <div className="group relative min-w-0" {...data} {...dnd}>
       <button className="block w-full text-left" onClick={onOpen} aria-label={name}>
         <div className={cn("relative aspect-[3/4] overflow-hidden transition-[transform,box-shadow] duration-150 group-hover:-translate-y-0.5", bare ? "" : "rounded-md bg-white shadow-[var(--sh-sm)] group-hover:shadow-[var(--sh)]")}>{children}</div>
         <div className="mt-2.5 truncate pr-7 text-ui font-medium text-stone-900">{name}</div>

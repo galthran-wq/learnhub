@@ -2,8 +2,10 @@
 
 `sources/<id>/source.json`:
   {v, id, title, filename, sha256, size, blob, status: processing|ready|error, added,
-   pages?, sizes? [[w, h], …] (display page size in pt), toc? [{title, page, level}], error?}
+   pages?, sizes? [[w, h], …] (display page size in pt), toc? [{title, page, level}], error?, folder?}
 `sources/<id>/pages/0001.txt …`: canonical page text, one file per physical page (1-based).
+`sources/folders.json`: {v, folders: [name, …]}, the book folders on Home. A book's own folder is `folder` in its
+source.json; this list keeps folders that have no books yet. Files never move.
 """
 
 from __future__ import annotations
@@ -66,6 +68,62 @@ def extract(pdf_path: Path) -> dict:
 
 def source_json(d: dict) -> bytes:
     return (json.dumps(d, ensure_ascii=False, indent=1) + "\n").encode()
+
+
+FOLDERS = "sources/folders.json"
+
+
+def clean_folder(name: str | None) -> str:
+    """A book folder's name: one level (no "/"), whitespace collapsed, at most 80 characters; "" = no folder."""
+    name = " ".join(_CTRL.sub("", name or "").replace("/", "-").split())
+    if len(name) > 80:
+        raise ValueError("a folder name is at most 80 characters")
+    return name
+
+
+def all_meta(ws) -> list[dict]:
+    """Every source.json in the project, by id."""
+    out = []
+    base = ws.root / "sources"
+    if base.is_dir():
+        for f in sorted(base.glob("*/source.json")):
+            try:
+                meta = json.loads(f.read_text())
+            except (OSError, ValueError):
+                continue
+            if isinstance(meta, dict):
+                out.append(meta)
+    return out
+
+
+def listed_folders(ws) -> list[str]:
+    """The names in folders.json (folders made on Home, kept while they have no books)."""
+    got = ws.read(FOLDERS)
+    if not got:
+        return []
+    try:
+        names = json.loads(got[0]).get("folders") or []
+    except (ValueError, AttributeError):
+        return []
+    return [f for f in names if isinstance(f, str) and f]
+
+
+def read_folders(ws) -> list[str]:
+    """Every book folder: the ones in folders.json and the ones books are in, sorted by name."""
+    names = set(listed_folders(ws))
+    names.update(m["folder"] for m in all_meta(ws) if isinstance(m.get("folder"), str) and m["folder"])
+    return sorted(names, key=str.casefold)
+
+
+def folders_json(names: list[str] | set[str]) -> bytes:
+    body = {"v": 1, "folders": sorted(set(names), key=str.casefold)}
+    return (json.dumps(body, ensure_ascii=False, indent=1) + "\n").encode()
+
+
+def is_short(meta: dict, min_pages: int) -> bool:
+    """A handout rather than a book: fewer pages than `guide_min_pages` (no automatic guide or intake)."""
+    pages = meta.get("pages")
+    return isinstance(pages, int) and pages < min_pages
 
 
 async def process(ws, source_id: str, pdf_path: Path, emit, cleanup: bool = True, on_ready=None) -> None:

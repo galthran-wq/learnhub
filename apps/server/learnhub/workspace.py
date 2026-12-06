@@ -657,14 +657,21 @@ class Workspace:
 
     async def write_commit(self, path: str, data: bytes, message: str) -> dict | None:
         """Write one file as its own `you: …` commit now (renaming a project or a book)."""
-        check_path(path)
+        return await self.write_commit_files({path: data}, message)
+
+    async def write_commit_files(self, files: dict[str, bytes], message: str) -> dict | None:
+        """Write these files as one `you: …` commit now (moving books between folders, renaming a folder)."""
+        for path in files:
+            check_path(path)
         await self.flush()
         async with self.lock:
-            self._busy([path])
-            atomic_write(self.abspath(path), data)
-            self._sha_cache.pop(path, None)
-            info = await self._commit_paths([path], message)
-        await self.emit("file_changed", {"path": path, "sha": self.sha(path), "by": "you"})
+            self._busy(list(files))
+            for path, data in files.items():
+                atomic_write(self.abspath(path), data)
+                self._sha_cache.pop(path, None)
+            info = await self._commit_paths(list(files), message)
+        for path in files:
+            await self.emit("file_changed", {"path": path, "sha": self.sha(path), "by": "you"})
         return info
 
 

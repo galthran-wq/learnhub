@@ -39,6 +39,8 @@ export interface SourceInfo {
   v: number; id: string; title: string; filename?: string; sha256: string; size?: number; blob: string;
   status: "processing" | "ready" | "error"; added?: string; pages?: number; sizes?: [number, number][];
   toc?: { title: string; page: number | null; level: number }[]; error?: string; existing?: boolean;
+  /** The book's folder on Home (absent = the top level). */
+  folder?: string;
   /** The book guide (decision 0024): the tutor's review of the whole book, chapter by chapter. */
   guide?: GuideStatus;
 }
@@ -105,7 +107,7 @@ export const api = {
   /** Build the book guide again (rebuild) or finish an unfinished one; progress comes as `guide_progress`. */
   async buildGuide(p: string, id: string, rebuild = true) { return json<GuideStatus>(await req("POST", `/api/p/${encodeURIComponent(p)}/sources/${encodeURIComponent(id)}/guide`, { json: { rebuild } })); },
   async source(p: string, id: string) { return json<SourceInfo>(await req("GET", `/api/p/${encodeURIComponent(p)}/sources/${encodeURIComponent(id)}`)); },
-  upload(p: string, file: File, onProgress?: (f: number) => void): Promise<SourceInfo> {
+  upload(p: string, file: File, onProgress?: (f: number) => void, folder?: string): Promise<SourceInfo> {
     // XHR for upload progress (fetch has no upload progress events)
     return new Promise((resolve, reject) => {
       const x = new XMLHttpRequest();
@@ -119,6 +121,7 @@ export const api = {
       x.onerror = () => reject(new ApiError(0, "network error"));
       const fd = new FormData();
       fd.append("file", file);
+      if (folder) fd.append("folder", folder);
       x.send(fd);
     });
   },

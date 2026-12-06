@@ -14,6 +14,7 @@ short book-specific intake) or "project" (ask the project-level questions too).
 
 from __future__ import annotations
 
+import json
 import re
 
 from . import memory
@@ -45,8 +46,16 @@ def book_goal_recorded(ws, source: str) -> bool:
     return ws.read(plan_path(source)) is not None or bool(memory.goals_for(ws, source))
 
 
-def intake_needed(ws, source: str | None) -> str | None:
-    if not source or ws.read(f"sources/{source}/source.json") is None:
+def intake_needed(ws, source: str | None, min_pages: int = 0) -> str | None:
+    """`min_pages`: a shorter source (a handout, not a book) never needs an intake on its own; `/plan` still runs."""
+    got = ws.read(f"sources/{source}/source.json") if source else None
+    if got is None:
+        return None
+    try:
+        pages = json.loads(got[0]).get("pages")
+    except (ValueError, AttributeError):
+        pages = None
+    if isinstance(pages, int) and pages < min_pages:
         return None
     if book_goal_recorded(ws, source):
         return None

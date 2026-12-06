@@ -84,6 +84,17 @@ class TitleIn(BaseModel):
     title: str = Field(min_length=1, max_length=200)
 
 
+class SourcePatch(BaseModel):
+    """Rename a book and/or move it to a folder ("" or null = the top level)."""
+
+    title: str | None = Field(default=None, min_length=1, max_length=200)
+    folder: str | None = Field(default=None, max_length=200)
+
+
+class FolderIn(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+
+
 class GuideIn(BaseModel):
     rebuild: bool = True  # False: resume an unfinished guide instead of starting over
 
@@ -132,8 +143,12 @@ class State:
 
     async def on_source_ready(self, ws: Workspace, source_id: str) -> None:
         """A book finished processing: the tutor reviews it once (the book guide, decision 0024)."""
-        if self.s.guide_auto and self.tutor.guides.configured:
-            await self.tutor.guides.start(ws, source_id)
+        if not (self.s.guide_auto and self.tutor.guides.configured):
+            return
+        got = ws.read(f"sources/{source_id}/source.json")
+        if got and src.is_short(json.loads(got[0]), self.s.guide_min_pages):
+            return  # a handout, not a book: no review unless asked for (⌘K "Rebuild book guide")
+        await self.tutor.guides.start(ws, source_id)
 
     async def ensure_blobs(self) -> None:
         if not self.blobs_ready:
@@ -484,9 +499,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         file: UploadFile = File(...),
         title: str | None = Form(None),
         id: str | None = Form(None),
+        folder: str | None = Form(None),
         _: Session = auth,
     ):
         ws = ws_of(project)
+        folder = folder_name(folder)  # uploaded while a book folder is open on Home: the book goes in it
         tmp = s.data_dir / "tmp" / f"upload-{secrets.token_hex(8)}.pdf"
         h, size, limit = hashlib.sha256(), 0, s.max_upload_mb * 1024 * 1024
         try:
@@ -528,6 +545,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             }  # fmt: skip
             if not (title or "").strip():
                 meta["title_from"] = "filename"  # replaced by the PDF's Title metadata if it has one
+            if folder:
+                meta["folder"] = folder
             sj = f"sources/{sid}/source.json"
             await ws.write_many({sj: src.source_json(meta)}, f"add source {sid}", group=f"sources/{sid}")
             await st.hub.broadcast(project, "file_changed", {"path": sj, "sha": ws.sha(sj), "by": "you"})
@@ -564,25 +583,113 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(404, "no such source")
         return Response(got[0], media_type="application/json", headers={"ETag": f'"{got[1]}"'})
 
+    def folder_name(name: str | None) -> str:
+        try:
+            return src.clean_folder(name)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+
     @app.patch("/api/p/{project}/sources/{source_id}")
-    async def rename_source(project: str, source_id: str, body: TitleIn, _: Session = auth):
+    async def patch_source(project: str, source_id: str, body: SourcePatch, _: Session = auth):
+        """Rename a book (`title`) and/or move it to a folder (`folder`; "" or null = the top level). The file stays
+        where it is: the folder is a field in source.json, and a new folder name is added to sources/folders.json."""
         ws = ws_of(project)
         sj = f"sources/{source_id}/source.json"
         got = ws.read(sj) if PROJECT_ID.match(source_id) else None
         if got is None:
             raise HTTPException(404, "no such source")
-        title = " ".join(body.title.split())
-        if not title:
-            raise HTTPException(400, "empty title")
         meta = json.loads(got[0])
-        meta["title"] = title
-        meta.pop("title_from", None)  # yours now: extraction won't put the PDF's own title over it
+        files: dict[str, bytes] = {}
+        what = []
+        if "title" in body.model_fields_set:
+            title = " ".join((body.title or "").split())
+            if not title:
+                raise HTTPException(400, "empty title")
+            meta["title"] = title
+            meta.pop("title_from", None)  # yours now: extraction won't put the PDF's own title over it
+            what.append(f"renamed book {source_id} to {title}")
+        if "folder" in body.model_fields_set:
+            if meta.get("status") == "processing":
+                raise HTTPException(409, "the book is still being processed; try again when it is ready")
+            folder = folder_name(body.folder)
+            if folder:
+                meta["folder"] = folder
+                listed = src.listed_folders(ws)
+                if folder not in listed:
+                    files[src.FOLDERS] = src.folders_json([*listed, folder])
+                what.append(f"moved book {source_id} to {folder}")
+            else:
+                meta.pop("folder", None)
+                what.append(f"moved book {source_id} out of its folder")
+        if not what:
+            raise HTTPException(400, "nothing to change: send title and/or folder")
+        files[sj] = src.source_json(meta)
         try:
-            await ws.write_commit(sj, src.source_json(meta), f"you: renamed book {source_id} to {title}")
+            await ws.write_commit_files(files, "you: " + "; ".join(what))
         except RecordError as e:
             raise HTTPException(e.status, e.message) from e
         meta.pop("sizes", None)
         return meta
+
+    # --- book folders on Home (a `folder` field in source.json; sources/folders.json keeps empty ones) ------------
+    @app.get("/api/p/{project}/book-folders")
+    def list_book_folders(project: str, _: Session = auth):
+        return {"folders": src.read_folders(ws_of(project))}
+
+    @app.post("/api/p/{project}/book-folders", status_code=201)
+    async def create_book_folder(project: str, body: FolderIn, _: Session = auth):
+        ws = ws_of(project)
+        name = folder_name(body.name)
+        if not name:
+            raise HTTPException(400, "empty folder name")
+        listed = src.listed_folders(ws)
+        if name not in listed:
+            try:
+                await ws.write_commit(src.FOLDERS, src.folders_json([*listed, name]), f"you: new book folder {name}")
+            except RecordError as e:
+                raise HTTPException(e.status, e.message) from e
+        return {"name": name, "folders": src.read_folders(ws)}
+
+    @app.patch("/api/p/{project}/book-folders/{name}")
+    async def rename_book_folder(project: str, name: str, body: FolderIn, _: Session = auth):
+        """Rename a folder: every book in it and folders.json change in one commit."""
+        ws = ws_of(project)
+        new = folder_name(body.name)
+        if not new:
+            raise HTTPException(400, "empty folder name")
+        existing = src.read_folders(ws)
+        if name not in existing:
+            raise HTTPException(404, "no such folder")
+        if new == name:
+            return {"name": new, "folders": existing}
+        if new in existing:
+            raise HTTPException(409, f"there is already a folder {new}")
+        files = {src.FOLDERS: src.folders_json([new if f == name else f for f in src.listed_folders(ws)] + [new])}
+        for meta in src.all_meta(ws):
+            if meta.get("folder") == name and PROJECT_ID.match(str(meta.get("id"))):
+                meta["folder"] = new
+                files[f"sources/{meta['id']}/source.json"] = src.source_json(meta)
+        try:
+            await ws.write_commit_files(files, f"you: renamed book folder {name} to {new}")
+        except RecordError as e:
+            raise HTTPException(e.status, e.message) from e
+        return {"name": new, "folders": src.read_folders(ws)}
+
+    @app.delete("/api/p/{project}/book-folders/{name}")
+    async def delete_book_folder(project: str, name: str, _: Session = auth):
+        """Delete an empty folder (move its books out first)."""
+        ws = ws_of(project)
+        if name not in src.read_folders(ws):
+            raise HTTPException(404, "no such folder")
+        if any(m.get("folder") == name for m in src.all_meta(ws)):
+            raise HTTPException(409, "the folder has books; move them out first")
+        listed = src.listed_folders(ws)
+        try:
+            await ws.write_commit(src.FOLDERS, src.folders_json([f for f in listed if f != name]),
+                                  f"you: deleted book folder {name}")  # fmt: skip
+        except RecordError as e:
+            raise HTTPException(e.status, e.message) from e
+        return Response(status_code=204)
 
     @app.get("/api/blobs/{sha}")
     async def get_blob(sha: str, request: Request, _: Session = auth):

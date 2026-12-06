@@ -40,6 +40,25 @@ export function notePaths(path: string) {
 export async function renameBook(project: string, id: string, title: string) {
   await call("PATCH", `${P(project)}/sources/${encodeURIComponent(id)}`, { title });
 }
+// Book folders on Home: a `folder` field in source.json (files never move); sources/folders.json keeps empty ones.
+/** Move a book into a folder ("" = the top level). */
+export async function moveBook(project: string, id: string, folder: string) {
+  await call("PATCH", `${P(project)}/sources/${encodeURIComponent(id)}`, { folder: folder || null });
+}
+export async function bookFolders(project: string) {
+  const r = await fetch(`${P(project)}/book-folders`, { credentials: "same-origin" });
+  if (!r.ok) throw new ApiError(r.status, `book folders: ${r.status}`);
+  return ((await r.json()) as { folders: string[] }).folders;
+}
+export const createBookFolder = (project: string, name: string) => call<{ name: string; folders: string[] }>("POST", `${P(project)}/book-folders`, { name });
+export const renameBookFolder = (project: string, name: string, to: string) => call<{ name: string; folders: string[] }>("PATCH", `${P(project)}/book-folders/${encodeURIComponent(name)}`, { name: to });
+export async function deleteBookFolder(project: string, name: string) {
+  const r = await fetch(`${P(project)}/book-folders/${encodeURIComponent(name)}`, { method: "DELETE", credentials: "same-origin", headers: { "X-Device": device } });
+  if (r.ok) return;
+  let msg = `could not delete (${r.status})`;
+  try { const d = await r.json(); if (typeof d?.detail === "string") msg = d.detail; } catch { /* not json */ }
+  throw new ApiError(r.status, msg);
+}
 export async function renameProject(project: string, title: string) {
   await call("PATCH", `/api/projects/${encodeURIComponent(project)}`, { title });
 }
