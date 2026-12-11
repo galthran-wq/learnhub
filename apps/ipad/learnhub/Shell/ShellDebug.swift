@@ -18,7 +18,8 @@ import WebKit
 ///   ink SEQ pinch P SCALE    the reader zooms about the pane's centre, as the shell's pinch does
 ///   ink SEQ tool NAME        pen | highlighter | eraser | lasso | select (also tells the strip)
 ///   ink SEQ move P I DX DY   moves stroke I of the pane's canvas (the model change of a lasso drag)
-///   ink SEQ clear P          erases every stroke laid out in the pane
+///   ink SEQ clear P          erases every stroke laid out in the pane (through its layers)
+///   ink SEQ wipe P           the canvas drawing set to an empty one (a stale PencilKit commit); the split decides
 ///   ink SEQ flush            queues every layer now and waits for the PNGs
 ///   ink SEQ undo|redo        the strip's undo / redo
 ///   ink SEQ pinchstep P begin|change|end S  one step of a held pinch about the pane's centre (nothing commits until end)
@@ -311,10 +312,17 @@ extension ShellViewController: UITextFieldDelegate {
                     pane.refreshRender()
             after(0.3) { done(["moved": i]) }
         case "clear":
+            // through the layers (an empty canvas drawing with the pen is refused: the pen never removes ink)
+            guard let pane = findPane(arg(1)) else { return done(["error": "no pane"]) }
+            for l in pane.currentLayers() where !l.isEmpty { l.set(PKDrawing(), from: nil) }
+            pane.assemble()
+            after(0.3) { done(["strokes": pane.canvas.drawing.strokes.count]) }
+        case "wipe":
+            // the canvas's drawing replaced by an empty one, as PencilKit does when it ends a stroke it lost track of
+            // on a drawing held from before the last assembly; the split decides what the layers keep
             guard let pane = findPane(arg(1)) else { return done(["error": "no pane"]) }
             pane.canvas.drawing = PKDrawing()
-            pane.refreshRender()
-            after(0.3) { done(["strokes": 0]) }
+            after(0.5) { done(["canvasStrokes": pane.canvas.drawing.strokes.count, "refused": pane.refusedSplits]) }
         case "undo", "redo":
             ink.undo(p[0])
             after(0.3) { done(["undo": self.ink.undoDepth.0, "redo": self.ink.undoDepth.1]) }
@@ -378,7 +386,7 @@ extension ShellViewController: UITextFieldDelegate {
                                     "pencilFiltered": ink.pencilFilteredCount, "scribbleOff": ink.scribbleOff, "lasso": pane.lassoOwns,
                                     "syncCount": pane.syncCount, "assembles": pane.assembleCount, "rescales": pane.rescaleCount, "lastApplyDelay": pane.lastApplyDelay,
                                     "shift": [Double(pane.shift.x), Double(pane.shift.y)], "gestureScale": Double(pane.gestureScale),
-                                    "occluders": ink.occluders.count, "recognizerEnabled": pane.drawingRecognizer.isEnabled, "recognizerState": pane.drawingRecognizer.state.rawValue, "occluderRects": ink.occluders.map { self.r($0) }]
+                                    "occluders": ink.occluders.count, "recognizerEnabled": pane.drawingRecognizer.isEnabled, "recognizerState": pane.drawingRecognizer.state.rawValue, "refusedSplits": pane.refusedSplits, "stuckReleases": pane.stuckReleases, "occluderRects": ink.occluders.map { self.r($0) }]
             // the DOM's pages and note in window pt, next to where the ink canvas puts the same layer rects
             var pages: [[String: Any]] = []
             for pg in dom["pages"] as? [[String: Any]] ?? [] {

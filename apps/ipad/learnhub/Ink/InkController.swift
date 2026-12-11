@@ -355,8 +355,9 @@ final class InkController: NSObject, UIGestureRecognizerDelegate, UIPencilIntera
     /// Called from the web view's hit test, before UIKit hands the touch to gesture recognizers: the Pencil goes to the
     /// pane under it (draw / select) or to our tap (anywhere else). Fingers and the pointer aren't affected (the
     /// recognizers involved take only the Pencil).
-    func prepare(at pWeb: CGPoint) {
+    func prepare(at pWeb: CGPoint, event: UIEvent? = nil) {
         guard let host, let webView else { return }
+        if let event, event.type == .touches { releaseStuckGestures(pencilDown: Self.pencilDown(event.allTouches ?? [])) }
         let p = webView.convert(pWeb, to: host)
         let target = paneAt(p)
         for pane in panes.values {
@@ -368,6 +369,27 @@ final class InkController: NSObject, UIGestureRecognizerDelegate, UIPencilIntera
         if pencilSelect.state != .began && pencilSelect.state != .changed { pencilSelect.isEnabled = target != nil && isSelectTool }
         if pencilTap.state == .possible { pencilTap.isEnabled = target == nil || isSelectTool }
     }
+
+    /// Whether a Pencil is on the glass in this touch event: a Pencil touch that has begun earlier and not ended (a
+    /// touch beginning now is a new stroke, so whatever a recognizer still holds from before is stale).
+    static func pencilDown(_ touches: Set<UITouch>, anyInput: Bool = AppConfig.anyInput) -> Bool {
+        touches.contains { ($0.type == .pencil || anyInput) && ($0.phase == .moved || $0.phase == .stationary) }
+    }
+
+    /// A touch is landing and no Pencil is down, yet one of our Pencil recognizers is still in the middle of a gesture:
+    /// its end was lost (seen on the device after closing a note drawn in). An active recognizer on the host holds
+    /// every other gesture in the window back, so fingers neither scrolled nor tapped anywhere, even after a reload of
+    /// the page, until the next Pencil stroke ended it. Cancel it now; the pane shows its layers as they are.
+    func releaseStuckGestures(pencilDown: Bool) {
+        guard !pencilDown else { return }
+        for pane in panes.values where pane.isDrawing { pane.releaseStuckStroke(); stuckReleases += 1 }
+        for g in [pencilSelect, pencilTap] as [UIGestureRecognizer] where g.state == .began || g.state == .changed {
+            g.isEnabled = false
+            g.isEnabled = true
+            stuckReleases += 1
+        }
+    }
+    private(set) var stuckReleases = 0
 
     /// The pane whose ink area holds `p` (host coordinates), not under the web's floating UI.
     func paneAt(_ p: CGPoint) -> PaneInk? {
@@ -450,20 +472,31 @@ final class InkController: NSObject, UIGestureRecognizerDelegate, UIPencilIntera
 
     /// Takes the Pencil away from every WebKit gesture recognizer (tap, selection, loupe, touch events, hover) and its
     /// scroll views, so only our recognizers react to it. WebKit adds recognizers lazily: re-applied on every layout
-    /// and when the keyboard shows.
+    /// and when the keyboard shows. A recognizer in the middle of a touch is left alone until it is done (its touch
+    /// types changed under a Pencil touch, it might never see that touch end and hold WebKit's other gestures back).
     func keepPencilOutOfWebKit() {
         guard let webView else { return }
         let pencil = NSNumber(value: UITouch.TouchType.pencil.rawValue)
         let ours = Set(panes.values.map { ObjectIdentifier($0.drawingRecognizer) })
+        var busy = false
         func walk(_ v: UIView) {
             for g in v.gestureRecognizers ?? [] where !ours.contains(ObjectIdentifier(g)) && g.allowedTouchTypes.contains(pencil) {
+                if g.state != .possible || g.numberOfTouches > 0 { busy = true; continue }
                 g.allowedTouchTypes = g.allowedTouchTypes.filter { $0 != pencil }
                 pencilless.add(g)
             }
             v.subviews.forEach(walk)
         }
         walk(webView)
+        if busy, !pencilRetry {
+            pencilRetry = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+                self?.pencilRetry = false
+                self?.keepPencilOutOfWebKit()
+            }
+        }
     }
+    private var pencilRetry = false
 
     var pencilFilteredCount: Int { pencilless.allObjects.count }
 

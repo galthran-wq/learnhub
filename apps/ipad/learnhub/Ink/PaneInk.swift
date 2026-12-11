@@ -166,12 +166,29 @@ final class PaneInk: NSObject, PKCanvasViewDelegate {
         kvo = []
         for l in currentLayers() { l.unobserve(self) }
         for l in currentLayers() { l.flushIfDirty() }
-        canvas.drawingGestureRecognizer.view?.removeGestureRecognizer(canvas.drawingGestureRecognizer)
+        // a stroke still running (the note closed under the Pencil): end it before its recognizer leaves the host
+        let rec = canvas.drawingGestureRecognizer
+        if rec.state != .possible { rec.isEnabled = false }
+        rec.view?.removeGestureRecognizer(rec)
         container.removeFromSuperview()
     }
 
     var drawingRecognizer: UIGestureRecognizer { canvas.drawingGestureRecognizer }
     var isDrawing: Bool { [.began, .changed].contains(canvas.drawingGestureRecognizer.state) }
+
+    /// The drawing recognizer says a stroke is running but no Pencil is down (its end was lost): every other gesture
+    /// in the window waits behind it, so fingers neither scroll nor tap anywhere, through a reload of the page, until
+    /// the next Pencil stroke ends it. Cancel it and show the layers as they are.
+    func releaseStuckStroke() {
+        let rec = canvas.drawingGestureRecognizer
+        guard [.began, .changed].contains(rec.state) else { return }
+        rec.isEnabled = false
+        rec.isEnabled = true
+        stuckReleases += 1
+        if let p = pending { pending = nil; apply(p, force: false) }
+        assemble()
+    }
+    private(set) var stuckReleases = 0
 
     // MARK: layout
 
@@ -187,7 +204,7 @@ final class PaneInk: NSObject, PKCanvasViewDelegate {
         pending = r
         pendingTicks = 0
         pendingSince = Date()
-        if let sv = scrollView, matches(sv.contentSize, r.content), !matches(sv.contentSize, report.content) {
+        if !isDrawing, let sv = scrollView, matches(sv.contentSize, r.content), !matches(sv.contentSize, report.content) {
             applyPending()   // WebKit was faster than the message
         } else {
             controller.needTicks()
@@ -197,6 +214,7 @@ final class PaneInk: NSObject, PKCanvasViewDelegate {
     /// Display-link tick while a layout is pending: content size still the old one → wait (≤ 0.12 s: WebKit commits within a frame or two; a size that never matches exactly must not hold the ink back).
     func tick() -> Bool {
         guard let p = pending else { return false }
+        if isDrawing { return true }   // applied once the stroke has ended
         pendingTicks += 1
         if scrollView == nil { resolveScrollView(for: p) }
         let sizeChanges = !matches(p.content, report.content)
@@ -366,7 +384,7 @@ final class PaneInk: NSObject, PKCanvasViewDelegate {
     }
 
     private func scrolled() {
-        if let p = pending, let sv = scrollView, matches(sv.contentSize, p.content), !matches(p.content, report.content) {
+        if let p = pending, !isDrawing, let sv = scrollView, matches(sv.contentSize, p.content), !matches(p.content, report.content) {
             applyPending()   // the commit with the new layout: same transaction
             return
         }
@@ -474,31 +492,57 @@ final class PaneInk: NSObject, PKCanvasViewDelegate {
 
 
     func canvasViewDidEndUsingTool(_ canvasView: PKCanvasView) {
-        if needsAssemble { DispatchQueue.main.async { [weak self] in if self?.isDrawing == false { self?.assemble() } } }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, !self.isDrawing else { return }
+            if self.pending != nil { self.applyPending() }   // a new layout that came in during the stroke
+            if self.needsAssemble { self.assemble() }
+        }
     }
 
     /// Splits the canvas's strokes back into layers and saves every layer that changed.
+    ///
+    /// Strokes leave a layer only through the eraser or the lasso, and only from a layer on screen: those are the
+    /// only ways a person removes ink. A drawing that drops strokes in any other way (PencilKit ending a stroke it had
+    /// lost track of, on a drawing it held from before the last assembly) would otherwise empty pages nobody touched
+    /// and delete their files. Then the layer keeps its strokes, gets only the new ones, and the canvas is assembled
+    /// again from the layers.
     private func split(_ d: PKDrawing) {
         var pool = assembled
         var byLayer: [String: [PKStroke]] = [:]
+        var fresh: [String: [(PKStroke, StrokeSig)]] = [:]   // not in the canvas as assembled: drawn, moved, cut
         var sigs: [String: [StrokeSig]] = [:]
         for st in d.strokes {
             let sig = StrokeSig(st)
             var layer: String?
             if var ls = pool[sig], !ls.isEmpty { layer = ls.removeFirst(); pool[sig] = ls }
+            let isNew = layer == nil
             if layer == nil { layer = surface(for: st)?.layer }
             guard let layer else { continue }
             byLayer[layer, default: []].append(st)
+            if isNew { fresh[layer, default: []].append((st, sig)) }
             sigs[layer, default: []].append(sig)
         }
+        let removes = Self.toolRemovesStrokes(controller.tool.tool)
         var changes: [(InkLayer, PKDrawing, PKDrawing)] = []
+        var refused = false
         for name in Set(byLayer.keys).union(layerSigs.keys) {
             let new = sigs[name] ?? []
-            guard new != (layerSigs[name] ?? []) else { continue }
+            let old = layerSigs[name] ?? []
+            guard new != old else { continue }
             guard let s = report.surfaces.first(where: { $0.layer == name }), let o = origin(name) else { continue }
             let back = CGAffineTransform(translationX: -o.x, y: -o.y)
-            let strokes = (byLayer[name] ?? []).map { st -> PKStroke in var c = st; c.transform = c.transform.concatenating(back); return c }
+            let toLayer = { (st: PKStroke) -> PKStroke in var c = st; c.transform = c.transform.concatenating(back); return c }
             let l = controller.layers.layer(report.project, name)
+            var strokes = (byLayer[name] ?? []).map(toLayer)
+            if Self.losesStrokes(old: old, new: new), !(removes && onScreen(name)) {
+                refused = true
+                refusedSplits += 1
+                // the layer as it is, plus what was drawn; what was "lost" stays expected in the canvas
+                let added = fresh[name] ?? []
+                sigs[name] = old + added.map(\.1)
+                strokes = l.drawing.strokes + added.map { toLayer($0.0) }
+                if added.isEmpty { continue }
+            }
             if case .page = l.kind { l.pageSize = CGSize(width: s.rect.width / report.scale, height: s.rect.height / report.scale) }
             l.observe(self) { [weak self] _ in self?.layerChanged() }
             changes.append((l, l.drawing, PKDrawing(strokes: strokes)))
@@ -507,10 +551,39 @@ final class PaneInk: NSObject, PKCanvasViewDelegate {
         assembled = [:]
         for (name, ss) in sigs { for s in ss { assembled[s, default: []].append(name) } }
         layerSigs = sigs
+        if refused {
+            // the canvas lacks strokes its layers have: show the layers again once no stroke is running
+            needsAssemble = true
+            DispatchQueue.main.async { [weak self] in if self?.isDrawing == false { self?.assemble() } }
+        }
         guard !changes.isEmpty else { return }
-        for (l, _, after) in changes { l.set(after, from: self) }
+        for (l, _, after) in changes { l.set(after, from: refused ? nil : self) }
         controller.recordUndo(changes.map { ($0.0, $0.1, $0.2) })
         container.um.removeAllActions()
+    }
+    private(set) var refusedSplits = 0
+
+    /// The tools that take strokes away: the eraser, and the lasso (it moves, cuts and deletes). Pen and highlighter
+    /// only add.
+    nonisolated static func toolRemovesStrokes(_ tool: String) -> Bool { tool == "eraser" || tool == "lasso" }
+
+    /// Whether `new` lacks a stroke of `old` (both multisets).
+    nonisolated static func losesStrokes(old: [StrokeSig], new: [StrokeSig]) -> Bool {
+        var left: [StrokeSig: Int] = [:]
+        for s in new { left[s, default: 0] += 1 }
+        for s in old {
+            guard let n = left[s], n > 0 else { return true }
+            left[s] = n - 1
+        }
+        return false
+    }
+
+    /// Whether a layer's surface is (partly) in the part of the canvas on screen, where a Pencil can reach it.
+    func onScreen(_ layer: String) -> Bool {
+        guard let s = asm.surfaces.first(where: { $0.layer == layer }), let o = origin(layer) else { return false }
+        let z = max(canvas.zoomScale, 0.0001), off = canvas.contentOffset, b = canvas.bounds.size
+        let visible = CGRect(x: off.x / z, y: off.y / z, width: b.width / z, height: b.height / z).insetBy(dx: -24 / z, dy: -24 / z)
+        return visible.intersects(CGRect(origin: o, size: CGSize(width: s.rect.width / asm.scale, height: s.rect.height / asm.scale)))
     }
 
     /// The surface under a stroke's centre (canvas coordinates), else the nearest one.

@@ -295,6 +295,47 @@ final class InkTests: AppUITestCase {
         debug("split")
     }
 
+    // MARK: 5. a canvas drawing that drops strokes it shouldn't never erases pages (device: pages 14, 15, 21 wiped)
+
+    func test5_StaleCanvasDrawingNeverErasesPages() throws {
+        continueAfterFailure = true
+        launch(reset: true)
+        open("/p/ci/read/markers")
+        waitPane("reader:", minSurfaces: 8)
+        ink("tool pen")
+        ink("clear 0")
+        ink("seed 0")
+        ink("flush")
+        _ = server.wait(30, { self.server.tree("ink/markers/") }) { t in t.contains("ink/markers/0001.pkdrawing") && t.contains("ink/markers/0008.pkdrawing") }
+        waitStatus(20) { ($0["pending"] as? Int) == 0 }
+        let counts = { () -> [String: Int] in ((self.ink("dump 0")["strokes"] as? [String: [[Double]]]) ?? [:]).mapValues(\.count) }
+        let seeded = counts()
+        XCTAssertEqual(seeded.count, 8, "every page seeded: \(seeded)")
+
+        // the pen only adds: an empty canvas drawing changes no page (on screen or not), and the canvas shows them again
+        ink("scroll 0 bottom")
+        let w = ink("wipe 0")
+        XCTAssertGreaterThan(num(w["refused"]), 0, "refused: \(w)")
+        XCTAssertEqual(counts(), seeded, "no page lost ink with the pen")
+        let d = ink("dump 0")
+        XCTAssertEqual(d["canvasStrokes"] as? Int, seeded.values.reduce(0, +), "re-assembled from the layers")
+        ink("flush")
+        sleep(2)
+        let files = server.tree("ink/markers/")
+        for n in 1...8 { XCTAssertTrue(files.contains(String(format: "ink/markers/%04d.pkdrawing", n)), "page \(n) kept on the server: \(files)") }
+
+        // the eraser removes ink from the pages on screen only (the last page here), never from pages scrolled away
+        ink("tool eraser")
+        ink("wipe 0")
+        let after = counts()
+        XCTAssertEqual(after["ink/markers/0001"], seeded["ink/markers/0001"], "page 1 (off screen) untouched: \(after)")
+        XCTAssertNil(after["ink/markers/0008"], "page 8 (on screen) erased: \(after)")
+
+        ink("tool pen")
+        ink("clear 0")
+        ink("flush")
+    }
+
     // MARK: 4. zooming out: every page on screen painted, its ink there and on it, during and after the gesture
 
     func test4_ZoomOutKeepsEveryPageAndItsInk() throws {

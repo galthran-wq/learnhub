@@ -8,7 +8,7 @@ final class ShellWebView: WKWebView {
 
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         let v = super.hitTest(point, with: event)
-        if v != nil { router?.prepare(at: point) }
+        if v != nil { router?.prepare(at: point, event: event) }
         return v
     }
 }

@@ -42,7 +42,9 @@ function initial(): InkUi {
   const d: InkUi = { tool: "pen", previous: "eraser", pen: { color: PEN_COLORS[0], width: PEN_WIDTHS[1] }, highlighter: { color: HL_COLORS[0], width: HL_WIDTHS[1] }, eraser: "stroke", options: false, strip: false, pencil: false, dismissed: false, canUndo: false, canRedo: false };
   try {
     const s = JSON.parse(localStorage.getItem(KEY) ?? "null");
-    if (s && typeof s === "object") return { ...d, tool: s.tool ?? d.tool, previous: s.previous ?? d.previous, pen: { ...d.pen, ...s.pen }, highlighter: { ...d.highlighter, ...s.highlighter }, eraser: s.eraser ?? d.eraser };
+    // never the lasso at launch: it makes every pane's ink canvas take the fingers (no scrolling, no taps there),
+    // and the strip that shows it stays hidden until the Pencil is used
+    if (s && typeof s === "object") return { ...d, tool: s.tool && s.tool !== "lasso" ? s.tool : d.tool, previous: s.previous ?? d.previous, pen: { ...d.pen, ...s.pen }, highlighter: { ...d.highlighter, ...s.highlighter }, eraser: s.eraser ?? d.eraser };
   } catch { /* defaults */ }
   return d;
 }

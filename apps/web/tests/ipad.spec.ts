@@ -280,6 +280,21 @@ test("iPad app: the Pencil tool strip, Pencil taps and selection, pointer select
   await expect(page.locator("#sel-menu")).toBeVisible();
 });
 
+test("iPad app: the lasso is never the tool at launch (it would take the fingers from every page)", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("lh.ink.tools", JSON.stringify({ tool: "lasso", previous: "highlighter", pen: { color: "#2563eb", width: 2 } })));
+  await page.goto(`/p/${project}/read/${source}`);
+  await expect(page.locator('.textLayer[data-page="1"][data-ready="1"]')).toHaveCount(1);
+  await expect.poll(async () => (await bridge(page)).filter((e) => e.type === "ink_tool").map((e) => e.payload.tool)).toContain("pen");
+  expect((await bridge(page)).filter((e) => e.type === "ink_tool").map((e) => e.payload.tool)).not.toContain("lasso");
+  expect(await last(page, "ink_tool")).toMatchObject({ tool: "pen", color: "#2563eb" });
+  await emit(page, "pencil_active", { active: true });
+  await expect(page.locator('[data-ink-tool="pen"]')).toHaveAttribute("aria-pressed", "true");
+  // the other choices are kept
+  await page.addInitScript(() => localStorage.setItem("lh.ink.tools", JSON.stringify({ tool: "highlighter" })));
+  await page.reload();
+  await expect.poll(() => last(page, "ink_tool")).toMatchObject({ tool: "highlighter" });
+});
+
 test("iPad app: a comment that wraps to two lines shows whole in the highlight box, also when opened again", async ({ page }) => {
   const COMMENT = "the tail is made of your heaviest users, not random noise. A design that's tuned for the median will fail exactly the people who use it most.";
   await page.goto(`/p/${project}/read/${source}`);

@@ -36,6 +36,27 @@ final class InkLayoutTests: XCTestCase {
         XCTAssertEqual(StrokeSig(s), a)
     }
 
+    /// Only the eraser and the lasso take strokes out of a layer; a change that only adds never counts as a loss.
+    func testStrokeLossAndTheToolsThatMayRemove() {
+        func sig(_ x: CGFloat, _ d: TimeInterval) -> StrokeSig {
+            let p = PKStrokePath(controlPoints: [PKStrokePoint(location: CGPoint(x: x, y: 0), timeOffset: 0, size: CGSize(width: 2, height: 2), opacity: 1, force: 1, azimuth: 0, altitude: 1)],
+                                 creationDate: Date(timeIntervalSinceReferenceDate: d))
+            return StrokeSig(PKStroke(ink: PKInk(.pen, color: .black), path: p))
+        }
+        let a = sig(1, 1), b = sig(2, 2), c = sig(3, 3)
+        XCTAssertFalse(PaneInk.losesStrokes(old: [a, b], new: [a, b, c]), "a stroke added")
+        XCTAssertFalse(PaneInk.losesStrokes(old: [a, b], new: [b, a]), "same strokes")
+        XCTAssertTrue(PaneInk.losesStrokes(old: [a, b], new: [a]), "a stroke gone")
+        XCTAssertTrue(PaneInk.losesStrokes(old: [a, b], new: []), "all gone")
+        XCTAssertTrue(PaneInk.losesStrokes(old: [a, a], new: [a, c]), "multiset: one of two equal strokes gone")
+        XCTAssertFalse(PaneInk.losesStrokes(old: [], new: []))
+        XCTAssertTrue(PaneInk.toolRemovesStrokes("eraser"))
+        XCTAssertTrue(PaneInk.toolRemovesStrokes("lasso"))
+        XCTAssertFalse(PaneInk.toolRemovesStrokes("pen"))
+        XCTAssertFalse(PaneInk.toolRemovesStrokes("highlighter"))
+        XCTAssertFalse(PaneInk.toolRemovesStrokes("select"))
+    }
+
     func testHexColours() {
         XCTAssertNotNil(UIColor(hex: "#dc2626"))
         XCTAssertNil(UIColor(hex: "red"))
