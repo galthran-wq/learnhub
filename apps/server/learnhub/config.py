@@ -106,6 +106,9 @@ class Settings(BaseSettings):
     # background jobs (jobs.py)
     jobs_per_project: int = 2  # running at once; the rest wait
     job_cost_cap_usd: float = 1.0  # default cap per job
+    # notebook builds (tutor/nbbuild.py): limits besides the job's cost cap
+    notebook_build_max_requests: int = 60  # model requests per build
+    notebook_build_max_runs: int = 12  # headless runs per build
 
     # voice (spike S9): a self-hosted LiveKit server and the voice worker (apps/voice), see voice.py
     livekit_url: str = ""  # what browsers connect to, e.g. wss://lk.<host>; empty = voice off

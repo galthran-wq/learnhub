@@ -55,10 +55,12 @@ from . import chats as chatmod
 from . import compact as compactmod
 from . import guide as guidemod
 from . import memory as memmod
+from . import nbcommon
 from . import plan as planmod
 from .ledger import CostCapReached, Ledger, responses_usage, run_cost
 from .links import check_link_quotes, link_named, link_pages, named_index
 from .models import Models
+from .nbtools import NOTEBOOK_TOOLS
 from .pdf import Pdfs, figure_hint
 from .prompts import DESCRIBE_PAGE, SYSTEM, TITLE, VOICE
 from .providers import PROVIDERS, provider_settings
@@ -165,7 +167,7 @@ class Tutor:
         self.guides = guidemod.Guides(self)
         self.agent: Agent[Deps, str] = Agent(
             deps_type=Deps,
-            tools=TOOLS + STUDY_TOOLS,
+            tools=TOOLS + STUDY_TOOLS + NOTEBOOK_TOOLS,
             name="tutor",
             capabilities=[ProcessHistory(steer_processor), RecordResponses(), EndAfterReplies()],
         )
@@ -584,6 +586,10 @@ class Tutor:
                 first = not chat.messages
                 if voice and voice.get("cut"):
                     _mark_cut(chat, voice["cut"])
+                with contextlib.suppress(Exception):  # jobs started in this chat that ended since: told once
+                    notes = nbcommon.pending_notes(self.st.jobs, project, chat)
+                    if notes:
+                        user["job_notes"] = notes
                 chat.entries.append(user)
                 if first and (chat.title in ("New chat", "Chat") or chat.title.startswith("Chat: ")):
                     chat.title = chatmod.title_from(user["text"] or "Quoted passage")
@@ -768,6 +774,8 @@ class Tutor:
                     if latest is not None:  # a compaction written meanwhile (compact.py) is kept
                         chat.entries.extend(e for e in latest.entries
                                             if e.get("type") == "summary" and e not in chat.entries)  # fmt: skip
+                    with contextlib.suppress(Exception):  # job cards as the jobs are now
+                        nbcommon.refresh_cards(chat.messages, self.st.jobs)
                     await turn.put(chatmod.chat_path(chat.id), chat.dumps())
         except Exception as e:  # the commit itself failed
             log.exception("could not save the turn")
@@ -906,6 +914,11 @@ class Tutor:
                 line += f" · uploaded {str(m['added'])[:10]}"
             srcs.append(line)
         parts.append("## Sources in this project\n" + ("\n".join(srcs) if srcs else "(none yet)"))
+        with contextlib.suppress(Exception):
+            nbs = self.st.notebooks.list(ws)
+            if nbs:
+                parts.append("## Notebooks in this project (marimo)\n" + "\n".join(
+                    f"- {n['path']}: {n['title']}" for n in nbs[:40]))  # fmt: skip
         got = ws.read("PROJECT.md")
         if got:
             parts.append("## PROJECT.md\n" + memmod.strip_frontmatter(got[0].decode("utf-8", "replace"))[:8_000])
@@ -1039,6 +1052,12 @@ class Tutor:
                                                               page=vs.get("page")))  # fmt: skip
         elif user.get("source"):
             ctx.append(f"The chat is about source {user['source']}.")
+        with contextlib.suppress(Exception):
+            nbctx = self._notebook_context(ws, vs)
+            if nbctx:
+                ctx.append(nbctx)
+        for n in user.get("job_notes") or []:
+            ctx.append("Since your last answer: " + str(n.get("text") or ""))
         for q in user.get("quotes") or []:
             if q.get("from") == "tutor":
                 ctx.append(
@@ -1054,6 +1073,31 @@ class Tutor:
         if ctx:
             return "<context>\n" + "\n\n".join(ctx) + "\n</context>\n\n" + text
         return text
+
+    def _notebook_context(self, ws, vs: dict | None) -> str | None:
+        """The notebook the learner has open (view_state `notebook: {path, cell?}`, contract 13 §Stage 2): its path
+        and title, and the cell they are in with its code and stored status."""
+        nb = nbcommon.view_notebook(vs)
+        if nb is None:
+            return None
+        try:
+            src, cells, matched, outs = nbcommon.stored(ws, nb["slug"])
+        except LookupError:
+            return None
+        from ..notebooks import notebook_title
+
+        desc = (f"The learner has the notebook {nb['path']} (\"{notebook_title(src, nb['slug'])}\", {len(cells)} "
+                f"cells, link {nbcommon.link(nb['slug'])}) open in the notebook editor.")  # fmt: skip
+        idx = nb.get("cell")
+        if idx is None and nb.get("cell_id") and outs:
+            idx = next((c["index"] for c in outs["cells"] if c.get("id") == nb["cell_id"]), None)
+        if idx is not None and 0 <= idx < len(cells):
+            out, stale = matched[idx]
+            cell = nbcommon.describe_cell(cells[idx], out, stale, code_clip=3000)
+            body = json.dumps(cell, ensure_ascii=False, indent=1)
+            desc += (f" They are in cell {idx}; \"this\" / \"here\" mean that cell. It is:\n"
+                     + fence(body, kind="notebook", path=nb["path"]))  # fmt: skip
+        return desc + "\nUse `read_notebook` for the rest and `view_notebook_output` to see its figures."
 
     def _visible_annotations(self, ws, vs: dict) -> str:
         """A compact list of the user's annotations on the visible pages, from annotations/<source>.jsonl."""
@@ -1115,6 +1159,8 @@ class Tutor:
                         t += "\n(quoting your answer)\n" + fence(q.get("quote", ""), kind="quote")
                         continue
                     t += "\n" + fence(q.get("quote", ""), kind="quote", source=q.get("source"), page=q.get("page"))
+                for n in m.get("job_notes") or []:
+                    t += f"\n[{n.get('text') or ''}]"
                 out.append(ModelRequest(parts=[UserPromptPart(content=t)]))
             else:
                 out.extend(_replayed_tools(m, pages))
