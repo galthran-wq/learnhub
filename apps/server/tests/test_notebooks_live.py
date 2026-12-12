@@ -14,7 +14,7 @@ import urllib.request
 from pathlib import Path
 
 import pytest
-from conftest import ws_connect
+from conftest import NB_ORIGIN, nb_open, nb_ws_connect, ws_connect
 
 pytest.importorskip("marimo")
 
@@ -130,21 +130,26 @@ def test_session_proxy_and_sync(client, project, start_runner):
     assert listed[0]["notebook"] == "demo" and listed[0]["session"]["session"] == sid and listed[0]["title"] == "demo"
 
     # the editor through the proxy: marimo's page under the base path, no cookies either way
-    page = client.get(sess["url"])
-    assert page.status_code == 200 and "<marimo-server-token" in page.text
-    assert "set-cookie" not in page.headers and page.headers["content-security-policy"] == "frame-ancestors 'self'"
-    asset = client.get(sess["url"] + "favicon.ico")
+    # (on the notebook host, with its own cookie: nbhost.py)
+    url = nb_open(client, project, "demo")
+    assert url == NB_ORIGIN + sess["url"]
+    page = client.get(url)
+    assert page.status_code == 200 and "<marimo-server-token" in page.text and 'id="learnhub-nb"' in page.text
+    assert "set-cookie" not in page.headers
+    assert page.headers["content-security-policy"] == "frame-ancestors https://testserver"
+    asset = client.get(url + "favicon.ico")
     assert asset.status_code == 200
-    r = client.get(sess["url"].rstrip("/"), follow_redirects=False)
+    r = client.get(url.rstrip("/"), follow_redirects=False)
     assert r.status_code == 307 and r.headers["location"] == sess["url"]
     # the WebSocket: marimo sends the notebook on connect
-    with ws_connect(client, sess["url"] + "ws?session_id=s_test01") as w:
+    with nb_ws_connect(client, url + "ws?session_id=s_test01") as w:
         first = w.receive_json()
         assert isinstance(first, dict) and first
-    # without a login: refused
-    client.cookies.clear()
-    assert client.get(sess["url"]).status_code == 401
-    return_login(client)
+    # without the notebook host's cookie: refused
+    tok = client.cookies.get("lh_nb", domain="nb.testserver")
+    client.cookies.delete("lh_nb")
+    assert client.get(url).status_code == 401
+    client.cookies.set("lh_nb", tok, domain="nb.testserver", path=sess["url"])
 
     work = data / "sessions" / sid / "work"
     assert (work / "notebooks" / "demo.py").read_text() == NOTEBOOK
@@ -200,19 +205,9 @@ def test_session_proxy_and_sync(client, project, start_runner):
     r = client.delete(f"/api/p/{project}/notebooks/demo/session", params={"client": "tab2"})
     assert r.json()["state"] == "stopped"
     assert "'last'" in client.get(f"/api/p/{project}/file/notebooks/demo.py").text
-    assert client.get(sess["url"]).status_code == 404
+    assert client.get(NB_ORIGIN + sess["url"]).status_code == 404
     assert not (data / "sessions" / sid).exists()
     assert client.get(f"/api/p/{project}/notebooks/demo/session").status_code == 404
-
-
-def return_login(client):
-    from conftest import PASSWORD, Codes
-
-    r = client.post("/api/auth/login", json={"password": PASSWORD, "totp": Codes().next()})
-    if r.status_code != 200:  # the code of this time step was used already
-        time.sleep(31 - time.time() % 30)
-        r = client.post("/api/auth/login", json={"password": PASSWORD, "totp": Codes().next()})
-    assert r.status_code == 200, r.text
 
 
 def test_idle_and_memory_limit_stop_sessions(client, project, start_runner):

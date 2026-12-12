@@ -100,6 +100,29 @@ def synced(path: str) -> bool:
     return not (len(parts) >= 3 and parts[1] == "__marimo__" and parts[2] == "cache")
 
 
+def blank_session(path: str, data: bytes | None) -> bool:
+    """An editor's session json with no output at all. marimo writes one when the editor opens without running
+    anything (the stored outputs it shows are not the kernel's) and again when it shuts down; it must never replace
+    the stored outputs of the last run, or the next open would show nothing."""
+    if data is None or "/__marimo__/session/" not in f"/{path}" or not path.endswith(".json"):
+        return False
+    try:
+        cells = json.loads(data).get("cells")
+    except (ValueError, AttributeError):
+        return False
+    if not isinstance(cells, list):
+        return False
+    for c in cells:
+        if not isinstance(c, dict) or c.get("console"):
+            return False
+        for o in c.get("outputs") or []:
+            if not isinstance(o, dict) or o.get("type") != "data":
+                return False
+            if any(v not in ("", None) for v in (o.get("data") or {}).values()):
+                return False
+    return True
+
+
 def workspace_state(ws) -> dict[str, str]:
     """git sha of every synced file under notebooks/ in the workspace."""
     return {p: sha for p in ws.files_under("notebooks") if synced(p) and (sha := ws.sha(p)) is not None}
@@ -467,6 +490,9 @@ class Notebooks:
         for path, data in sorted(editor.items()):
             if not synced(path):
                 continue
+            if blank_session(path, data) and cur.get(path):
+                acks[path] = sha_of[path]  # stored outputs stay (not offered again until the editor changes it)
+                continue
             if cur.get(path) != sess.base.get(path):  # the workspace changed too: the editor wins
                 if cur.get(path):  # keep the losing version as a git blob (it may never have been committed)
                     await ws.git("hash-object", "-w", "--", path)
@@ -599,8 +625,9 @@ class Notebooks:
                 ws = self.st.workspace(project)
                 ch = await self.runner.call("GET", f"/nb/{sid}/changes")
                 for f in ch.get("files") or []:
-                    if synced(f["path"]):
-                        await ws.put(f["path"], base64.b64decode(f["data"]), force=True)
+                    data = base64.b64decode(f["data"])
+                    if synced(f["path"]) and not (blank_session(f["path"], data) and ws.read(f["path"])):
+                        await ws.put(f["path"], data, force=True)
                 for p in ch.get("deleted") or []:
                     if synced(p) and ws.read(p) is not None:
                         await ws.delete(p, None, force=True)

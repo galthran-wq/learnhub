@@ -29,6 +29,9 @@ services:
       LEARNHUB_S3_SECRET_KEY: ${S3_SECRET_KEY:-}
       NO_PROXY: seaweedfs,sandbox,localhost,127.0.0.1
       PYDANTIC_AI_NO_BANNER: "1"
+      # notebooks are served only from their own hostname (deploy/Caddyfile; learnhub/nbhost.py)
+      LEARNHUB_NOTEBOOK_ORIGIN: ${LEARNHUB_NOTEBOOK_ORIGIN:-https://nb.learnhub.5.9.39.154.sslip.io}
+      LEARNHUB_APP_ORIGIN: ${LEARNHUB_APP_ORIGIN:-https://learnhub.5.9.39.154.sslip.io}
     volumes:
       - repos:/data/repos
       - server-data:/data/server

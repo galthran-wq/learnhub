@@ -160,6 +160,8 @@ A pydantic-ai agent ([0007](../../docs/decisions/0007-harness-pydantic-ai.md)) s
 
 **Evals:** `apps/server/evals/` runs scripted scenarios against a local server and the real web app in headless Chromium, with traces, screenshots and checks (not shipped in the image). Method and results: [2026-12-04-tutor-evals](../../docs/research/2026-12-04-tutor-evals.md).
 
+**Notebooks:** marimo sessions in the sandbox, served only from their own origin (`LEARNHUB_NOTEBOOK_ORIGIN`, a second Caddy hostname; locally a second port via `python -m learnhub.devserve`): [13-notebooks-contract](../../docs/spec/13-notebooks-contract.md) §The notebook host.
+
 **Sandbox:** `bash` posts `{project, cmd, timeout}` to the `sandbox` Compose service (`LEARNHUB_SANDBOX_URL`, default `http://sandbox:8080`; token `LEARNHUB_SANDBOX_TOKEN`).
 - The service runs under gVisor (`runtime: ${LEARNHUB_SANDBOX_RUNTIME:-runsc}`) on an internal network with no internet access.
 - It mounts `repos` read-only and runs each command in a fresh copy of the project without `.git`, killing the process group on timeout.

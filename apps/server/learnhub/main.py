@@ -13,6 +13,7 @@ import re
 import secrets
 from contextlib import asynccontextmanager
 from pathlib import Path
+from urllib.parse import parse_qsl, urlencode
 
 import httpx
 from fastapi import Body, Depends, FastAPI, File, Form, HTTPException, Request, Response, UploadFile, WebSocket
@@ -26,6 +27,8 @@ from .blobs import BlobStore, make_store
 from .config import Settings, get_settings
 from .hub import Conn, Hub
 from .jobs import JobError, Jobs
+from .nbhost import COOKIE as NB_COOKIE
+from .nbhost import TOKEN_SECONDS, Capabilities, Grant, NbHostGuard, origin_of
 from .nbproxy import Proxy
 from .notebooks import NotebookError, Notebooks, notebook_path, notebook_run_job, read_outputs
 from .tts import Speech, TtsError
@@ -141,6 +144,7 @@ class State:
         self.speech = Speech(s, self.tutor.ledger, self.spawn)
         self.notebooks = Notebooks(self)
         self.nbproxy = Proxy(self.notebooks.runner.host)
+        self.nbcaps = Capabilities()
         self.jobs = Jobs(s.data_dir / "jobs", self.hub.broadcast, self, s.jobs_per_project, s.job_cost_cap_usd)
         self.jobs.register("notebook_run", notebook_run_job)
 
@@ -971,9 +975,41 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(410, "the notebook session has ended")
         return sess
 
+    # the notebook host (nbhost.py): the app mints a one-time token, the iframe redeems it on the notebook host for a
+    # cookie of that host scoped to the session's path; the guard keeps the two hosts' routes apart
+    def nb_origin() -> str:
+        return origin_of(s.notebook_origin)
+
+    @app.post("/api/p/{project}/notebooks/{name}/session/embed")
+    def embed_notebook_session(project: str, name: str, request: Request, sess_login: Session = auth):
+        ws_of(project)
+        origin = nb_origin()
+        if not origin:
+            raise HTTPException(503, "notebooks need LEARNHUB_NOTEBOOK_ORIGIN (the notebook host)")
+        try:
+            sess = st.notebooks.session_of(project, name)
+        except NotebookError as e:
+            raise nb_error(e) from e
+        app_origin = origin_of(s.app_origin) or origin_of(request.headers.get("origin", "")) or origin_of(
+            f"{'https' if s.cookie_secure else request.url.scheme}://{request.headers.get('host', '')}")  # fmt: skip
+        token = st.nbcaps.mint(project, sess.id, sess_login.id, app_origin)
+        return {"url": f"{origin}{sess.base_url}/?token={token}", "origin": origin, "session": sess.id,
+                "expires_in": TOKEN_SECONDS}  # fmt: skip
+
+    def nb_grant(request: Request | WebSocket, project: str, session_id: str) -> Grant | None:
+        g = st.nbcaps.check(request.cookies.get(NB_COOKIE), project, session_id)
+        return g if g is not None and st.auth.alive(g.login) else None
+
+    def nb_headers(g: Grant | None) -> dict:
+        ancestors = g.app_origin if g and g.app_origin else "'none'"
+        return {"Content-Security-Policy": f"frame-ancestors {ancestors}", "X-Content-Type-Options": "nosniff",
+                "Referrer-Policy": "no-referrer", "Cache-Control": "no-store"}  # fmt: skip
+
+    def nb_refused(status: int, msg: str, g: Grant | None = None) -> Response:
+        return JSONResponse({"detail": msg}, status_code=status, headers=nb_headers(g))
+
     @app.api_route("/api/p/{project}/nb/{session_id}", methods=["GET", "HEAD"], include_in_schema=False)
-    def nb_root(project: str, session_id: str, request: Request, _: Session = auth):
-        nb_session(project, session_id)
+    def nb_root(project: str, session_id: str, request: Request):
         q = f"?{request.url.query}" if request.url.query else ""
         return Response(status_code=307, headers={"Location": f"/api/p/{project}/nb/{session_id}/{q}"})
 
@@ -981,19 +1017,35 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         "/api/p/{project}/nb/{session_id}/{path:path}", include_in_schema=False,
         methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     )  # fmt: skip
-    async def nb_proxy(project: str, session_id: str, path: str, request: Request, _: Session = auth):
-        sess = nb_session(project, session_id)
+    async def nb_proxy(project: str, session_id: str, path: str, request: Request):
+        token = request.query_params.get("token")
+        if token is not None and path == "" and request.method == "GET":
+            got = st.nbcaps.redeem(token, project, session_id)
+            if got is None or not st.auth.alive(got[1].login):
+                return nb_refused(401, "this notebook link has expired: open the notebook again in learnhub")
+            cookie, g = got
+            rest = urlencode([(k, v) for k, v in parse_qsl(request.url.query, keep_blank_values=True) if k != "token"])
+            base = f"/api/p/{project}/nb/{session_id}/"
+            resp = Response(status_code=303, headers={"Location": base + (f"?{rest}" if rest else ""), **nb_headers(g)})
+            resp.set_cookie(NB_COOKIE, cookie, httponly=True, secure=s.cookie_secure, samesite="lax", path=base)
+            return resp
+        g = nb_grant(request, project, session_id)
+        if g is None:
+            return nb_refused(401, "open the notebook in learnhub (no notebook login here)")
+        try:
+            sess = nb_session(project, session_id)
+        except HTTPException as e:
+            return nb_refused(e.status_code, str(e.detail), g)
         st.notebooks.seen(sess)
-        return await st.nbproxy.http(sess, path, request)
+        return await st.nbproxy.http(sess, path, request, frame=nb_headers(g)["Content-Security-Policy"])
 
     @app.websocket("/api/p/{project}/nb/{session_id}/{path:path}")
     async def nb_proxy_ws(websocket: WebSocket, project: str, session_id: str, path: str):
-        sess_login = st.auth.lookup(token_from(websocket, s.cookie_name) or "", client_ip(websocket))[0]
         origin = websocket.headers.get("origin")
-        if origin and origin.split("://", 1)[-1] != websocket.headers.get("host", ""):
+        if origin and origin_of(origin) != nb_origin():
             await websocket.close(code=4403, reason="cross-origin connection refused")
             return
-        if sess_login is None:
+        if nb_grant(websocket, project, session_id) is None:
             await websocket.close(code=4401, reason="login required")
             return
         try:
@@ -1093,6 +1145,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(404, "not found")
         return FileResponse(web_root / "index.html", headers={"Cache-Control": "no-cache"})
 
+    # outermost: the notebook host answers only the notebook proxy, the app's host never does
+    app.add_middleware(NbHostGuard, nb_origin=lambda: origin_of(s.notebook_origin))
     return app
 
 

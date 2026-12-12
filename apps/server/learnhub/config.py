@@ -94,6 +94,11 @@ class Settings(BaseSettings):
 
     # notebooks (notebooks.py): marimo sessions in the sandbox service, reached through the api's proxy
     notebook_host: str = ""  # where session ports are reached; "" = the host of sandbox_url
+    # the notebook host (nbhost.py): the editor and notebook outputs are served only from this origin, never the app's,
+    # e.g. https://nb.learnhub.5.9.39.154.sslip.io ("" = no notebook proxy at all). Local runs: the api on a second port
+    notebook_origin: str = ""
+    # the app's own origin, the only one allowed to frame the editor; "" = the Origin of the request that opened it
+    app_origin: str = ""
     notebook_idle_seconds: float = 900.0  # no heartbeat and no proxied traffic for this long: the session stops
     notebook_sync_seconds: float = 2.0  # editor <-> workspace sync interval
     notebook_run_timeout: float = 300.0  # headless runs

@@ -7,6 +7,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+from conftest import NB_ORIGIN, nb_open
 
 from learnhub.notebooks import NbSession, parse_session
 from learnhub.workspace import describe
@@ -145,34 +146,39 @@ def test_proxy_strips_credentials_and_cookies(client, project, fake):
     def marimo(request: httpx.Request) -> httpx.Response:
         request.read()
         seen.append(request)
-        return httpx.Response(200, stream=httpx.ByteStream(b"<html>marimo</html>"), headers={
+        return httpx.Response(200, stream=httpx.ByteStream(b"<html><head></head>marimo</html>"), headers={
             "content-type": "text/html", "set-cookie": "session_x=abc; path=/", "x-marimo": "1"})  # fmt: skip
 
     st.nbproxy.client = httpx.AsyncClient(transport=httpx.MockTransport(marimo))
-    r = client.post(f"/api/p/{project}/nb/{sid}/api/kernel/run?x=1", content=b'{"a":1}',
-                    headers={"Origin": "https://testserver", "Referer": "https://testserver/x",
-                             "Marimo-Session-Id": "s_1"})  # fmt: skip
-    assert r.status_code == 200 and r.text == "<html>marimo</html>"
+    url = nb_open(client, project, "a")
+    assert url == f"{NB_ORIGIN}/api/p/{project}/nb/{sid}/"
+    r = client.post(url + "api/kernel/run?x=1", content=b'{"a":1}',
+                    headers={"Origin": NB_ORIGIN, "Referer": NB_ORIGIN + "/x", "Marimo-Session-Id": "s_1"})  # fmt: skip
+    assert r.status_code == 200 and r.text.endswith("marimo</html>")
     assert "set-cookie" not in r.headers and r.headers["x-marimo"] == "1"
-    assert r.headers["content-security-policy"] == "frame-ancestors 'self'"
+    assert r.headers["content-security-policy"] == "frame-ancestors https://testserver"
     up = seen[0]
     assert str(up.url) == f"http://sandbox:8100/api/p/{project}/nb/{sid}/api/kernel/run?x=1"
     assert up.headers["authorization"] == "Bearer marimo-tok" and up.headers["marimo-session-id"] == "s_1"
     assert "cookie" not in up.headers and "origin" not in up.headers and up.content == b'{"a":1}'
-    # other projects, unknown sessions, no login
+    # the editor page gets learnhub's CSS (marimo's install prompt and file name hidden), uncompressed
+    page = client.get(url, headers={"Accept-Encoding": "gzip"})
+    assert 'id="learnhub-nb"' in page.text and seen[-1].headers["accept-encoding"] == "identity"
+    # another project's path, no notebook cookie: refused
     other = client.post("/api/projects", json={"title": "Other"}).json()["id"]
-    assert client.get(f"/api/p/{other}/nb/{sid}/").status_code == 404
-    assert client.get(f"/api/p/{project}/nb/{'0' * 32}/").status_code == 404
-    client.cookies.clear()
-    assert client.get(f"/api/p/{project}/nb/{sid}/").status_code == 401
+    assert client.get(f"{NB_ORIGIN}/api/p/{other}/nb/{sid}/").status_code == 401
+    client.cookies.delete("lh_nb")
+    assert client.get(url).status_code == 401
 
 
-def test_proxy_websocket_requires_login(client, project, fake):
+def test_proxy_websocket_requires_the_notebook_cookie(client, project, fake):
     from starlette.websockets import WebSocketDisconnect
 
     client.post(f"/api/p/{project}/notebooks", json={"title": "a"})
     sid = client.post(f"/api/p/{project}/notebooks/a/session").json()["session"]
-    with pytest.raises(WebSocketDisconnect) as e, client.websocket_connect(f"/api/p/{project}/nb/{sid}/ws") as w:
+    login = client.cookies.get("lh_session")
+    with pytest.raises(WebSocketDisconnect) as e, client.websocket_connect(
+            f"wss://nb.testserver/api/p/{project}/nb/{sid}/ws", headers={"cookie": f"lh_session={login}"}) as w:  # fmt: skip
         w.receive_json()
     assert e.value.code == 4401
 
@@ -254,3 +260,27 @@ def test_trim_session_json_and_sync_scope():
 def test_nbsession_public_has_no_token():
     s = NbSession("0" * 32, "p", "a", 8100, "secret")
     assert "secret" not in json.dumps(s.public(900))
+
+
+def test_a_blank_session_json_from_the_editor_keeps_the_stored_outputs(client, project, fake):
+    from learnhub.notebooks import blank_session
+
+    path = "notebooks/__marimo__/session/a.py.json"
+    empty_out = {"type": "data", "data": {"text/plain": ""}}
+    blank = {"version": "1", "cells": [{"id": "Hbol", "code_hash": "x", "outputs": [empty_out], "console": []},
+                                       {"id": "MJUe", "code_hash": "y", "outputs": [], "console": []}]}  # fmt: skip
+    out = {"type": "data", "data": {"text/plain": "42"}}
+    ran = {"version": "1", "cells": [{"id": "Hbol", "code_hash": "x", "outputs": [out], "console": []}]}
+    assert blank_session(path, json.dumps(blank).encode()) and not blank_session(path, json.dumps(ran).encode())
+    assert not blank_session("notebooks/a.py", json.dumps(blank).encode())
+    client.post(f"/api/p/{project}/notebooks", json={"title": "a"})
+    client.put(f"/api/p/{project}/file/{path}", content=json.dumps(ran).encode(), headers={"If-None-Match": "*"})
+    sid = client.post(f"/api/p/{project}/notebooks/a/session").json()["session"]
+    # the editor opened without running anything (or shut down): its empty session json is not written
+    fake.files[sid][path] = json.dumps(blank).encode()
+    r = client.post(f"/api/p/{project}/notebooks/a/session/sync").json()
+    assert path not in r["written"] and json.loads(client.get(f"/api/p/{project}/file/{path}").text) == ran
+    assert any(c[1] == f"/nb/{sid}/ack" and path in c[2]["paths"] for c in fake.calls)
+    # cells ran in the editor: written as usual
+    fake.files[sid][path] = json.dumps(ran | {"cells": ran["cells"] * 2}).encode()
+    assert path in client.post(f"/api/p/{project}/notebooks/a/session/sync").json()["written"]

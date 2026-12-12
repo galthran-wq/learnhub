@@ -24,8 +24,17 @@ HOP = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", 
 DROP_IN = HOP | {"host", "cookie", "authorization", "origin", "referer", "content-length", "x-forwarded-for",
                  "x-forwarded-host", "x-forwarded-proto", "forwarded"}  # fmt: skip
 DROP_OUT = HOP | {"set-cookie", "content-length", "server"}
-# the editor is embedded by the web app only
-FRAME = "frame-ancestors 'self'"
+# the editor is embedded by the web app only (main.py passes frame-ancestors <the app's origin>)
+FRAME = "frame-ancestors 'none'"
+# marimo's rough edges in learnhub, hidden in the editor page: the "Missing packages -> Install" alert (the sandbox has
+# no internet; only the preinstalled packages exist) and the notebook's file name / path in the header (the tab has
+# the title). Selectors from marimo 0.26.1's frontend (pinned in the sandbox image and the dev dependencies).
+EDITOR_CSS = (
+    '<style id="learnhub-nb">'
+    ".fixed.top-5.left-12.z-200.pointer-events-none{display:none!important}"
+    "#filename-input,.filename-input,[data-testid=filename-input]{display:none!important}"
+    "</style>"
+)
 
 
 class Proxy:
@@ -37,13 +46,17 @@ class Proxy:
         url = f"{'ws' if ws else 'http'}://{self.host}:{sess.port}{sess.base_url}/{path}"
         return url + (f"?{query}" if query else "")
 
-    async def http(self, sess: NbSession, path: str, request: Request) -> Response:
+    async def http(self, sess: NbSession, path: str, request: Request, frame: str = FRAME) -> Response:
         headers = {k: v for k, v in request.headers.items() if k.lower() not in DROP_IN}
         headers["authorization"] = f"Bearer {sess.token}"
+        page = path == "" and request.method == "GET"  # the editor page: gets EDITOR_CSS
+        if page:
+            headers["accept-encoding"] = "identity"
         req = self.client.build_request(
             request.method, self.upstream(sess, path, request.url.query), headers=headers,
             content=request.stream() if request.method not in ("GET", "HEAD") else None,
         )  # fmt: skip
+        req.headers.pop("cookie", None)  # httpx's jar keeps what marimo set: never send it on (other sessions)
         try:
             r = await self.client.send(req, stream=True)
         except httpx.HTTPError as e:
@@ -52,10 +65,20 @@ class Proxy:
         for k, v in r.headers.multi_items():
             if k.lower() not in DROP_OUT:
                 out[k] = v
+        out["content-security-policy"] = frame
+        out["x-content-type-options"] = "nosniff"
+        out.setdefault("cache-control", "no-cache")
+        if page and r.status_code == 200 and r.headers.get("content-type", "").startswith("text/html") \
+                and "content-encoding" not in r.headers:  # fmt: skip
+            try:
+                html = (await r.aread()).decode("utf-8", "replace")
+            finally:
+                await r.aclose()
+            html = html.replace("</head>", EDITOR_CSS + "</head>", 1)
+            out.pop("content-type", None)
+            return Response(html, status_code=200, headers=out, media_type="text/html; charset=utf-8")
         if "content-length" in r.headers:  # raw bytes are forwarded as they came (still encoded)
             out["content-length"] = r.headers["content-length"]
-        out["content-security-policy"] = FRAME
-        out.setdefault("cache-control", "no-cache")
         return StreamingResponse(r.aiter_raw(), status_code=r.status_code, headers=out,
                                  background=BackgroundTask(r.aclose))  # fmt: skip
 

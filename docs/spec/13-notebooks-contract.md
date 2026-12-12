@@ -153,24 +153,59 @@ Sync now (the api also syncs every 2 s on its own).
 `{"path": "notebooks/x.py", "at": "<iso>", "kept": "editor", "discarded_sha": "<git blob sha> | null",
 "message": "…"}`; the discarded version is stored as a git blob (`Notebooks.discarded(ws, sha)` reads it).
 
-### The proxy: `/api/p/{p}/nb/{session}/…`
+### `POST /api/p/{p}/notebooks/{slug}/session/embed` → 200 | 404 | 503
 
-The web embeds the editor with `<iframe src="{Session.url}">` (keep the trailing `/`; `/api/p/{p}/nb/{session}`
-redirects there). Every method (GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS) and WebSocket upgrades under that
-prefix go to the session's marimo server, which runs with `--base-url /api/p/{p}/nb/{session}`, so paths are
-forwarded unchanged. The proxy needs the login (cookie; the iframe sends it), checks the WebSocket `Origin` like the
-live channel, adds marimo's own bearer token, and passes on neither the learner's `Cookie`, `Authorization`,
-`Origin` nor `Referer`; it drops marimo's `Set-Cookie` and sets `Content-Security-Policy: frame-ancestors 'self'`.
-Errors: 401 no login, 404 no such session (or another project's), 410 ended, 502 marimo unreachable; WebSocket
-closes 4401 / 4403 / 4404 / 1011.
+`{"url": "https://nb.<host>/api/p/{p}/nb/{session}/?token=<one-time>", "origin": "https://nb.<host>",
+"session": "<id>", "expires_in": 60}`: the link the web puts in the iframe. Needs the login and a running session
+(404 otherwise); 503 when the server has no notebook host (`LEARNHUB_NOTEBOOK_ORIGIN`). Ask for a fresh one every time
+the iframe is (re)created: the token works once, within 60 s.
+
+### The notebook host
+
+The editor and every notebook output (HTML, widgets, script) run on **their own origin**,
+`LEARNHUB_NOTEBOOK_ORIGIN` (production: `https://nb.learnhub.5.9.39.154.sslip.io`, a Caddy site block proxying to
+the same api), never on the app's. Code: `learnhub/nbhost.py`.
+
+- **Routing.** On the notebook host only `/api/p/{p}/nb/{session}…` (HTTP and WebSocket) is answered; every other
+  path is 404 (WebSocket: closed 4404), including `/`, `/api/health`, `/api/auth/*`. On the app's host the proxy paths
+  are 404. Without a notebook origin the proxy is off everywhere. The split is by the `Host` header (Caddy passes it on).
+- **The app's cookie** (`lh_session`) is host-only (no `Domain`): browsers never send it to the notebook host, and the
+  notebook host ignores it (and `Authorization`) anyway.
+- **Capability.** `…/session/embed` mints a token signed by the api (HMAC, a key made at start), bound to the project,
+  the notebook session and the learner's login session, valid 60 s and **once**. The iframe's first request
+  `GET <origin>/api/p/{p}/nb/{session}/?token=…` redeems it: 303 to the same URL without `token` (other query
+  parameters kept) with `Set-Cookie: lh_nb=<signed>; Path=/api/p/{p}/nb/{session}/; HttpOnly; SameSite=Lax`
+  (+ `Secure`), host-only. Every later request (assets, marimo's api, the WebSocket) carries that cookie; it is valid
+  for that project and session only (checked, not just by its path), while the login session lives (logout or
+  revoking the device ends it), at most 12 h. A wrong, used, expired or foreign token: 401 (JSON
+  `{"detail": "this notebook link has expired: open the notebook again in learnhub"}`).
+- **Framing.** Responses on the notebook host carry `Content-Security-Policy: frame-ancestors <the app's origin>`
+  (`LEARNHUB_APP_ORIGIN`, else the `Origin` of the embed request), `X-Content-Type-Options: nosniff`. The web embeds
+  `<iframe sandbox="allow-scripts allow-same-origin allow-downloads allow-popups allow-forms allow-modals">`, never
+  `allow-top-navigation`. `allow-same-origin` is safe here: the frame's origin is the notebook host, not the app, so
+  it can't reach the app's DOM, storage or cookies; marimo needs it for its own api calls, WebSocket and storage.
+- **Same site.** `nb.<host>` and `<host>` must be the same site (same registrable domain) so the `lh_nb` cookie is a
+  first-party cookie in the iframe: Safari and WKWebView block third-party cookies in frames. `sslip.io` is not on
+  the public suffix list, so `nb.learnhub.5.9.39.154.sslip.io` and `learnhub.5.9.39.154.sslip.io` are one site. A
+  move to another domain must keep the notebook host a subdomain of the app's registrable domain.
+- **Local runs and tests.** The notebook host is the same api on a second port (another port is another origin and
+  the same site): `python -m learnhub.devserve --port 8931 --port 9931` with
+  `LEARNHUB_NOTEBOOK_ORIGIN=http://127.0.0.1:9931` (`apps/web/scripts/test-server.sh` does this and also starts the
+  sandbox runner locally). pytest uses `https://nb.testserver` (`conftest.nb_open`).
+
+### The proxy: `/api/p/{p}/nb/{session}/…` (notebook host only)
+
+Every method (GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS) and WebSocket upgrades under that prefix go to the
+session's marimo server, which runs with `--base-url /api/p/{p}/nb/{session}`, so paths are forwarded unchanged
+(`Session.url` is that path; on the notebook host). The proxy needs the `lh_nb` cookie above, accepts a WebSocket only
+with no `Origin` or the notebook host's, adds marimo's own bearer token, and passes on neither the browser's `Cookie`,
+`Authorization`, `Origin` nor `Referer` (nor cookies marimo set earlier); it drops marimo's `Set-Cookie`. The editor
+page (`…/{session}/`) gets a small stylesheet that hides marimo's "Missing packages → Install" alert (the sandbox is
+offline; only the preinstalled packages exist) and the file name / sandbox path in its header. Errors: 401 no or bad
+notebook cookie, 404 no such session (or another project's; also every path on the wrong host), 410 ended, 502 marimo
+unreachable; WebSocket closes 4401 / 4403 / 4404 / 1011.
 
 Proxied traffic (HTTP and WebSocket messages) counts as activity for the idle timeout.
-
-**Security note.** The editor and every notebook output (HTML, widgets) run on the app's origin: script in an output
-can call the api with the learner's cookie. Notebooks are written by the learner and the tutor, so this is the same
-trust as the tutor's file writes, but a prompt-injected notebook could misuse it. Embed the iframe with
-`sandbox="allow-scripts allow-same-origin allow-forms allow-downloads allow-modals allow-popups"` at most and never
-with `allow-top-navigation`; a separate hostname for notebooks would close this fully (not done).
 
 ### Sync rules
 
@@ -178,6 +213,8 @@ Synced paths: everything under `notebooks/` except `__marimo__/cache/`, `__pycac
 Files a notebook writes elsewhere in its copy stay in the sandbox and are lost when the session ends.
 
 - Editor changed a file, workspace didn't → written into the workspace (your edit, quiet-period commit).
+- Except a session json from the editor with no output at all (marimo writes one when the editor opens without
+  running anything, and when it shuts down): it never replaces stored outputs, so the last outputs keep showing.
 - Workspace changed (a tutor edit, an undo, a job) and the editor didn't → pushed into the session; marimo reloads
   the notebook.
 - Both changed since the last sync → **the editor wins**: its version is written into the workspace, the workspace
@@ -317,10 +354,39 @@ the internal network; data on the `sandbox-data` volume (`/data/sessions`, `/dat
 | `LEARNHUB_NOTEBOOK_IDLE_SECONDS` | 900 | idle timeout of a session |
 | `LEARNHUB_NOTEBOOK_SYNC_SECONDS` | 2 | sync interval |
 | `LEARNHUB_NOTEBOOK_RUN_TIMEOUT` | 300 | headless runs |
-| `LEARNHUB_NOTEBOOK_HOST` | host of `LEARNHUB_SANDBOX_URL` | where session ports are reached |
+| `LEARNHUB_NOTEBOOK_HOST` | host of `LEARNHUB_SANDBOX_URL` | where session ports are reached (internal) |
+| `LEARNHUB_NOTEBOOK_ORIGIN` | "" (no proxy) | the notebook host's public origin, e.g. `https://nb.learnhub.5.9.39.154.sslip.io` |
+| `LEARNHUB_APP_ORIGIN` | the embed request's `Origin` | the only origin allowed to frame the editor |
 | `LEARNHUB_JOBS_PER_PROJECT` | 2 | running jobs per project |
 | `LEARNHUB_JOB_COST_CAP_USD` | 1.0 | default cap per job |
 | sandbox `SANDBOX_NB_MEMORY_MB` | 2048 | per session (and per headless run) |
 | sandbox `SANDBOX_NB_MAX_SESSIONS` | 3 | sessions at once |
 | sandbox `SANDBOX_NB_ADDRESS_SPACE_MB` | 8192 | RLIMIT_AS per process |
 | sandbox `SANDBOX_NB_IDLE_SECONDS` | 1800 | the sandbox's own safety net when the api stops touching a session |
+
+## Stage 3: the web app
+
+Code: `apps/web/src/lib/notebooks.ts` (api, jobs store, logs), `components/NotebookView.tsx` (the tab),
+`components/JobsPanel.tsx`, `components/chat/NotebookCards.tsx` (job and notebook cards), Home's Notebooks section.
+
+- **Tab and route.** A notebook is a tab of kind `notebook` (`{kind: "notebook", path: "notebooks/<slug>.py"}`), route
+  `/p/{p}/notebooks/<slug>`, opened by Home, ⌘K, `lh://notebook/…` links (all three forms) and chat cards. Opening it
+  calls `POST …/session {client: <tab id>}`, then `…/session/embed`, and loads the iframe; marimo shows the stored
+  outputs stale until a cell runs. The tab heartbeats every 30 s (also hidden), stays mounted when another tab is
+  shown (the editor keeps its state), and `DELETE …/session?client=<tab id>` when it closes (or the workspace goes
+  away). Reloading the page does not leave (the session's 15-minute idle stop cleans up); the reloaded tab rejoins.
+  A `notebook_session` event with `state: stopped` shows the reason and "Open again"; 429 says three are open.
+- **Chat context.** With a notebook tab focused, `chat_send` carries `notebook: {"path"}`; `view_state` and
+  `get_view_state` carry `notebook: {"path"}` (focused tab, else one on screen). `cell` is not sent: the editor is
+  on another origin and the web can't see which cell the learner looks at.
+- **Cards.** A tool record's `card` with `type: "job"` renders as a job card (title, status, progress, elapsed,
+  cost, Log, Cancel), live from `job` events by `job_id` (the job is fetched once if the store lacks it); when `done`
+  with a `notebook` it becomes an attachment that opens the notebook (`ok: false`: "Built, but some cells still
+  fail"). `type: "notebook"` renders as an attachment with the edits; `applied: false` says the learner's open edits
+  were kept. `job_notes` on user messages are ignored.
+- **Jobs.** ⌘K "Jobs" and a spinner with a count in the tab bar (only while something is queued or running) open the
+  jobs panel: the latest 30 jobs, each opens to its log (`tail=200`, then `job_log`, refilled after a reconnect) with
+  Cancel and, for a finished notebook job, Open notebook.
+- **iPad.** The iframe scrolls and takes touch by itself. While it has the focus (`document.activeElement` is the
+  iframe) the app counts as typing for `lib/keyboard.ts` and ends above the keyboard. Keys typed inside the editor
+  never reach the app (⌘K, ⌘J work after tapping outside it; the shell's forwarded tab keys always work).

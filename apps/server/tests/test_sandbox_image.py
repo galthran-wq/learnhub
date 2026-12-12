@@ -15,7 +15,7 @@ import urllib.request
 from pathlib import Path
 
 import pytest
-from conftest import ws_connect
+from conftest import nb_open, nb_ws_connect
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("LEARNHUB_TEST_SANDBOX_IMAGE") != "1" or not shutil.which("docker"),
@@ -142,9 +142,10 @@ def test_image_headless_run_and_session(client, project, container):
 
     sess = client.post(f"/api/p/{project}/notebooks/gnn/session").json()
     assert sess["state"] == "running", sess
-    page = client.get(sess["url"])
+    url = nb_open(client, project, "gnn")  # the notebook host (nbhost.py)
+    page = client.get(url)
     assert page.status_code == 200 and "<marimo-server-token" in page.text
-    with ws_connect(client, sess["url"] + "ws?session_id=s_image1") as w:
+    with nb_ws_connect(client, url + "ws?session_id=s_image1") as w:
         assert w.receive_json()
     # the editor's copy in the container: an edit syncs back
     sid = sess["session"]

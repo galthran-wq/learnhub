@@ -264,6 +264,13 @@ class AuthStore:
             self._maybe_reload()
             return sorted(self._sessions.values(), key=lambda s: s.created)
 
+    def alive(self, session_id: str) -> bool:
+        """The login session exists and has not expired (the notebook host's cookie is bound to one)."""
+        now = time.time()
+        with self.lock:
+            self._maybe_reload()
+            return any(s.id == session_id and s.expires > now for s in self._sessions.values())
+
     def revoke(self, session_id: str) -> bool:
         with self.lock:
             self._maybe_reload()
