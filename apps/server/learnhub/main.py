@@ -30,9 +30,11 @@ from .nbproxy import Proxy
 from .notebooks import NotebookError, Notebooks, notebook_path, notebook_run_job, read_outputs
 from .tts import Speech, TtsError
 from .tutor import chats as chatmod
+from .tutor import nbcommon
 from .tutor.harness import Tutor
 from .tutor.memory import ensure as memory_ensure
 from .tutor.memory import strip_frontmatter
+from .tutor.nbbuild import build_notebook
 from .util import now_iso, redact_logs, slugify
 from .voice import WORKER_SESSION, Voice
 from .workspace import (
@@ -143,6 +145,7 @@ class State:
         self.nbproxy = Proxy(self.notebooks.runner.host)
         self.jobs = Jobs(s.data_dir / "jobs", self.hub.broadcast, self, s.jobs_per_project, s.job_cost_cap_usd)
         self.jobs.register("notebook_run", notebook_run_job)
+        self.jobs.register("notebook_build", build_notebook)
 
     def spawn(self, coro) -> asyncio.Task:
         t = asyncio.create_task(coro)
@@ -781,7 +784,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         chat = chatmod.load(ws, chat_id) if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", chat_id) else None
         if chat is None:
             raise HTTPException(404, "no such chat")
-        return chat.public()
+        out = chat.public()
+        nbcommon.refresh_cards(out["messages"], st.jobs)  # job cards as the jobs are now
+        return out
 
     @app.post("/api/p/{project}/chats", status_code=201)
     async def new_chat(project: str, body: ChatIn | None = None, _: Session = auth):

@@ -324,3 +324,114 @@ the internal network; data on the `sandbox-data` volume (`/data/sessions`, `/dat
 | sandbox `SANDBOX_NB_MAX_SESSIONS` | 3 | sessions at once |
 | sandbox `SANDBOX_NB_ADDRESS_SPACE_MB` | 8192 | RLIMIT_AS per process |
 | sandbox `SANDBOX_NB_IDLE_SECONDS` | 1800 | the sandbox's own safety net when the api stops touching a session |
+
+## Stage 2: the tutor and notebook builds
+
+Code: `learnhub/tutor/nbtools.py` (the tutor's tools), `learnhub/tutor/nbbuild.py` (the `notebook_build` job),
+`learnhub/tutor/nbcommon.py` (cards, links, notes, outputs for the model), `learnhub/nbcells.py` (reading and
+editing cells without marimo).
+
+### Links
+
+A notebook is linked like a note: **`lh://notebook/notebooks/<slug>.py`** (the full workspace path after
+`lh://notebook/`). The tutor writes these in answers (`[Karate centrality](lh://notebook/notebooks/karate.py)`); job
+cards and tool results carry them as `link`. A parser should also accept `lh://notebook/<slug>.py` and
+`lh://notebook/<slug>` (the server's `slug_of` does). Clicking one opens the notebook (starts or joins its session).
+
+### Job kind `notebook_build`
+
+`params: {"notebook": "<slug>", "path": "notebooks/<slug>.py", "title", "goal", "context": "<chat excerpt + the
+tutor's notes>", "model": "<the chat's model id>", "rework": bool}`. Started by the tutor's `start_notebook` (with
+`chat_id` = the chat), or `POST …/jobs` with that kind. Title `Build notebook: <title>`.
+
+An AI agent (the chat's model, else the default tutor model) writes the notebook, runs it headless in the sandbox,
+reads every cell's status, outputs and errors and sees the figures as images (a model without image input gets them
+described by `LEARNHUB_TUTOR_VISION_MODEL`), fixes and reruns until it runs cleanly or a limit hits:
+
+- the job's cost cap (`cost_cap_usd`, default `LEARNHUB_JOB_COST_CAP_USD` = $1): every model response is added to the
+  job (`cost_usd` grows while it runs) and to the cost ledger (`costs.jsonl`, `kind: "job"`, `job: <id>`,
+  `chat: <chat id>`); the daily/monthly caps are checked before every request (over them: the job fails with
+  `CostCapReached: Daily cost cap reached …`);
+- `LEARNHUB_NOTEBOOK_BUILD_MAX_REQUESTS` (60) model requests (then it ends `done` with `ok: false` if it still fails);
+- `LEARNHUB_NOTEBOOK_BUILD_MAX_RUNS` (12) headless runs.
+
+Everything goes into one workspace turn, committed `ai: notebook <slug>` when the job ends however it ends: the
+notebook and the session json of its last run (so a cancelled or capped build keeps what it wrote; a capped build
+gets a last headless run first, which costs nothing). An open editor gets the file by the normal sync.
+
+Log lines (`job_log`), in order: `queued: …`, `started`, `building notebooks/<slug>.py with <model>` (or
+`reworking`), `writing the notebook (7 cells)`, `replaced cell 3 (of 7)` / `inserted a cell after cell 2 (of 8)` /
+`deleted cell 4 (of 6)`, `running the notebook (run 2)`, `error in cell 3: NameError: name 'G' is not defined,
+fixing` (level `error`; the root cause only, not marimo's "Ancestor raised" echoes), `ran cleanly`,
+`notebooks/<slug>.py: runs cleanly, 2 run(s)`, `done` | `stopped at the cost cap; keeping what is written` +
+`failed: cost cap reached ($1.02 of $1.00)` | `cancelled`. `progress`: `planning`, `writing 7 cells`,
+`editing: replaced cell 3`, `running (run 2)`.
+
+`result` (set at the start, completed at the end):
+
+```json
+{"paths": ["notebooks/karate.py", "notebooks/__marimo__/session/karate.py.json"],
+ "notebook": "notebooks/karate.py", "link": "lh://notebook/notebooks/karate.py", "title": "Karate centrality",
+ "model": "moonshotai/kimi-k3.1-pro", "ok": true, "errors": [], "runs": 2,
+ "summary": "2-4 sentences: what the notebook shows"}
+```
+
+`errors` (when `ok` is false): `[{"cell": 3, "name": "NameError", "message": "…"}]`. A cancelled or failed job has
+the first five keys (`ok` etc. are missing).
+
+### Chat records
+
+Tool calls in an assistant message (`tools: [{name, args, status, summary?, offset?, ref?, card?}]`, as stored in
+`chats/<id>.jsonl`, sent live in `chat_tool` and returned by `GET …/chats/{id}`) carry a `card` for two tools:
+
+`start_notebook` → a **job card**:
+
+```json
+{"type": "job", "job_id": "job_018c3f2a1b2c9f3e2a", "kind": "notebook_build", "title": "Build notebook: Karate
+ centrality", "status": "queued | running | done | failed | cancelled", "progress": "running (run 2)" | null,
+ "cost_usd": 0.04, "cost_cap_usd": 1.0, "error": null | "cost cap reached ($1.02 of $1.00)",
+ "created": "<iso>", "finished": "<iso>" | null,
+ "notebook": "notebooks/karate.py", "link": "lh://notebook/notebooks/karate.py", "ok": true}
+```
+
+`ok` appears once the build has ended `done` (false: it still has failing cells). The stored card is a snapshot;
+`GET …/chats/{id}` returns every job card refreshed from the job as it is now, and the next turn of the chat stores
+the refreshed card. Live: update the card from `job` events with the same `job_id` (same fields: `status`,
+`progress`, `cost_usd`, `error`, `result.ok`; `job_log` for a log view). `job_card` in nbcommon.py builds it.
+
+`edit_notebook` → a **notebook card**:
+
+```json
+{"type": "notebook", "path": "notebooks/karate.py", "link": "lh://notebook/notebooks/karate.py",
+ "edits": ["replaced cell 3", "inserted a cell after cell 3"], "applied": true, "ok": true}
+```
+
+`applied: false`: the learner's open editor changed the notebook at the same moment; their version was kept and the
+change is not in the file (the answer says so). `ok` (present when it ran after the edit): the notebook ran cleanly.
+
+Every notebook tool's record also has `ref: {"path": "notebooks/<slug>.py"}`.
+
+User messages may carry **`job_notes`**: `[{"job_id", "status", "text"}]`, the jobs started in this chat that ended
+before this message (each told to the tutor once, in this message's context). The web may ignore them or show a
+small "build finished" divider; the job card already shows the outcome.
+
+### The open notebook in the tutor's context
+
+`get_view_state` (and the `view_state` the web reports) may carry **`notebook: {"path": "notebooks/<slug>.py",
+"cell"?: <0-based index in file order> | "<marimo cell id>"}`** when the learner has a notebook open (alongside or
+instead of `source`/`page`). The tutor then gets the notebook's path, title, cell count and, with `cell`, that cell's
+code, status, text output, errors and figure count; "this cell" means it. Cell indices are the order of the cells in
+the file, which is also the order of `cells` in `GET …/outputs` (so `cell` = the index of the cell whose output
+the learner looks at; a marimo cell id is matched against the stored outputs' `id`).
+
+### Tutor tools
+
+| Tool | Does |
+|---|---|
+| `start_notebook(goal, title, notebook?, context?)` | submits `notebook_build` for a new notebook (slug from the title, unique; never a package name) or a rework of `notebook`; returns `{job_id, status, notebook, link, cost_cap_usd}`; the job card |
+| `list_jobs(status?)`, `job_status(job_id)`, `cancel_job(job_id)` | the project's jobs; status adds the result and the last 15 log lines |
+| `read_notebook(path, run=false)` | cells: number, kind, code, status (`ok`/`error`/`empty`/`not run`), `stale` (code changed since the stored outputs), text outputs, errors with tracebacks, console, figure count; `run=true` runs it first |
+| `view_notebook_output(path, cell)` | the cell's figures (PNG/JPEG, up to 4) as images for the model |
+| `edit_notebook(path, edits? \| source?, run=true)` | `edits: [{op: replace\|insert_after\|delete, cell, code?}]` (cell bodies; indices before the edits) or a whole file; written in the chat turn, pushed to an open editor at once (`sync_project`), then run headless; reports a conflict with the open editor instead of retrying |
+
+Before reading or editing, the tools pull an open editor's latest edits into the workspace.
