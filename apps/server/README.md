@@ -148,6 +148,7 @@ A pydantic-ai agent ([0007](../../docs/decisions/0007-harness-pydantic-ai.md)) s
 | memory, git | `memory_update`, `history`, `undo` |
 | sandbox | `bash`: see below |
 | teaching | `use_skill`, `end_skill`, `walkthrough_step`, `walkthrough_end`, `suggest_replies` |
+| pronunciation | `pronounce(text, language, ipa?)`: a player in the answer where it was called (the call's record in the chat carries `card {text, lang, ipa?}`; the web shows it as a ```pronounce block). Audio: `GET /api/tts?text=&lang=` (≤ 500 characters), OpenRouter `LEARNHUB_TTS_MODEL` (default `x-ai/grok-voice-tts-1.0`, voice `eve`, MP3) with `OPENROUTER_API_KEY`, cached by hash(text, lang, model, voice) in `<data_dir>/tts-cache/`; one ledger line `kind: tts` per synthesis, refused (429) at the cost caps (`tts.py`). |
 
 **Skills** are teaching modes and task playbooks. They are Markdown files with `name` and `description` frontmatter in `tutor/skills/`, and a project can override or add skills in `<project>/skills/*.md`. The learner invokes one in words or with `/name`; the prompt also tells the model to load the skill for a task it covers.
 - Modes stay active until they end: `walkthrough`, `low-energy`, `quiz` (one question per message, feedback with a link, then the next question).

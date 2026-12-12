@@ -31,7 +31,11 @@ export interface ChatQuote { source: string; page: number; quote: string; prefix
 export const PAGE_QUOTE = { kind: "page" } as const;
 export const isPageQuote = (q: ChatQuote) => (q.anchor as { kind?: string } | undefined)?.kind === "page";
 /** A tool call; `offset` is where it happened in the (left-trimmed) assistant text (contract 11). */
-export interface ToolLine { name: string; status: "started" | "done" | "error"; summary?: string; args?: unknown; offset?: number }
+export interface ToolLine {
+  name: string; status: "started" | "done" | "error"; summary?: string; args?: unknown; offset?: number;
+  /** `pronounce`: the player shown where the call was made. */
+  card?: { text: string; lang?: string; ipa?: string };
+}
 export interface Walkthrough { step: number; total: number; title?: string; active?: boolean }
 export interface ChatMsg {
   id: string; role: "user" | "assistant" | "tool" | "system"; text: string; quotes?: ChatQuote[]; tools?: ToolLine[];
@@ -102,7 +106,7 @@ export function normalizeMessage(m: any): ChatMsg {
   if (typeof m?.text === "string") text = m.text;
   else if (typeof m?.content === "string") text = m.content;
   else if (Array.isArray(m?.content)) text = m.content.map((b: any) => (typeof b === "string" ? b : b?.type === "text" ? b.text : "")).join("");
-  const tools: ToolLine[] | undefined = Array.isArray(m?.tools) ? m.tools.map((t: any) => ({ name: t.name ?? "tool", status: t.status ?? "done", summary: t.summary, args: t.args, ...(typeof t.offset === "number" ? { offset: t.offset } : {}) })) : undefined;
+  const tools: ToolLine[] | undefined = Array.isArray(m?.tools) ? m.tools.map((t: any) => ({ name: t.name ?? "tool", status: t.status ?? "done", summary: t.summary, args: t.args, ...(typeof t.offset === "number" ? { offset: t.offset } : {}), ...(t.card && typeof t.card === "object" ? { card: t.card } : {}) })) : undefined;
   const w = m?.walkthrough && typeof m.walkthrough === "object" ? m.walkthrough : undefined;
   return {
     id: m?.id ?? mid(), role, text, tools,
@@ -214,7 +218,7 @@ function apply(type: TurnEvent, p: any) {
     const tools = [...t.tools];
     const i = tools.findIndex((x) => x.name === p.name && x.status === "started");
     const offset = typeof p.offset === "number" ? p.offset : t.text.replace(/^\s+/, "").length;
-    const line: ToolLine = { name: p.name, status: p.status, summary: p.summary, args: p.args, offset };
+    const line: ToolLine = { name: p.name, status: p.status, summary: p.summary, args: p.args, offset, ...(p.card ? { card: p.card } : {}) };
     if (i >= 0 && p.status !== "started") tools[i] = { ...tools[i], ...line, offset: tools[i].offset ?? offset }; else tools.push(line);
     return { ...t, tools };
   });

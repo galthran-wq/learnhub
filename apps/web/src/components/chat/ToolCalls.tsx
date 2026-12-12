@@ -4,6 +4,7 @@
 import { useState } from "react";
 import { ChevronRight } from "lucide-react";
 import type { ToolLine } from "@/lib/chat";
+import { blockMarkdown, blockSource } from "@/lib/pronounce";
 import { cn, trunc } from "@/lib/utils";
 import { Spinner } from "../ui";
 
@@ -13,10 +14,13 @@ export type Segment = { kind: "text"; text: string } | { kind: "tools"; calls: T
  *  the quick replies (they show as chips) and the walkthrough's step marks (the step header and dividers show them). */
 export const HIDDEN_TOOLS = new Set(["use_skill", "end_skill", "suggest_replies", "walkthrough_step", "walkthrough_end"]);
 
+/** A `pronounce` call shows as its player (a ```pronounce block in the text), not as a tool line. */
+const player = (c: ToolLine) => (c.name === "pronounce" && c.status === "done" && c.card?.text ? blockMarkdown(blockSource(c.card)) : null);
+
 /** Split the (left-trimmed) text at the tool calls' offsets. Calls without an offset go first (older messages). */
 export function interleave(text: string, tools: ToolLine[] = []): Segment[] {
   const t = text.replace(/^\s+/, "");
-  const at = tools.filter((c) => !HIDDEN_TOOLS.has(c.name)).map((c, i) => ({ c, i, at: Math.min(Math.max(0, c.offset ?? 0), t.length) })).sort((a, b) => a.at - b.at || a.i - b.i);
+  const at = tools.filter((c) => !HIDDEN_TOOLS.has(c.name) && !(c.name === "pronounce" && c.status === "started")).map((c, i) => ({ c, i, at: Math.min(Math.max(0, c.offset ?? 0), t.length) })).sort((a, b) => a.at - b.at || a.i - b.i);
   const out: Segment[] = [];
   let pos = 0;
   for (const { c, at: p } of at) {
@@ -24,8 +28,10 @@ export function interleave(text: string, tools: ToolLine[] = []): Segment[] {
       if (t.slice(pos, p).trim()) out.push({ kind: "text", text: t.slice(pos, p) });
       pos = p;
     }
+    const block = player(c);
     const last = out[out.length - 1];
-    if (last?.kind === "tools") last.calls.push(c); else out.push({ kind: "tools", calls: [c] });
+    if (block) out.push({ kind: "text", text: block });
+    else if (last?.kind === "tools") last.calls.push(c); else out.push({ kind: "tools", calls: [c] });
   }
   if (t.slice(pos).trim()) out.push({ kind: "text", text: t.slice(pos) });
   return out;
@@ -88,6 +94,7 @@ export function describe(c: ToolLine, title: (source: string) => string | undefi
     case "walkthrough_step": return `Step ${a.step ?? "?"} of ${a.total ?? "?"}${a.title ? `: ${a.title}` : ""}`;
     case "walkthrough_end": return "Ended the walkthrough";
     case "suggest_replies": return "Suggested replies";
+    case "pronounce": return `Pronounced ${q(a.text)}`;
     default: {
       const n = c.name.replace(/_/g, " ");
       return n.charAt(0).toUpperCase() + n.slice(1) + (s && c.status === "done" ? ` (${trunc(s, 60)})` : "");
@@ -103,7 +110,7 @@ const SHORT: Record<string, string> = {
   edit_note: "edited a note", map_read: "opened a map", map_add: "added to a map", map_add_mermaid: "drew a diagram", collection_upsert: "saved to a collection",
   collection_find: "looked up a collection", memory_update: "updated memory", bash: "ran a command", history: "looked at the history",
   undo: "undid a change", use_skill: "switched mode", end_skill: "ended the mode", walkthrough_step: "walkthrough step",
-  walkthrough_end: "ended the walkthrough", suggest_replies: "suggested replies",
+  walkthrough_end: "ended the walkthrough", suggest_replies: "suggested replies", pronounce: "pronounced",
 };
 
 export function summarize(calls: ToolLine[]): string {

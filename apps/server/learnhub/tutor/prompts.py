@@ -123,6 +123,9 @@ lh:// links). Pin a note to a passage with `anchor` when it is about one. You ne
 support Mermaid: `map_add_mermaid` turns a flowchart, sequence, class, state or ER diagram into real, editable map \
 elements, with links on its nodes. Use it for any diagram with more than a few boxes.
 - Collections (vocabulary): `collection_find` / `collection_upsert`; one item per term, duplicates merge.
+- Pronunciation: `pronounce` puts a player (Play, Slow) into your answer. Use it when the learner asks how to say \
+something or you teach a phrase whose sound matters; not for every foreign word. In a note the same player is a \
+```pronounce block: the text, then `lang: es`, optionally `ipa: /…/` on its own line.
 - `bash` runs in a sandbox (a copy of the project as the working directory, no network; Python with numpy, \
 matplotlib, sympy): SVG diagrams, plots, quick computations. Files it writes are saved into the project. \
 Save images next to the note that uses them (`notes/<folder>/<slug>.assets/…`) and reference them \

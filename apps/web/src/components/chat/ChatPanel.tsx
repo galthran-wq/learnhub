@@ -18,6 +18,8 @@ import { clearCallError, loadVoiceConfig, startCall, voice } from "@/lib/voice";
 import { deleteWithUndo, renameChat } from "@/lib/manage";
 import { shownTabs, useLayout } from "@/lib/workspace";
 import { pageLabel } from "@/lib/labels";
+import { blockMarkdown, installCopy, parseBlock } from "@/lib/pronounce";
+import { PronounceCard } from "../Pronounce";
 import { Button, Menu, prompt, Tip } from "../ui";
 import { Quote } from "../reader/Side";
 import { Markdown } from "./Markdown";
@@ -108,6 +110,14 @@ export function ChatPanel({ project, variant = "side", floating = false }: { pro
     setText(t);
     requestAnimationFrame(() => { const el = input.current; if (el) { el.style.height = "auto"; if (t) el.style.height = el.scrollHeight + "px"; el.focus(); } });
   };
+  // where the caret goes once a command's text is in the composer (/pronunciation: the block's text line)
+  const caretAt = useRef<number | null>(null);
+  useEffect(() => {
+    const at = caretAt.current, el = input.current;
+    if (at === null || !el || el.value !== text) return;
+    caretAt.current = null;
+    el.setSelectionRange(at, at);
+  }, [text]);
   const slash = useSlashMenu(text, setComposer);
   const submit = async () => {
     if (text.trimStart().startsWith("/") && (await runSlash(text, setComposer))) return;
@@ -124,6 +134,12 @@ export function ChatPanel({ project, variant = "side", floating = false }: { pro
       slash: { name: "compact", args: "[instructions]", run: (a) => compact(a) }, when: () => !!chat.get().activeId, run: () => compact() },
     { id: "tutor.voice", group: "Tutor", title: "Start a voice call", keywords: "talk speak call", keys: "Alt+V", slash: { name: "voice" },
       when: () => !!voice.get().config && (voice.get().status === "idle" || voice.get().status === "error"), run: () => { void callRef.current(); } },
+    { id: "tutor.pronunciation", group: "Tutor", title: "Insert a pronunciation player", keywords: "pronounce say speak audio listen", palette: false,
+      slash: { name: "pronunciation", args: "[text]", run: (a) => {
+        // the block goes into the message; the caret waits on its first line for the text
+        caretAt.current = "```pronounce\n".length + a.length;
+        setComposer(blockMarkdown(`${a}\nlang: `));
+      } } },
     { id: "tutor.help", group: "Tutor", title: "List the commands", palette: false, slash: { name: "help" },
       run: () => addNote("Commands: type them at the start of a message.\n" + slashCommands(commands.get()).map((c) => `/${c.slash!.name}${c.slash!.args ? ` ${c.slash!.args}` : ""}: ${c.title}`).join("\n")) },
   ]), []);
@@ -429,7 +445,7 @@ function Item({ m, title, onLink, onQuote, current, last, busy }: { m: ChatMsg; 
     <div className={cn("rounded-lg bg-stone-100/80 px-3.5 py-2.5 text-ui text-stone-800", m.steer === "queued" && "opacity-70")} data-role="user" data-steer={m.steer}>
       {m.quotes?.length ? <div className="mb-2 space-y-1.5">{m.quotes.map((q, i) => <QuoteCard key={i} q={q} onOpen={onQuote} />)}</div> : null}
       {m.voice && <Mic className="mr-1.5 inline size-3.5 -translate-y-px text-stone-500" data-voice aria-label="Said in a voice call" />}
-      <span className="whitespace-pre-wrap">{m.text}</span>
+      <UserText text={m.text} />
       {m.steer === "queued" && <div className="mt-1 text-meta text-stone-500">Queued: the tutor reads it at its next step</div>}
     </div>
   );
@@ -463,6 +479,18 @@ function Item({ m, title, onLink, onQuote, current, last, busy }: { m: ChatMsg; 
       )}
     </div>
   );
+}
+
+/** The learner's text as typed; a ```pronounce block in it (the composer's /pronunciation) is a player. */
+function UserText({ text }: { text: string }) {
+  const parts = text.split(/(```pronounce\n[\s\S]*?\n```)/);
+  if (parts.length === 1) return <span className="whitespace-pre-wrap">{text}</span>;
+  installCopy();
+  return <>{parts.map((p, i) => {
+    const m = /^```pronounce\n([\s\S]*?)\n```$/.exec(p);
+    if (m) return <div key={i} data-pronounce-src={m[1]}><PronounceCard block={parseBlock(m[1])} /></div>;
+    return p.trim() ? <span key={i} className="whitespace-pre-wrap">{p.replace(/^\n+|\n+$/g, "")}</span> : null;
+  })}</>;
 }
 
 /** A walkthrough step control press (contract 11): a thin divider, not a user bubble. */
