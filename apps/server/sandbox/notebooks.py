@@ -472,11 +472,16 @@ class Notebooks:
         return s.status(token=True)
 
     def remove(self, sid: str) -> None:
+        # the session stays listed until its processes are gone: a shutdown meanwhile (SIGTERM; request threads are
+        # daemons and die with the runner) still stops it, so no marimo outlives the runner
         with self.lock:
-            s = self.sessions.pop(sid, None)
+            s = self.sessions.get(sid)
         if s is None:
             raise NotebookError(404, "no such session")
         s.remove()
+        with self.lock:
+            if self.sessions.get(sid) is s:
+                self.sessions.pop(sid)
 
     def shutdown(self) -> None:
         """Stop every session (the runner is stopping; marimo and its kernels run in sessions of their own)."""

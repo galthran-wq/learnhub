@@ -5,7 +5,10 @@ against the built image. Here marimo runs on 127.0.0.1 and the runner's data dir
 """
 
 import asyncio
+import contextlib
+import json
 import os
+import signal
 import socket
 import subprocess
 import sys
@@ -91,8 +94,52 @@ def start_runner(client, tmp_path):
 
     yield start
     for p in procs:
+        # marimo and its kernels run in sessions of their own below the runner: stop the runner (it stops its
+        # sessions), then kill whatever of its tree is left
+        tree = {pid: cmdline(pid) for pid in descendants(p.pid)}
         p.terminate()
-        p.wait(10)
+        try:
+            p.wait(15)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            p.wait(5)
+        tree |= {pid: cmdline(pid) for pid in descendants_of(set(tree))}
+        for pid, cmd in tree.items():
+            if cmd and cmdline(pid) == cmd:  # still that process (not a reused pid)
+                with contextlib.suppress(OSError):
+                    os.kill(pid, signal.SIGKILL)
+
+
+def cmdline(pid: int) -> bytes:
+    try:
+        return (Path("/proc") / str(pid) / "cmdline").read_bytes()
+    except OSError:
+        return b""
+
+
+def _children() -> dict[int, list[int]]:
+    out: dict[int, list[int]] = {}
+    for d in Path("/proc").iterdir():
+        if d.name.isdigit():
+            with contextlib.suppress(OSError, ValueError, IndexError):
+                ppid = int((d / "stat").read_text().rsplit(")", 1)[1].split()[1])
+                out.setdefault(ppid, []).append(int(d.name))
+    return out
+
+
+def descendants_of(roots: set[int]) -> set[int]:
+    """Every process below `roots` now (a kernel whose server died is reparented and no longer found here)."""
+    kids, seen, todo = _children(), set(), list(roots)
+    while todo:
+        for c in kids.get(todo.pop(), []):
+            if c not in seen:
+                seen.add(c)
+                todo.append(c)
+    return seen
+
+
+def descendants(pid: int) -> set[int]:
+    return descendants_of({pid})
 
 
 def make_notebook(client, project, src=NOTEBOOK) -> str:
@@ -145,6 +192,11 @@ def test_session_proxy_and_sync(client, project, start_runner):
     with nb_ws_connect(client, url + "ws?session_id=s_test01") as w:
         first = w.receive_json()
         assert isinstance(first, dict) and first
+    # closing it while the proxy still pumps: the handler's cleanup is not cancelled out from under it (it used to
+    # leak the pumps' CancelledError past the test client's cancel scope, now and then)
+    for i in range(15):
+        with nb_ws_connect(client, url + f"ws?session_id=s_test{i + 2:02d}") as w:
+            assert w.receive_json()
     # without the notebook host's cookie: refused
     tok = client.cookies.get("lh_nb", domain="nb.testserver")
     client.cookies.delete("lh_nb")
@@ -234,6 +286,14 @@ def test_idle_and_memory_limit_stop_sessions(client, project, start_runner):
     sess = client.post(f"/api/p/{project}/notebooks/demo/session").json()
     wait_for(lambda: client.get(f"/api/p/{project}/notebooks/demo/session").status_code == 404, timeout=20)
     assert sess["session"] not in st.notebooks.sessions
+    # and the runner has stopped its marimo (the api forgets the session before the runner is done with it)
+    wait_for(lambda: runner_sessions(st) == [], timeout=20)
+
+
+def runner_sessions(st) -> list[dict]:
+    req = urllib.request.Request(st.s.sandbox_url + "/nb", headers={"Authorization": f"Bearer {TOKEN}"})
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    return json.loads(opener.open(req, timeout=5).read())["sessions"]
 
 
 def test_headless_run_job_outputs_and_cache(client, project, start_runner):

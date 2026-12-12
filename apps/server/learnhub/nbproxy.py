@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 
+import anyio
 import httpx
 from fastapi import Request, WebSocket
 from starlette.background import BackgroundTask
@@ -24,6 +25,7 @@ HOP = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", 
 DROP_IN = HOP | {"host", "cookie", "authorization", "origin", "referer", "content-length", "x-forwarded-for",
                  "x-forwarded-host", "x-forwarded-proto", "forwarded"}  # fmt: skip
 DROP_OUT = HOP | {"set-cookie", "content-length", "server"}
+CLOSE_TIMEOUT = 5.0  # seconds for closing both ends of a proxied WebSocket
 # the editor is embedded by the web app only (main.py passes frame-ancestors <the app's origin>)
 FRAME = "frame-ancestors 'none'"
 # marimo's rough edges in learnhub, hidden in the editor page: the "Missing packages -> Install" alert (the sandbox has
@@ -123,12 +125,18 @@ class Proxy:
         finally:
             for t in tasks:
                 t.cancel()
-            with contextlib.suppress(Exception):
-                await asyncio.gather(*tasks, return_exceptions=True)
-            with contextlib.suppress(Exception):
-                await upstream.close()
-            with contextlib.suppress(Exception, WebSocketDisconnect, ConnectionClosed):
-                await client.close()
+            # The cleanup runs to its end even when this handler is being cancelled (the server shutting down, a
+            # test client closing): shielded, bounded. asyncio.wait, not gather: a gather cancelled here re-raises
+            # the pumps' own CancelledError, which an anyio cancel scope doesn't take for its own and lets escape.
+            with anyio.CancelScope(shield=True), anyio.move_on_after(CLOSE_TIMEOUT):
+                await asyncio.wait(tasks)
+                for t in tasks:
+                    if not t.cancelled():
+                        t.exception()  # retrieved: a pump that failed (the peer went away) is not an error here
+                with contextlib.suppress(Exception):
+                    await upstream.close()
+                with contextlib.suppress(Exception, WebSocketDisconnect, ConnectionClosed):
+                    await client.close()
 
     async def close(self) -> None:
         await self.client.aclose()
