@@ -1,5 +1,5 @@
 // The client side of the chat contract (11 §Chat over the project WebSocket).
-//   chat_send {chat_id?, text, quotes, source?, device, walkthrough?: "prev"|"next"|"exit", model?, msg_id?} → {chat_id, turn_id, steer?}
+//   chat_send {chat_id?, text, quotes, source?, notebook?: {path}, device, walkthrough?: "prev"|"next"|"exit", model?, msg_id?} → {chat_id, turn_id, steer?}
 //   events chat_delta {text} · chat_tool {name, args, status, summary?, offset?} · chat_steer {message} · chat_done {message, steers_unused?} · chat_error {code, message}
 //   · chat_title {chat_id, title} (the memory model named the chat after its first exchange)
 // Walkthrough Next / Back / End presses are control events: chat_send with `walkthrough`, stored as a user message with
@@ -33,8 +33,10 @@ export const isPageQuote = (q: ChatQuote) => (q.anchor as { kind?: string } | un
 /** A tool call; `offset` is where it happened in the (left-trimmed) assistant text (contract 11). */
 export interface ToolLine {
   name: string; status: "started" | "done" | "error"; summary?: string; args?: unknown; offset?: number;
-  /** `pronounce`: the player shown where the call was made. */
-  card?: { text: string; lang?: string; ipa?: string };
+  /** `pronounce`: the player shown where the call was made. Notebook tools (spec 13 §Stage 2): `{type: "job", …}`
+   *  on start_notebook, `{type: "notebook", …}` on edit_notebook (components/chat/NotebookCards.tsx). */
+  card?: { text?: string; lang?: string; ipa?: string; type?: string; [k: string]: unknown };
+  ref?: { path?: string };
 }
 export interface Walkthrough { step: number; total: number; title?: string; active?: boolean }
 export interface ChatMsg {
@@ -106,7 +108,7 @@ export function normalizeMessage(m: any): ChatMsg {
   if (typeof m?.text === "string") text = m.text;
   else if (typeof m?.content === "string") text = m.content;
   else if (Array.isArray(m?.content)) text = m.content.map((b: any) => (typeof b === "string" ? b : b?.type === "text" ? b.text : "")).join("");
-  const tools: ToolLine[] | undefined = Array.isArray(m?.tools) ? m.tools.map((t: any) => ({ name: t.name ?? "tool", status: t.status ?? "done", summary: t.summary, args: t.args, ...(typeof t.offset === "number" ? { offset: t.offset } : {}), ...(t.card && typeof t.card === "object" ? { card: t.card } : {}) })) : undefined;
+  const tools: ToolLine[] | undefined = Array.isArray(m?.tools) ? m.tools.map((t: any) => ({ name: t.name ?? "tool", status: t.status ?? "done", summary: t.summary, args: t.args, ...(typeof t.offset === "number" ? { offset: t.offset } : {}), ...(t.card && typeof t.card === "object" ? { card: t.card } : {}), ...(t.ref && typeof t.ref === "object" ? { ref: t.ref } : {}) })) : undefined;
   const w = m?.walkthrough && typeof m.walkthrough === "object" ? m.walkthrough : undefined;
   return {
     id: m?.id ?? mid(), role, text, tools,
@@ -572,6 +574,10 @@ export const takeRestore = () => { const r = chat.get().restore; if (r !== null)
 /** Source the user is reading now (sent with chat_send). Set by the workspace (PC) or the shell's view_changed (iPad). */
 let currentSource: () => string | undefined = () => undefined;
 export function setCurrentSourceGetter(f: () => string | undefined) { currentSource = f; }
+/** The notebook in the focused tab (sent with chat_send as `notebook: {path}`, spec 13 §Stage 2). */
+let currentNotebook: () => string | undefined = () => undefined;
+export function setCurrentNotebookGetter(f: () => string | undefined) { currentNotebook = f; }
+const notebookCtx = () => { const p = currentNotebook(); return p ? { notebook: { path: p } } : {}; };
 
 const newMsgId = () => "u_" + Array.from(crypto.getRandomValues(new Uint8Array(6)), (b) => b.toString(16).padStart(2, "0")).join("");
 
@@ -592,7 +598,7 @@ export async function send(text: string, extra: { walkthrough?: WalkAction; to?:
   else set((st) => ({ ...clearTray, pendingNew: [...st.pendingNew, user] }));
   sending++;
   try {
-    const r = await live(p).request("chat_send", { ...(id ? { chat_id: id } : {}), text, quotes, source: currentSource(), device, msg_id: user.id, ...(model ? { model } : {}), ...wire }).finally(() => sending--);
+    const r = await live(p).request("chat_send", { ...(id ? { chat_id: id } : {}), text, quotes, source: currentSource(), ...notebookCtx(), device, msg_id: user.id, ...(model ? { model } : {}), ...wire }).finally(() => sending--);
     if (r.turn_id) ownTurns.add(r.turn_id);
     const cid = r.chat_id as string;
     if (r.turn_id) user.turnId = r.turn_id;
@@ -622,7 +628,7 @@ async function steer(p: string, id: string, text: string, quotes: ChatQuote[], c
   set((st) => ({ ...clearTray, messages: { ...st.messages, [id]: [...(st.messages[id] ?? []), user] } }));
   sending++;
   try {
-    const r = await live(p).request("chat_send", { chat_id: id, text, quotes, source: currentSource(), device, msg_id: user.id }).finally(() => sending--);
+    const r = await live(p).request("chat_send", { chat_id: id, text, quotes, source: currentSource(), ...notebookCtx(), device, msg_id: user.id }).finally(() => sending--);
     if (r.steer) return;
     if (r.turn_id) ownTurns.add(r.turn_id);
     // the turn had already made its last request: the server waited for it, and this is a turn of its own

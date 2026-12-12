@@ -4,6 +4,7 @@ import { api, type Project, type SourceInfo } from "./api";
 import { useSources, useTree } from "./data";
 import { useNotes, type NoteEntry } from "./notes";
 import { mapTitleFromPath } from "./maps";
+import { notebookTitleFromPath, useNotebooks, type NotebookInfo } from "./notebooks";
 import type { View } from "./workspace";
 
 export interface ProjectData {
@@ -18,6 +19,7 @@ export interface ProjectData {
   maps: string[] | null; // maps/…/*.excalidraw
   mapFolders: string[];
   collections: string[] | null; // names
+  notebooks: NotebookInfo[] | null; // notebooks/*.py, with their live sessions
   /** Map titles from each map's `lh.title` (by path); missing ones fall back to the file name. */
   mapTitles: Map<string, string>;
   reloadSources: () => void;
@@ -58,7 +60,8 @@ export function ProjectProvider({ project, children }: { project: string; childr
     return () => { cancelled = true; };
   }, [project, mapEntries]);
   const collections = useMemo(() => colEntries?.filter((e) => e.path.endsWith(".jsonl")).map((e) => e.path.slice("collections/".length, -".jsonl".length)) ?? null, [colEntries]);
-  const value = useMemo(() => ({ project, info, reloadInfo, sources, notes, folders, notePaths: paths, maps, mapFolders, collections, mapTitles, reloadSources: reload }), [project, info, reloadInfo, sources, notes, folders, paths, maps, mapFolders, collections, mapTitles, reload]);
+  const notebooks = useNotebooks(project);
+  const value = useMemo(() => ({ project, info, reloadInfo, sources, notes, folders, notePaths: paths, maps, mapFolders, collections, notebooks, mapTitles, reloadSources: reload }), [project, info, reloadInfo, sources, notes, folders, paths, maps, mapFolders, collections, notebooks, mapTitles, reload]);
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }
 
@@ -74,6 +77,7 @@ export function viewTitle(d: ProjectData, v: View): string {
     case "source": return d.sources?.find((s) => s.id === v.source)?.title ?? v.source;
     case "note": return d.notes?.find((n) => n.path === v.path)?.meta.title ?? v.path.split("/").pop()!.replace(/\.md$/, "");
     case "map": return d.mapTitles.get(v.path) ?? mapTitleFromPath(v.path);
+    case "notebook": return d.notebooks?.find((n) => n.path === v.path)?.title ?? notebookTitleFromPath(v.path);
     case "collection": return v.name.replace(/[-_]+/g, " ").replace(/^\w/, (c) => c.toUpperCase());
   }
 }

@@ -5,7 +5,8 @@ import { shell } from "@/lib/host";
 import { native } from "@/lib/nativeBridge";
 import { pageLabel } from "@/lib/labels";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AlertCircle, ArrowRight, BookOpen, ChevronDown, ChevronRight, Columns2, Ellipsis, FolderInput, FolderPlus, LayoutGrid, Library, LogOut, Pencil, Plus, Settings, Sparkles, SquarePen, Trash2, Waypoints } from "lucide-react";
+import { AlertCircle, ArrowRight, BookOpen, ChevronDown, ChevronRight, Columns2, Ellipsis, FolderInput, FolderPlus, LayoutGrid, Library, LogOut, Pencil, Plus, Settings, Sparkles, SquareCode, SquarePen, Trash2, Waypoints } from "lucide-react";
+import { nbApi, type NotebookInfo } from "@/lib/notebooks";
 import { api, type SourceInfo } from "@/lib/api";
 import { chat, loadChats, openChat, setChatOpen } from "@/lib/chat";
 import { coverFor } from "@/lib/covers";
@@ -177,6 +178,11 @@ export function ProjectHome({ pane, onOpen }: { pane?: Pane; onOpen?: (v: View) 
       { label: empty ? "Delete" : "Delete (move its notes out first)", icon: <Trash2 />, danger: true, disabled: !empty, id: "delete", onSelect: () => void trash(d.project, [`notes/${f}/`]).catch((e) => toast((e as Error).message)) },
     ];
   };
+  const notebookMenu = (n: NotebookInfo): MenuItem[] => [
+    { label: "Open beside", icon: <Columns2 />, id: "open-beside", onSelect: () => beside({ kind: "notebook", path: n.path }) },
+    "-",
+    { label: "Delete", icon: <Trash2 />, danger: true, id: "delete", onSelect: () => void deleteWithUndo(d.project, [n.path, `notebooks/__marimo__/session/${n.notebook}.py.json`], n.title, () => closeTabsOf((v) => v.kind === "notebook" && v.path === n.path)) },
+  ];
   const mapMenu = (m: string): MenuItem[] => [
     { label: "Open beside", icon: <Columns2 />, id: "open-beside", onSelect: () => beside({ kind: "map", path: m }) },
     { label: "Rename", icon: <Pencil />, id: "rename", onSelect: async () => { const cur = viewTitle(d, { kind: "map", path: m }); const t = await prompt({ title: "Rename map", value: cur }); if (t && t !== cur) await renameMap(d.project, m, t).catch((e) => toast(`Could not rename: ${(e as Error).message}`)); } },
@@ -188,6 +194,7 @@ export function ProjectHome({ pane, onOpen }: { pane?: Pane; onOpen?: (v: View) 
     { label: "Add book", sub: "Upload a PDF", icon: <BookOpen />, id: "add-book", onSelect: () => file.current?.click() },
     { label: "New note", icon: <SquarePen />, id: "new-note", onSelect: () => void newNote() },
     { label: "New map", icon: <Waypoints />, id: "new-map", onSelect: () => void newMap() },
+    { label: "New notebook", sub: "Python, marimo", icon: <SquareCode />, id: "new-notebook", onSelect: () => void newNotebook(open) },
     { label: "New book folder", icon: <FolderPlus />, id: "new-book-folder", onSelect: () => void newBookFolder() },
     { label: "New note folder", icon: <FolderPlus />, id: "new-folder", onSelect: () => void newFolder() },
   ];
@@ -332,6 +339,24 @@ export function ProjectHome({ pane, onOpen }: { pane?: Pane; onOpen?: (v: View) 
           </Grid>
         </> : <SecHead title="Maps" count={0} action={<Button size="sm" variant="ghost" id="new-map" onClick={() => void newMap()}><Plus />New map</Button>} />)}
 
+        {!folder && <>
+          <SecHead title="Notebooks" count={d.notebooks?.length} action={d.notebooks?.length ? undefined : <Button size="sm" variant="ghost" id="new-notebook" onClick={() => void newNotebook(open)}><Plus />New notebook</Button>} />
+          {(d.notebooks ?? []).length > 0 && (
+            <Grid>
+              {d.notebooks!.map((n) => (
+                <Item key={n.path} data={{ "data-notebook": n.path, ...(n.session ? { "data-open": "" } : {}) }} name={n.title} sub={notebookSub(n)} menu={notebookMenu(n)} onOpen={() => open({ kind: "notebook", path: n.path })}>
+                  <NotebookThumb n={n} />
+                </Item>
+              ))}
+              <button id="home-new-notebook" onClick={() => void newNotebook(open)} className="group min-w-0 text-left">
+                <div className="flex aspect-[3/4] items-center justify-center rounded-md border-[1.5px] border-dashed border-stone-300 text-stone-500 transition-colors group-hover:border-accent group-hover:text-accent"><Plus className="size-6" /></div>
+                <div className="mt-2.5 text-ui font-medium">New notebook</div>
+                <div className="text-meta text-stone-500">Python</div>
+              </button>
+            </Grid>
+          )}
+        </>}
+
         {!folder && (d.collections ?? []).length > 0 && <>
           <SecHead title="Collections" count={d.collections!.length} />
           <Grid>
@@ -472,3 +497,34 @@ function MapThumb({ i }: { i: number }) {
   );
 }
 
+
+/** Home's notebook card line: open now, or when it last ran / changed. */
+function notebookSub(n: NotebookInfo) {
+  if (n.session) return "Open";
+  const t = n.outputs_updated ?? n.updated;
+  return t ? `${n.outputs ? "Ran" : "Edited"} ${shortDate(Date.parse(t))}` : "Notebook";
+}
+
+function NotebookThumb({ n }: { n: NotebookInfo }) {
+  return (
+    <div className="flex h-full flex-col gap-1.5 bg-[#fbfcfd] p-3.5">
+      <span className="flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wide text-stone-500"><SquareCode className="size-3" />Notebook</span>
+      <b className="font-serif text-ui font-semibold leading-tight text-stone-900">{n.title}</b>
+      <div className="mt-1 space-y-1.5" aria-hidden>
+        {[70, 45, 85, 55].map((w, i) => <div key={i} className={cn("h-2 rounded-sm", i % 2 ? "bg-stone-100" : "bg-accent-soft")} style={{ width: `${w}%` }} />)}
+      </div>
+    </div>
+  );
+}
+
+/** Create a notebook (asks for its title) and open it. */
+export async function newNotebook(open?: (v: View) => void) {
+  const project = ws.get().project;
+  if (!project) return;
+  const title = await prompt({ title: "New notebook", placeholder: "Title, e.g. Graph basics", ok: "Create" });
+  if (!title) return;
+  try {
+    const r = await nbApi.create(project, title);
+    (open ?? ((v: View) => openInTab(v)))({ kind: "notebook", path: r.path });
+  } catch (e) { toast(`Could not create the notebook: ${(e as Error).message}`); }
+}

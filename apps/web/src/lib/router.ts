@@ -1,5 +1,6 @@
 // A minimal history router for the contract's routes (11 §Web app routes).
 import { useSyncExternalStore } from "react";
+import { notebookPath, notebookSlug } from "./nbpath";
 
 export type Route =
   | { name: "login" }
@@ -9,6 +10,7 @@ export type Route =
   | { name: "read"; project: string; source: string; page?: number }
   | { name: "note"; project: string; path: string }
   | { name: "map"; project: string; path: string }
+  | { name: "notebook"; project: string; path: string }
   | { name: "collection"; project: string; collection: string }
   | { name: "chat"; project: string; chatId?: string };
 
@@ -19,7 +21,7 @@ export function parse(pathname: string, search = ""): Route {
   const q = new URLSearchParams(search);
   if (pathname === "/login") return { name: "login" };
   if (/^\/settings\/?$/.test(pathname)) return { name: "settings" };
-  const m = /^\/p\/([^/]+)(?:\/(read|notes|maps|collections|chat)(?:\/(.*))?)?\/?$/.exec(pathname);
+  const m = /^\/p\/([^/]+)(?:\/(read|notes|maps|notebooks|collections|chat)(?:\/(.*))?)?\/?$/.exec(pathname);
   if (!m) return { name: "projects" };
   const project = decodeURIComponent(m[1]);
   const rest = m[3] ? dec(m[3]) : "";
@@ -27,6 +29,7 @@ export function parse(pathname: string, search = ""): Route {
     case "read": return rest ? { name: "read", project, source: rest, page: q.get("page") ? Number(q.get("page")) : undefined } : { name: "project", project };
     case "notes": return rest ? { name: "note", project, path: notePath(rest) } : { name: "project", project };
     case "maps": return rest ? { name: "map", project, path: mapPath(rest) } : { name: "project", project };
+    case "notebooks": return rest ? { name: "notebook", project, path: notebookPath(rest) } : { name: "project", project };
     case "collections": return rest ? { name: "collection", project, collection: rest } : { name: "project", project };
     case "chat": return { name: "chat", project, chatId: rest || undefined };
     default: return { name: "project", project };
@@ -57,6 +60,7 @@ export function href(r: Route): string {
     case "read": return `${p}/read/${encodeURIComponent(r.source)}${r.page ? `?page=${r.page}` : ""}`;
     case "note": return `${p}/notes/${enc(r.path.replace(/^notes\//, ""))}`;
     case "map": return `${p}/maps/${enc(r.path.replace(/^maps\//, ""))}`;
+    case "notebook": return `${p}/notebooks/${enc(notebookSlug(r.path))}`;
     case "collection": return `${p}/collections/${encodeURIComponent(r.collection)}`;
     case "chat": return `${p}/chat${r.chatId ? "/" + encodeURIComponent(r.chatId) : ""}`;
   }

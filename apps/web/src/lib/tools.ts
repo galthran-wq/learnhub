@@ -6,7 +6,7 @@ import { live, ToolError } from "./live";
 import { openTarget } from "./open";
 import { bumpMarks } from "./ui";
 import { newId, nowIso } from "./utils";
-import { activePane, readers, readerState, ws, type QuoteHints, type ReaderHandle } from "./workspace";
+import { activePane, readers, shownTabs, readerState, ws, type QuoteHints, type ReaderHandle } from "./workspace";
 
 const TOOLS = ["get_view_state", "navigate", "highlight", "annotate", "clear_annotations"] as const;
 
@@ -48,7 +48,7 @@ export function registerClientTools(project: string): () => void {
       const r = activeReader();
       if (!r) {
         const v = activePane().view;
-        return { source: null, page: null, visible_pages: [], view: v.kind, ...(v.kind === "note" || v.kind === "map" ? { path: v.path } : {}) };
+        return { source: null, page: null, visible_pages: [], view: v.kind, ...(v.kind === "note" || v.kind === "map" || v.kind === "notebook" ? { path: v.path } : {}), ...notebookView() };
       }
       const sel = r.selection();
       return { ...readerView(r), ...(sel ? { selection: sel } : {}) };
@@ -114,7 +114,15 @@ export function reportViewState() {
   const r = activeReader();
   const project = ws.get().project;
   if (!project) return;
-  live(project).setViewState(r ? readerView(r) : { view: activePane().view.kind });
+  live(project).setViewState(r ? { ...readerView(r), ...notebookView() } : { view: activePane().view.kind, ...notebookView() });
+}
+
+/** The notebook the learner has open (spec 13 §Stage 2): the focused tab's, else one on screen. The editor runs on
+ *  another origin, so which cell they look at is not known here. */
+function notebookView() {
+  const a = activePane().view;
+  const v = a.kind === "notebook" ? a : shownTabs().find((t) => t.view.kind === "notebook")?.view;
+  return v?.kind === "notebook" ? { notebook: { path: v.path } } : {};
 }
 
 /** The reader part of get_view_state / view_state (contract 11): page, visible pages and regions, active highlight. */

@@ -16,7 +16,8 @@ The server (`apps/server`) serves the built app at `/` (the Dockerfile builds it
 cd apps/web
 npm ci
 npm run build                      # typecheck + dist/
-./scripts/test-server.sh           # the real API on :8931 serving dist/ (fresh data, test-only credentials)
+./scripts/test-server.sh           # the real API on :8931 serving dist/ (fresh data, test-only credentials);
+                                   # the notebook host on :9931, the sandbox runner (local marimo) on :9932
 LH_API=http://127.0.0.1:8931 npm run dev   # or: Vite on :5174, proxying /api to that server
 ```
 

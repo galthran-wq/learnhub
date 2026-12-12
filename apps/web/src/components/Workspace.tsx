@@ -8,7 +8,8 @@ import type { Route } from "@/lib/router";
 import { go, href } from "@/lib/router";
 import { ProjectProvider, useProject, viewTitle } from "@/lib/project";
 import { useStudyCommands } from "@/lib/studyCommands";
-import { chat, chatModel, loadChats, newChat, openChat, setChatOpen, setChatProject, setCurrentSourceGetter, setModel } from "@/lib/chat";
+import { chat, chatModel, loadChats, newChat, openChat, setChatOpen, setChatProject, setCurrentNotebookGetter, setCurrentSourceGetter, setModel } from "@/lib/chat";
+import { openJobs, watchJobs } from "@/lib/notebooks";
 import { keyLabel, registerCommands, type Command } from "@/lib/commands";
 import { fromLabel } from "@/lib/labels";
 import { coarse } from "@/lib/host";
@@ -23,7 +24,9 @@ import {
 import { cn, shortDate } from "@/lib/utils";
 import { addRecent, openSwitcher, Palette, togglePalette } from "./Switcher";
 import { ChatPanel } from "./chat/ChatPanel";
-import { logout, openSettings, ProjectHome } from "./ProjectHome";
+import { logout, newNotebook, openSettings, ProjectHome } from "./ProjectHome";
+import { JobsPanel } from "./JobsPanel";
+import { NotebookView } from "./NotebookView";
 import { BackPill } from "./BackPill";
 import { CollectionView } from "./CollectionView";
 import { Gone } from "./Gone";
@@ -41,6 +44,7 @@ export function viewFromRoute(r: Route): View {
     case "read": return { kind: "source", source: r.source, page: r.page };
     case "note": return { kind: "note", path: r.path };
     case "map": return { kind: "map", path: r.path };
+    case "notebook": return { kind: "notebook", path: r.path };
     case "collection": return { kind: "collection", name: r.collection };
     default: return { kind: "home" };
   }
@@ -50,6 +54,7 @@ function routeFromView(project: string, v: View): Route {
     case "source": return { name: "read", project, source: v.source, page: v.page };
     case "note": return { name: "note", project, path: v.path };
     case "map": return { name: "map", project, path: v.path };
+    case "notebook": return { name: "notebook", project, path: v.path };
     case "collection": return { name: "collection", project, collection: v.name };
     default: return { name: "project", project };
   }
@@ -104,12 +109,14 @@ function WorkspaceInner({ route, project }: { route: Route; project: string }) {
   }, [layout, project, d.sources]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => registerClientTools(project), [project]);
+  useEffect(() => { watchJobs(project); }, [project]);
   useEffect(() => {
     setCurrentSourceGetter(() => {
       const a = activePane();
       const v = a.view.kind === "source" ? a.view : shownTabs().find((p) => p.view.kind === "source")?.view;
       return v?.kind === "source" ? v.source : undefined;
     });
+    setCurrentNotebookGetter(() => { const v = activePane().view; return v.kind === "notebook" ? v.path : undefined; });
     const t = setInterval(reportViewState, 3000);
     return () => clearInterval(t);
   }, []);
@@ -180,7 +187,11 @@ function WorkspaceInner({ route, project }: { route: Route; project: string }) {
   const readyBook = (t: Pane) => t.view.kind === "source" && d.sources?.find((s) => s.id === (t.view as { source: string }).source)?.status === "ready";
   const shown = shownTabs(layout);
   const recentBooks = layout.recent.map((id) => layout.tabs.find((t) => t.id === id)).filter((t): t is Pane => !!t && readyBook(t) && !layout.sides.includes(t.id));
-  alive.current = [...shown.map((t) => t.id), ...recentBooks.slice(0, KEEP_BOOKS).map((t) => t.id)];
+  // notebook tabs stay mounted once shown, until closed: their editor (and the session behind it) lives in the iframe
+  const notebooksShown = useRef(new Set<string>());
+  for (const t of shown) if (t.view.kind === "notebook") notebooksShown.current.add(t.id);
+  for (const id of notebooksShown.current) if (!layout.tabs.some((t) => t.id === id && t.view.kind === "notebook")) notebooksShown.current.delete(id);
+  alive.current = [...shown.map((t) => t.id), ...recentBooks.slice(0, KEEP_BOOKS).map((t) => t.id), ...[...notebooksShown.current].filter((id) => !layout.sides.includes(id))];
   for (const id of alive.current) if (!order.current.has(id)) order.current.set(id, order.current.size);
   const mounted = layout.tabs.filter((t) => alive.current.includes(t.id)).sort((a, b) => order.current.get(a.id)! - order.current.get(b.id)!);
 
@@ -224,6 +235,7 @@ function WorkspaceInner({ route, project }: { route: Route; project: string }) {
         {showChat && <ChatPanel project={project} floating={fullscreen || dockMode === "floating"} />}
       </div>
       <Palette onOpen={(v) => openInTab(v)} />
+      <JobsPanel />
       <Shortcuts />
       {fullscreen && <FullscreenControls chatShown={showChat} />}
     </div>
@@ -274,6 +286,7 @@ function TabContent({ tab, project, visible }: { tab: Pane; project: string; vis
     const s = d.sources?.find((x) => x.id === v.source);
     if (s?.status === "ready") return <Reader key={tab.id + v.source} pane={tab} project={project} source={s} active={visible} />;
   }
+  if (v.kind === "notebook") return <NotebookView key={tab.id + v.path} pane={tab} project={project} path={v.path} active={visible} />;
   if (!visible) return null;
   return <PaneContent pane={tab} project={project} />;
 }
@@ -295,6 +308,7 @@ function PaneContent({ pane, project }: { pane: Pane; project: string }) {
         <MapView key={pane.id + v.path} pane={pane} project={project} path={v.path} />
       </Suspense>
     );
+    case "notebook": return <NotebookView key={pane.id + v.path} pane={pane} project={project} path={v.path} active />;
     case "collection": return <><PaneBar pane={pane} /><div className="min-h-0 flex-1"><CollectionView project={project} name={v.name} paneId={pane.id} /></div></>;
   }
 }
@@ -347,6 +361,8 @@ function useAppCommands() {
       },
       { id: "app.palette", group: "View", title: "Search and commands", keys: "Mod+K", when: () => false, run: () => openSwitcher.set(true) },
       { id: "project.all", group: "Project", title: "All projects", keywords: "switch project list", run: () => go({ name: "projects" }) },
+      { id: "jobs.open", group: "Project", title: "Jobs", keywords: "background tasks notebook builds runs log cancel", run: () => openJobs() },
+      { id: "notebook.new", group: "Project", title: "New notebook", keywords: "marimo python code", run: () => void newNotebook() },
       { id: "app.shortcuts", group: "Help", title: "Keyboard shortcuts", keys: "?", run: () => shortcutsOpen.set(true) },
       { id: "app.logout", group: "Project", title: "Log out", keywords: "sign out", run: () => void logout() },
     ];

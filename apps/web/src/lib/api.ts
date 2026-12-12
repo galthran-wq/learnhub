@@ -17,7 +17,7 @@ const unq = (etag: string | null) => (etag ? etag.replace(/^W\//, "").replace(/"
 let onUnauthorized: () => void = () => {};
 export function setUnauthorizedHandler(f: () => void) { onUnauthorized = f; }
 
-async function req(method: string, url: string, opts: { json?: unknown; body?: BodyInit; headers?: Record<string, string>; allow?: number[] } = {}) {
+export async function req(method: string, url: string, opts: { json?: unknown; body?: BodyInit; headers?: Record<string, string>; allow?: number[] } = {}) {
   const headers: Record<string, string> = { ...(opts.headers ?? {}) };
   if (method !== "GET") headers["X-Device"] = device;
   let body = opts.body;
@@ -32,7 +32,7 @@ async function req(method: string, url: string, opts: { json?: unknown; body?: B
   }
   return r;
 }
-const json = async <T,>(r: Response) => (await r.json()) as T;
+export const json = async <T,>(r: Response) => (await r.json()) as T;
 
 export interface Project { id: string; title: string }
 export interface SourceInfo {

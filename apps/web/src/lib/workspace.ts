@@ -12,6 +12,7 @@ export type View =
   | { kind: "source"; source: string; page?: number; nav?: { page: number; quote?: string; y?: number; seq: number } }
   | { kind: "note"; path: string }
   | { kind: "map"; path: string }
+  | { kind: "notebook"; path: string }
   | { kind: "collection"; name: string };
 
 /** A back-pill entry. `tab`: back to that tab (a link switched tabs); else `view` + `scroll`: a spot in this book. */
@@ -31,6 +32,7 @@ export const HOME = "home";
 export const sameView = (a: View, b: View) =>
   a.kind === b.kind && (a.kind === "home" || (a.kind === "source" && a.source === (b as { source: string }).source) ||
     (a.kind === "note" && a.path === (b as { path: string }).path) || (a.kind === "map" && a.path === (b as { path: string }).path) ||
+    (a.kind === "notebook" && a.path === (b as { path: string }).path) ||
     (a.kind === "collection" && a.name === (b as { name: string }).name));
 
 let navSeq = 1;
@@ -314,6 +316,7 @@ export function dropBack(id: string) { setLayout((x) => ({ ...x, tabs: x.tabs.ma
 export function viewFor(t: LhTarget): View {
   if (t.kind === "source") return { kind: "source", source: t.source, page: t.page, nav: { page: t.page, quote: t.quote, seq: navSeq++ } };
   if (t.kind === "note") return { kind: "note", path: t.path };
+  if (t.kind === "notebook") return { kind: "notebook", path: t.path };
   return { kind: "map", path: t.path };
 }
 export const navView = (source: string, page: number, quote?: string): View => ({ kind: "source", source, page, nav: { page, quote, seq: navSeq++ } });

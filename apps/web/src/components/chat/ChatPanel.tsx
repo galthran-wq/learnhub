@@ -24,6 +24,7 @@ import { Button, Menu, prompt, Tip } from "../ui";
 import { Quote } from "../reader/Side";
 import { Markdown } from "./Markdown";
 import { interleave, ToolGroup } from "./ToolCalls";
+import { NbCardView } from "./NotebookCards";
 import { CallDock } from "./VoiceOrb";
 import { runSlash, SlashMenu, useSlashMenu } from "./SlashMenu";
 
@@ -432,9 +433,12 @@ function avoidMarks(hl: string | undefined, slide: () => void) {
 
 /** The assistant's text with its tool-call groups where they happened. */
 function Flow({ text, tools, onLink, title }: { text: string; tools?: ToolLine[]; onLink: (h: string) => void; title: (source: string) => string | undefined }) {
+  const d = useProject();
+  const nbTitle = (path: string) => d.notebooks?.find((n) => n.path === path)?.title;
   return <>{interleave(text, tools).map((seg, i) => seg.kind === "text"
     ? <Markdown key={i} text={seg.text} onLink={onLink} />
-    : <ToolGroup key={i} calls={seg.calls} title={title} />)}</>;
+    : seg.kind === "card" ? <NbCardView key={i} card={seg.card} title={nbTitle} />
+      : <ToolGroup key={i} calls={seg.calls} title={title} />)}</>;
 }
 
 function Item({ m, title, onLink, onQuote, current, last, busy }: { m: ChatMsg; title: (source: string) => string | undefined; onLink: (h: string) => void; onQuote: (q: ChatQuote) => void; current: boolean; last: boolean; busy: boolean }) {

@@ -4,7 +4,7 @@ import { closeTab, HOME, selectTab, type Pane } from "@/lib/workspace";
 import { togglePalette } from "./Switcher";
 import { Button, NotFound } from "./ui";
 
-const NOUN = { source: "book", note: "note", map: "map", collection: "collection", home: "page" } as const;
+const NOUN = { source: "book", note: "note", map: "map", notebook: "notebook", collection: "collection", home: "page" } as const;
 
 export function Gone({ pane, name }: { pane: Pane; name?: string }) {
   const noun = NOUN[pane.view.kind];

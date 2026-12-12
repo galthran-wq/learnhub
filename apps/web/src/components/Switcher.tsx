@@ -3,7 +3,7 @@
 // Backspace in an empty field goes back. Opened by ⌘K / Ctrl+K and the search icon in the tab bar.
 import { pageLabel } from "@/lib/labels";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { BookOpen, ChevronLeft, ChevronRight, Check, Command as CommandIcon, FileText, Folder, Home, List, Map as MapIcon, Search } from "lucide-react";
+import { BookOpen, ChevronLeft, ChevronRight, Check, Command as CommandIcon, FileText, Folder, Home, List, Map as MapIcon, Search, SquareCode } from "lucide-react";
 import { commands, keyLabel, type Command } from "@/lib/commands";
 import { useProject, viewTitle } from "@/lib/project";
 import { mapTitleFromPath } from "@/lib/maps";
@@ -12,8 +12,8 @@ import { cn } from "@/lib/utils";
 import { activePane, type View } from "@/lib/workspace";
 
 type Item = { view?: View; cmd?: Command; title: string; group: string; hint?: string; indent?: number; label?: boolean; keywords?: string };
-const icon = (it: Item) => it.cmd ? (it.cmd.checked ? <Check className="!text-accent" /> : <CommandIcon />) : it.label || !it.view ? <Folder /> : it.view.kind === "source" ? <BookOpen /> : it.view.kind === "map" ? <MapIcon /> : it.view.kind === "home" ? <Home /> : it.view.kind === "collection" ? <List /> : <FileText />;
-const vkey = (v: View) => (v.kind === "source" ? `s:${v.source}` : v.kind === "note" ? `n:${v.path}` : v.kind === "map" ? `m:${v.path}` : v.kind === "collection" ? `c:${v.name}` : "home");
+const icon = (it: Item) => it.cmd ? (it.cmd.checked ? <Check className="!text-accent" /> : <CommandIcon />) : it.label || !it.view ? <Folder /> : it.view.kind === "source" ? <BookOpen /> : it.view.kind === "map" ? <MapIcon /> : it.view.kind === "notebook" ? <SquareCode /> : it.view.kind === "home" ? <Home /> : it.view.kind === "collection" ? <List /> : <FileText />;
+const vkey = (v: View) => (v.kind === "source" ? `s:${v.source}` : v.kind === "note" ? `n:${v.path}` : v.kind === "map" ? `m:${v.path}` : v.kind === "notebook" ? `b:${v.path}` : v.kind === "collection" ? `c:${v.name}` : "home");
 
 // recently opened views per project
 export const recents = createStore<Record<string, View[]>>(JSON.parse(localStorage.getItem("lh.recent") ?? "{}"));
@@ -66,6 +66,7 @@ function PaletteBody({ onOpen }: { onOpen: (v: View) => void }) {
     };
     level("", 0);
     for (const m of [...(d.maps ?? [])].sort()) out.push({ view: { kind: "map", path: m }, title: viewTitle(d, { kind: "map", path: m }), group: "Maps", indent: m.split("/").length - 2 });
+    for (const n of d.notebooks ?? []) out.push({ view: { kind: "notebook", path: n.path }, title: n.title, group: "Notebooks", hint: n.session ? "open" : undefined });
     for (const c of d.collections ?? []) out.push({ view: { kind: "collection", name: c }, title: viewTitle(d, { kind: "collection", name: c }), group: "Collections" });
     return out;
   }, [d]);

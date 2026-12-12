@@ -7,15 +7,16 @@ import type { ToolLine } from "@/lib/chat";
 import { blockMarkdown, blockSource } from "@/lib/pronounce";
 import { cn, trunc } from "@/lib/utils";
 import { Spinner } from "../ui";
+import { nbCard, type NbCard } from "./NotebookCards";
 
-export type Segment = { kind: "text"; text: string } | { kind: "tools"; calls: ToolLine[] };
+export type Segment = { kind: "text"; text: string } | { kind: "tools"; calls: ToolLine[] } | { kind: "card"; call: ToolLine; card: NbCard };
 
 /** Calls that are the tutor's own bookkeeping, not something it did for the learner: never shown. The mode switch,
  *  the quick replies (they show as chips) and the walkthrough's step marks (the step header and dividers show them). */
 export const HIDDEN_TOOLS = new Set(["use_skill", "end_skill", "suggest_replies", "walkthrough_step", "walkthrough_end"]);
 
 /** A `pronounce` call shows as its player (a ```pronounce block in the text), not as a tool line. */
-const player = (c: ToolLine) => (c.name === "pronounce" && c.status === "done" && c.card?.text ? blockMarkdown(blockSource(c.card)) : null);
+const player = (c: ToolLine) => (c.name === "pronounce" && c.status === "done" && c.card?.text ? blockMarkdown(blockSource(c.card as { text: string; lang?: string; ipa?: string })) : null);
 
 /** Split the (left-trimmed) text at the tool calls' offsets. Calls without an offset go first (older messages). */
 export function interleave(text: string, tools: ToolLine[] = []): Segment[] {
@@ -29,8 +30,10 @@ export function interleave(text: string, tools: ToolLine[] = []): Segment[] {
       pos = p;
     }
     const block = player(c);
+    const card = nbCard(c);
     const last = out[out.length - 1];
     if (block) out.push({ kind: "text", text: block });
+    else if (card) out.push({ kind: "card", call: c, card });
     else if (last?.kind === "tools") last.calls.push(c); else out.push({ kind: "tools", calls: [c] });
   }
   if (t.slice(pos).trim()) out.push({ kind: "text", text: t.slice(pos) });
@@ -42,6 +45,7 @@ const q = (s: unknown, n = 48) => `“${trunc(String(s ?? "").replace(/\s+/g, " 
 const pageIn = (s?: string) => { const m = /p\.\s?(\d+)/.exec(s ?? ""); return m ? Number(m[1]) : undefined; };
 const countIn = (s: string | undefined, word: RegExp) => { const m = new RegExp(`(\\d+)\\s+${word.source}`).exec(s ?? ""); return m ? Number(m[1]) : undefined; };
 const noteName = (p?: string) => String(p ?? "").replace(/^notes\//, "").replace(/\.md$/, "");
+const nbName = (p?: string) => String(p ?? "").replace(/^notebooks\//, "").replace(/\.py$/, "");
 const mapName = (p?: string) => String(p ?? "").replace(/^maps\//, "").replace(/\.excalidraw$/, "");
 const plural = (n: number, one: string, many = one + "s") => `${n} ${n === 1 ? one : many}`;
 const len = (v: unknown) => (Array.isArray(v) ? v.reduce((n: number, x) => n + (typeof x === "string" && /^… \d+ more$/.test(x) ? Number(x.match(/\d+/)![0]) : 1), 0) : 0);
@@ -95,6 +99,13 @@ export function describe(c: ToolLine, title: (source: string) => string | undefi
     case "walkthrough_end": return "Ended the walkthrough";
     case "suggest_replies": return "Suggested replies";
     case "pronounce": return `Pronounced ${q(a.text)}`;
+    case "start_notebook": return `Started building notebook ${q(a.title ?? a.notebook, 40)}`;
+    case "list_jobs": return "Listed the jobs";
+    case "job_status": return "Checked a job";
+    case "cancel_job": return "Cancelled a job";
+    case "read_notebook": return `${a.run ? "Ran and read" : "Read"} notebook ${nbName(a.path)}`;
+    case "view_notebook_output": return `Looked at cell ${a.cell ?? "?"} of notebook ${nbName(a.path)}`;
+    case "edit_notebook": return `Edited notebook ${nbName(a.path)}`;
     default: {
       const n = c.name.replace(/_/g, " ");
       return n.charAt(0).toUpperCase() + n.slice(1) + (s && c.status === "done" ? ` (${trunc(s, 60)})` : "");
@@ -111,6 +122,8 @@ const SHORT: Record<string, string> = {
   collection_find: "looked up a collection", memory_update: "updated memory", bash: "ran a command", history: "looked at the history",
   undo: "undid a change", use_skill: "switched mode", end_skill: "ended the mode", walkthrough_step: "walkthrough step",
   walkthrough_end: "ended the walkthrough", suggest_replies: "suggested replies", pronounce: "pronounced",
+  start_notebook: "started a notebook build", list_jobs: "listed the jobs", job_status: "checked a job", cancel_job: "cancelled a job",
+  read_notebook: "read a notebook", view_notebook_output: "looked at a notebook's output", edit_notebook: "edited a notebook",
 };
 
 export function summarize(calls: ToolLine[]): string {

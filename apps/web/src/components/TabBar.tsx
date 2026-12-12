@@ -2,7 +2,9 @@
 // pointer events (mouse, finger or Pencil): along the bar to reorder, onto the left or right half of the content to
 // show them side by side. Right-click or long-press opens a tab's menu (split, duplicate, close).
 import { useEffect, useRef, useState } from "react";
-import { BookOpen, LayoutGrid, Library, Search, Settings, SquarePen, Waypoints, X } from "lucide-react";
+import { BookOpen, LayoutGrid, Library, Search, Settings, SquareCode, SquarePen, Waypoints, X } from "lucide-react";
+import { jobs, liveJobs, toggleJobs } from "@/lib/notebooks";
+import { Spinner } from "./ui";
 import { keyLabel } from "@/lib/commands";
 import { coarse } from "@/lib/host";
 import { useProject, viewTitle } from "@/lib/project";
@@ -12,10 +14,10 @@ import { closeOtherTabs, closeTab, docTabs, HOME, moveTab, placeTab, selectTab, 
 import { togglePalette } from "./Switcher";
 import { Tip } from "./ui";
 
-// The icon dictionary (ui-v4): BookOpen = a book, SquarePen = a note, Waypoints = a map, Library = a collection,
+// The icon dictionary (ui-v4): BookOpen = a book, SquarePen = a note, Waypoints = a map, Library = a collection, SquareCode = a notebook,
 // LayoutGrid = Home, Sparkles = the tutor. Each icon means one thing only.
 export const kindIcon = (v: View | { kind: "settings" }, cls = "size-4") =>
-  v.kind === "source" ? <BookOpen className={cls} /> : v.kind === "map" ? <Waypoints className={cls} /> : v.kind === "collection" ? <Library className={cls} />
+  v.kind === "source" ? <BookOpen className={cls} /> : v.kind === "map" ? <Waypoints className={cls} /> : v.kind === "notebook" ? <SquareCode className={cls} /> : v.kind === "collection" ? <Library className={cls} />
     : v.kind === "home" ? <LayoutGrid className={cls} /> : v.kind === "settings" ? <Settings className={cls} /> : <SquarePen className={cls} />;
 
 /** A tab being dragged: where the pointer is and what it is over (a spot in the bar, or a side of the content). */
@@ -150,6 +152,7 @@ export function TabBar() {
         })}
         {drag?.over?.kind === "bar" && <span aria-hidden data-drop-mark className="pointer-events-none absolute inset-y-1.5 w-[2px] rounded-full bg-accent" style={{ left: drag.over.x }} />}
       </div>
+      <JobsIndicator />
       <Tip label={`Search and commands  ${keyLabel("Mod+K")}`}>
         <button id="palette-btn" aria-label="Search and commands" onClick={togglePalette}
           className={cn("flex shrink-0 items-center justify-center rounded-lg text-stone-600 hover:bg-stone-900/5 hover:text-stone-900", coarse ? "size-11" : "size-8")}>
@@ -184,5 +187,21 @@ function TabMenu({ id, x, y, onClose }: { id: string; x: number; y: number; onCl
       <button role="menuitem" data-menu="close" className={item} onClick={act(() => closeTab(id))}>Close<kbd className="text-meta text-stone-500">{keyLabel("Alt+W")}</kbd></button>
       <button role="menuitem" data-menu="close-others" className={item} onClick={act(() => closeOtherTabs(id))}>Close other tabs</button>
     </div>
+  );
+}
+
+/** Something runs in the background (a notebook build, a headless run): a quiet spinner and count that opens the
+ *  jobs panel. Nothing shows when nothing runs. */
+function JobsIndicator() {
+  const n = useStore(jobs, (s) => liveJobs(s).length);
+  if (!n) return null;
+  const label = `${n} job${n === 1 ? "" : "s"} running`;
+  return (
+    <Tip label={label}>
+      <button data-jobs-indicator aria-label={label} onClick={toggleJobs}
+        className={cn("flex shrink-0 items-center gap-1.5 rounded-lg px-2 text-meta text-stone-600 hover:bg-stone-900/5 hover:text-stone-900", coarse ? "h-11" : "h-8")}>
+        <Spinner className="size-3" /><span>{n}</span>
+      </button>
+    </Tip>
   );
 }

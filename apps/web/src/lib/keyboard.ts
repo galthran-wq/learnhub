@@ -32,8 +32,9 @@ function typingRoom() {
   const s = document.documentElement.style;
   if (s.getPropertyValue("--kb-full") !== px) s.setProperty("--kb-full", px); // a change relayouts the whole app
 }
+// a notebook's editor (another origin) has the focus: typing goes there, so it counts as a field in the page
 const editable = (e: Element | null) =>
-  !!e && (e instanceof HTMLTextAreaElement || (e instanceof HTMLInputElement && !["button", "checkbox", "radio", "range", "submit", "file"].includes(e.type)) || (e as HTMLElement).isContentEditable);
+  !!e && (e instanceof HTMLIFrameElement && e.hasAttribute("data-nb-frame") ||e instanceof HTMLTextAreaElement || (e instanceof HTMLInputElement && !["button", "checkbox", "radio", "range", "submit", "file"].includes(e.type)) || (e as HTMLElement).isContentEditable);
 
 if (shell) {
   native.on("keyboard", (p) => { set(p?.bottom ?? 0); return { ok: true }; });
