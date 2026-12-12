@@ -105,7 +105,7 @@ def container(client, image):
         "docker", "run", "-d", "--rm", "--name", name, f"--runtime={rt}", "--user", "1000:1000", "--read-only",
         "--tmpfs", "/tmp:size=512m,mode=1777", "--tmpfs", "/data:size=2g,mode=1777", "--cap-drop", "ALL",
         "--security-opt", "no-new-privileges:true", "--memory", "6g", "--pids-limit", "1024",
-        "-e", f"LEARNHUB_SANDBOX_TOKEN={TOKEN}", "-e", f"SANDBOX_NB_PORT_MIN={nb_port}",
+        "-e", f"LEARNHUB_SANDBOX_TOKEN={TOKEN}", "-e", f"SANDBOX_NB_PORT_MIN={nb_port}", "-e", "SANDBOX_NB_MEMORY_MB=1536",
         "-v", f"{st.s.repos_dir}:/repos:ro", "-p", f"127.0.0.1:{port}:8080", "-p", f"127.0.0.1:{nb_port}:{nb_port}",
         image,
     ], check=True, capture_output=True)  # fmt: skip
@@ -154,5 +154,20 @@ def test_image_headless_run_and_session(client, project, container):
     assert "notebooks/gnn.py" in r["written"], r
     assert "EDGES" in client.get(f"/api/p/{project}/file/notebooks/gnn.py").text
     assert client.delete(f"/api/p/{project}/notebooks/gnn/session").json()["state"] == "stopped"
-    ps = subprocess.run(["docker", "exec", name, "ps", "-eo", "args"], capture_output=True, text=True).stdout
-    assert "marimo" not in ps, ps
+    listing = (
+        "import os\n"
+        "for d in os.listdir('/proc'):\n"
+        "    if d.isdigit():\n"
+        "        try: print(open(f'/proc/{d}/cmdline').read().replace(chr(0), ' '))\n"
+        "        except OSError: pass\n"
+    )
+    ps = subprocess.run(["docker", "exec", name, "python", "-c", listing], capture_output=True, text=True, check=True)
+    assert "runner.py" in ps.stdout and "marimo" not in ps.stdout, ps.stdout  # the kernel went with its server
+
+    # the memory limit under this runtime: a run that holds 900 MB is stopped at the (lowered) limit
+    hog = NOTEBOOK.replace("import urllib.request", "b = bytearray(b'x' * (900 * 2**20))\n    import time\n    "
+                           "time.sleep(20)\n    import urllib.request")  # fmt: skip
+    sha = client.get(f"/api/p/{project}/file/notebooks/gnn.py").headers["etag"]
+    client.put(f"/api/p/{project}/file/notebooks/gnn.py", content=hog.encode(), headers={"If-Match": sha})
+    res = client.portal.call(st.notebooks.run, project, "gnn")
+    assert res["killed"] and res["killed"].startswith("memory limit"), res["output"]
