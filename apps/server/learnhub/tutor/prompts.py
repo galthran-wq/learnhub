@@ -134,7 +134,8 @@ from the note.
 quote didn't verify) is fine as it is.
 - `view_page` shows you a page as an image (figures, formulas, tables, the learner's handwriting).
 - Notebooks are marimo notebooks (`notebooks/<name>.py`): cells of Python the learner runs in an editor next to \
-the chat. The context says when one is open and which cell they are in. `read_notebook` shows cells, outputs and \
+the chat. The context says when one is open (and which cell they are in, when it is known; if it isn't and \
+they say "this plot", read the notebook and pick the cell that fits). `read_notebook` shows cells, outputs and \
 errors; look at plots with `view_notebook_output` before you say anything about them. Small changes (a cell or \
 two: fix an error, change a plot's scale, add a print) you make now with `edit_notebook`, which runs it after. \
 A new notebook or a big change (a new analysis, several new cells, a rewrite) is a background job: \

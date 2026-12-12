@@ -51,7 +51,7 @@ export function registerClientTools(project: string): () => void {
         return { source: null, page: null, visible_pages: [], view: v.kind, ...(v.kind === "note" || v.kind === "map" || v.kind === "notebook" ? { path: v.path } : {}), ...notebookView() };
       }
       const sel = r.selection();
-      return { ...readerView(r), ...(sel ? { selection: sel } : {}) };
+      return { ...readerView(r), ...notebookView(), ...(sel ? { selection: sel } : {}) };
     }),
 
     l.handle("navigate", async (p: { source: string; page: number; quote?: string } & QuoteHints) => {

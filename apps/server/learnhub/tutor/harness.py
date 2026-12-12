@@ -1,8 +1,8 @@
 """The tutor harness (decision 0007): a pydantic-ai agent, streamed over the project WebSocket (contract 11).
 
-Client -> server: `chat_send {chat_id?, text, quotes, source?, device, walkthrough?, model?, msg_id?}` ->
-`{chat_id, turn_id, steer?}`, `chat_stop {chat_id, turn_id}`. Server -> clients (broadcast): `chat_delta`, `chat_tool`,
-`chat_steer`, `chat_done`, `chat_error`, all with `{chat_id, turn_id}`.
+Client -> server: `chat_send {chat_id?, text, quotes, source?, notebook?: {path}, device, walkthrough?, model?,
+msg_id?}` -> `{chat_id, turn_id, steer?}`, `chat_stop {chat_id, turn_id}`. Server -> clients (broadcast):
+`chat_delta`, `chat_tool`, `chat_steer`, `chat_done`, `chat_error`, all with `{chat_id, turn_id}`.
 
 Turns are detached from connections (spec 11 §Reconnecting): a socket closing never cancels one (only `chat_stop`,
 a voice barge-in or an error end it). Each running turn keeps its events so far (`chat_delta`, `chat_tool`,
@@ -469,6 +469,9 @@ class Tutor:
             user["quotes"] = [_clean_quote(q) for q in quotes[:20] if isinstance(q, dict)]
         if source:
             user["source"] = source
+        nb = nbcommon.view_notebook({"notebook": p.get("notebook")})
+        if nb is not None:  # the notebook in the focused tab (the web sends {path}; used when view_state has none)
+            user["notebook"] = {"path": nb["path"]}
         if p.get("walkthrough") in ("next", "prev", "exit"):
             user["walkthrough"] = p["walkthrough"]
         if voice:
@@ -1053,7 +1056,8 @@ class Tutor:
         elif user.get("source"):
             ctx.append(f"The chat is about source {user['source']}.")
         with contextlib.suppress(Exception):
-            nbctx = self._notebook_context(ws, vs)
+            nbvs = vs if nbcommon.view_notebook(vs) is not None else {"notebook": user.get("notebook")}
+            nbctx = self._notebook_context(ws, nbvs)
             if nbctx:
                 ctx.append(nbctx)
         for n in user.get("job_notes") or []:

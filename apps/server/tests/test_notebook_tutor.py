@@ -547,6 +547,14 @@ def test_open_notebook_in_the_context_and_the_notebook_list(client, project):
     with Device(client, project, view={"notebook": {"path": "centrality", "cell": "c2"}}) as dev:
         dev.chat("and this?")
     assert "They are in cell 2" in user_texts(script2.seen[0][0])[-1]
+    # the web app's form: chat_send carries `notebook: {path}` (no cell); used when the view state has no notebook
+    script3 = Script("ok")
+    use_model(client, script3)
+    with Device(client, project, view={"source": None, "page": None, "visible_pages": []}) as dev:
+        dev.chat("what is in it?", notebook={"path": "notebooks/centrality.py"})
+    prompt = user_texts(script3.seen[0][0])[-1]
+    assert 'The learner has the notebook notebooks/centrality.py ("Centrality", 4 cells' in prompt
+    assert "They are in cell" not in prompt
 
 
 # ------------------------------------------------------------------------------------------------ cells
