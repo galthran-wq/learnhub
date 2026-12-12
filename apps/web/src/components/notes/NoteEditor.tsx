@@ -1,5 +1,6 @@
 // The TipTap note editor (0017): one block document stored as Markdown. Math via KaTeX ($…$, $$…$$), images
-// uploaded next to the note, lh:// links shown as chips, ```mermaid blocks as diagrams (MermaidView), "/" for blocks,
+// uploaded next to the note, lh:// links shown as chips, ```mermaid blocks as diagrams (MermaidView), ```pronounce
+// blocks as pronunciation players (PronounceView), "/" for blocks,
 // a small format bar on selection.
 import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import { EditorContent, useEditor, type Editor } from "@tiptap/react";
@@ -8,7 +9,7 @@ import StarterKit from "@tiptap/starter-kit";
 import Placeholder from "@tiptap/extension-placeholder";
 import { Mathematics } from "@tiptap/extension-mathematics";
 import { Markdown } from "@tiptap/markdown";
-import { Bold, Code, Heading1, Heading2, Image as ImageIcon, Italic, List, ListOrdered, Minus, Pilcrow, Quote as QuoteIcon, Sigma, SquareCode, Superscript, Workflow } from "lucide-react";
+import { Bold, Code, Heading1, Heading2, Image as ImageIcon, Italic, List, ListOrdered, Minus, Pilcrow, Quote as QuoteIcon, Sigma, SquareCode, Superscript, Volume2, Workflow } from "lucide-react";
 import "katex/dist/katex.min.css";
 import { cn } from "@/lib/utils";
 import { CodeBlockMermaid, DollarMath, Figure, LhContext } from "./extensions";
@@ -58,6 +59,13 @@ export const NoteEditor = forwardRef<NoteEditorHandle, Props>(function NoteEdito
     { id: "code", label: "Code", hint: "Code block", icon: <SquareCode />, run: (e) => e.chain().focus().toggleCodeBlock().run() },
     { id: "mermaid", label: "Diagram (Mermaid)", hint: "Flowchart, sequence, class… from text", icon: <Workflow />, run: (e) => {
       e.chain().focus().insertContent({ type: "codeBlock", attrs: { language: "mermaid" }, content: [{ type: "text", text: "flowchart TD\n  A[Start] --> B[Next]" }] }).run();
+    } },
+    { id: "pronunciation", label: "Pronunciation", hint: "A phrase to hear, with Play and Slow", icon: <Volume2 />, run: (e) => {
+      e.chain().focus().insertContent({ type: "codeBlock", attrs: { language: "pronounce" }, content: [{ type: "text", text: "\nlang: " }] }).run();
+      // the caret goes to the block's first line, for the phrase
+      let at = -1;
+      e.state.doc.descendants((n, pos) => { if (n.type.name === "codeBlock" && n.attrs.language === "pronounce" && pos < e.state.selection.from) at = pos; });
+      if (at >= 0) e.commands.setTextSelection(at + 1);
     } },
     { id: "image", label: "Image", hint: "Upload a picture (or paste or drop one)", icon: <ImageIcon />, run: () => filePick.current?.click() },
     { id: "divider", label: "Divider", hint: "", icon: <Minus />, run: (e) => e.chain().focus().setHorizontalRule().run() },

@@ -6,6 +6,7 @@ import Image from "@tiptap/extension-image";
 import { ReactNodeViewRenderer } from "@tiptap/react";
 import { ImageView } from "./ImageView";
 import { MermaidView } from "./MermaidView";
+import { PronounceView } from "./PronounceView";
 
 export interface LhStorage { resolveSrc: (src: string) => string; openLink: (href: string) => void }
 
@@ -43,18 +44,21 @@ export const DollarMath = Extension.create({
   },
 });
 
-/** Code blocks; a ```mermaid block renders as a diagram (MermaidView), other languages stay plain <pre><code>. */
+/** Code blocks; a ```mermaid block renders as a diagram (MermaidView), a ```pronounce block as a pronunciation
+ *  player (PronounceView), other languages stay plain <pre><code>. */
+const VIEWS = { mermaid: MermaidView, pronounce: PronounceView } as const;
+const special = (l: unknown): l is keyof typeof VIEWS => typeof l === "string" && l in VIEWS;
 export const CodeBlockMermaid = CodeBlock.extend({
   addNodeView() {
-    const mermaid = ReactNodeViewRenderer(MermaidView, {
+    const views = Object.fromEntries(Object.entries(VIEWS).map(([lang, view]) => [lang, ReactNodeViewRenderer(view, {
       update: ({ newNode, updateProps }) => {
-        if (newNode.attrs.language !== "mermaid") return false; // becomes a plain code block: new view
+        if (newNode.attrs.language !== lang) return false; // another kind of block: new view
         updateProps();
         return true;
       },
-    });
+    })]));
     return (props) => {
-      if (props.node.attrs.language === "mermaid") return mermaid(props);
+      if (special(props.node.attrs.language)) return views[props.node.attrs.language](props);
       const dom = document.createElement("pre");
       const code = document.createElement("code");
       const lang = (l: unknown) => { code.className = l ? `language-${l}` : ""; };
@@ -63,7 +67,7 @@ export const CodeBlockMermaid = CodeBlock.extend({
       return {
         dom, contentDOM: code,
         update: (n) => {
-          if (n.type !== props.node.type || n.attrs.language === "mermaid") return false;
+          if (n.type !== props.node.type || special(n.attrs.language)) return false;
           lang(n.attrs.language);
           return true;
         },

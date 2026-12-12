@@ -104,6 +104,11 @@ class Settings(BaseSettings):
     )  # only to list the TTS voices in the settings page; the worker synthesises with its own copy
     voice_gate_max_hold: float = 4.0  # seconds a visual client tool of a voice turn may wait for its sentence
 
+    # pronunciation players (tts.py): OpenRouter TTS with the OpenRouter key, cached in <data_dir>/tts-cache
+    tts_model: str = "x-ai/grok-voice-tts-1.0"  # multilingual, detects the language itself
+    tts_voice: str = "eve"
+    tts_base_url: str = "https://openrouter.ai/api/v1"
+
 
 @lru_cache
 def get_settings() -> Settings:

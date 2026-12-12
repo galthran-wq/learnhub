@@ -24,6 +24,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 from pydantic_ai import BinaryContent, RunContext, Tool, ToolReturn
 
+from .. import tts
 from ..hub import ToolError
 from ..util import now_iso, slugify
 from ..workspace import BadPath, RecordError, check_path
@@ -69,6 +70,7 @@ class Out:
     result: Any
     summary: str | None = None
     action: str | None = None  # for the commit message ("highlighted p.12")
+    record: dict | None = None  # extra fields for the call's record in the chat (pronounce: its player)
 
 
 @dataclass
@@ -184,6 +186,8 @@ def tool(fn):
                 rec["ref"] = ref
         if out.action:
             d.actions.append(out.action)
+        if out.record:
+            rec.update(out.record)
         await d.emit("chat_tool", rec)
         return out.result
 
@@ -1395,10 +1399,33 @@ async def suggest_replies(ctx: RunContext[Deps], replies: list[str]) -> dict:
     return Out({"ok": True})
 
 
+@tool
+async def pronounce(ctx: RunContext[Deps], text: str, language: str, ipa: str | None = None) -> dict:
+    """Let the learner hear a word or phrase: a small player (the text, the IPA if given, Play and Slow) appears in
+    your answer where you call this. Use it when pronunciation matters: the learner asks how to say something, or
+    you teach a phrase or a word that is hard to pronounce. Not for every foreign word you mention. The player shows
+    the text: don't write it again right after the call.
+
+    Args:
+        text: what to say, written exactly as in its language (a word up to a few sentences, at most 500 characters)
+        language: the text's language as a BCP-47 code: "es", "fr", "de", "en-GB", "pt-BR", "ja". Always pass it.
+        ipa: an IPA transcription when it helps, e.g. "/ˈdon.de esˈta/"
+    """
+    t = tts.clean_text(text)
+    if not t:
+        raise ToolFailure("empty text")
+    if len(t) > tts.MAX_CHARS:
+        raise ToolFailure(f"text too long ({len(t)} characters, at most {tts.MAX_CHARS}): split it into sentences")
+    lang = tts.norm_lang(language) or tts.guess_lang(t)
+    ip = tts.clean_text(ipa)[:300] if ipa else None
+    card = {"text": t, "lang": lang, **({"ipa": ip} if ip else {})}
+    return Out({"shown": True, "block": tts.block(t, lang, ip)}, summary=t[:80], record={"card": card})
+
+
 ALL = [
     list_sources, outline, read_pages, search, list_files, read_file, locate_quote, view_page,
     get_view_state, navigate, highlight, annotate, clear_annotations,
     create_note, edit_note, map_read, map_add, map_add_mermaid, collection_upsert, collection_find,
-    bash, history, undo, use_skill, end_skill, walkthrough_step, walkthrough_end, suggest_replies,
+    bash, history, undo, use_skill, end_skill, walkthrough_step, walkthrough_end, suggest_replies, pronounce,
 ]  # fmt: skip
 TOOLS = [Tool(f, takes_ctx=True) for f in ALL]

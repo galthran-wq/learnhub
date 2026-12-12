@@ -24,6 +24,7 @@ from .auth import AuthStore, Session, client_ip, token_from
 from .blobs import BlobStore, make_store
 from .config import Settings, get_settings
 from .hub import Conn, Hub
+from .tts import Speech, TtsError
 from .tutor import chats as chatmod
 from .tutor.harness import Tutor
 from .tutor.memory import ensure as memory_ensure
@@ -116,6 +117,7 @@ class State:
         self.create_lock = asyncio.Lock()
         self.tutor = Tutor(self)
         self.voice = Voice(self)
+        self.speech = Speech(s, self.tutor.ledger, self.spawn)
 
     def spawn(self, coro) -> asyncio.Task:
         t = asyncio.create_task(coro)
@@ -833,6 +835,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return await st.voice.token(ws, body.chat_id, body.device)
         except LookupError as e:
             raise HTTPException(404 if "chat" in str(e) else 503, str(e)) from e
+
+    # --- pronunciation audio (tts.py) ---------------------------------------------------------------------------
+    @app.get("/api/tts")
+    async def tts(request: Request, text: str = "", lang: str = "", _: Session = auth):
+        try:
+            path, key = await st.speech.audio(text, lang or None)
+        except TtsError as e:
+            raise HTTPException(e.status, str(e)) from e
+        headers = {"ETag": f'"{key}"', "Cache-Control": "private, max-age=31536000, immutable"}
+        if request.headers.get("if-none-match", "").strip('"') == key:
+            return Response(status_code=304, headers=headers)
+        return FileResponse(path, media_type="audio/mpeg", headers=headers)
 
     # --- live channel -------------------------------------------------------------------------------------------
     @app.get("/api/p/{project}/devices")
