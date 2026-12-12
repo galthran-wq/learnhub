@@ -92,6 +92,16 @@ class Settings(BaseSettings):
     sandbox_token: str | None = None  # LEARNHUB_SANDBOX_TOKEN, shared with the sandbox service
     sandbox_timeout: float = 60.0
 
+    # notebooks (notebooks.py): marimo sessions in the sandbox service, reached through the api's proxy
+    notebook_host: str = ""  # where session ports are reached; "" = the host of sandbox_url
+    notebook_idle_seconds: float = 900.0  # no heartbeat and no proxied traffic for this long: the session stops
+    notebook_sync_seconds: float = 2.0  # editor <-> workspace sync interval
+    notebook_run_timeout: float = 300.0  # headless runs
+
+    # background jobs (jobs.py)
+    jobs_per_project: int = 2  # running at once; the rest wait
+    job_cost_cap_usd: float = 1.0  # default cap per job
+
     # voice (spike S9): a self-hosted LiveKit server and the voice worker (apps/voice), see voice.py
     livekit_url: str = ""  # what browsers connect to, e.g. wss://lk.<host>; empty = voice off
     livekit_api_key: str = ""

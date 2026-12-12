@@ -18,7 +18,7 @@ On a host without gVisor, set `LEARNHUB_SANDBOX_RUNTIME=runc` in `.env`. That st
 
 ## Configuration
 - `.env` needs `LEARNHUB_SANDBOX_TOKEN`, a random string such as `openssl rand -hex 32`. Compose passes it to both `api` and `sandbox`. Without it, the tool answers "sandbox unavailable".
-- The image (`apps/server/sandbox/Dockerfile`) is python:3.12-slim with numpy, matplotlib and sympy. `deploy/deploy.sh` builds it with the rest.
+- The image (`apps/server/sandbox/Dockerfile`) is python:3.12-slim with numpy, pandas, scipy, scikit-learn, networkx, sympy, matplotlib, torch (CPU wheels), torch_geometric and marimo (about 2.3 GB). `deploy/deploy.sh` builds it with the rest.
 
 ## Check
 ```sh

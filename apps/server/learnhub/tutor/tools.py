@@ -1237,8 +1237,9 @@ async def collection_find(ctx: RunContext[Deps], name: str, query: str = "", lim
 @tool
 async def bash(ctx: RunContext[Deps], cmd: str) -> dict:
     """Run a shell command in a sandbox, in a copy of the project (no .git), with no network, for about a minute.
-    Python 3 with numpy, matplotlib (Agg) and sympy is there; use it for plots, SVG and computations. Files the
-    command creates, changes or deletes are written back into the project as part of this turn.
+    Python 3 with numpy, pandas, scipy, scikit-learn, networkx, sympy, matplotlib (Agg) and torch (CPU) is there;
+    use it for plots, SVG and computations. Files the command creates, changes or deletes are written back into the
+    project as part of this turn.
 
     Args:
         cmd: the command (sh -c), run in the project's root

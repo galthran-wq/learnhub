@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import hashlib
 import json
@@ -24,6 +25,9 @@ from .auth import AuthStore, Session, client_ip, token_from
 from .blobs import BlobStore, make_store
 from .config import Settings, get_settings
 from .hub import Conn, Hub
+from .jobs import JobError, Jobs
+from .nbproxy import Proxy
+from .notebooks import NotebookError, Notebooks, notebook_path, notebook_run_job, read_outputs
 from .tts import Speech, TtsError
 from .tutor import chats as chatmod
 from .tutor.harness import Tutor
@@ -105,6 +109,23 @@ class VoiceTokenIn(BaseModel):
     device: str = Field(min_length=1, max_length=100)
 
 
+class NotebookIn(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    notebook: str | None = Field(default=None, max_length=63)  # the slug; default: from the title
+
+
+class NbClientIn(BaseModel):
+    client: str | None = Field(default=None, max_length=100)  # the tab's id (several tabs can share a session)
+
+
+class JobIn(BaseModel):
+    kind: str = Field(min_length=1, max_length=60)
+    title: str | None = Field(default=None, max_length=200)
+    params: dict = Field(default_factory=dict)
+    chat_id: str | None = Field(default=None, max_length=64)
+    cost_cap_usd: float | None = Field(default=None, ge=0, le=50)
+
+
 class State:
     def __init__(self, s: Settings):
         self.s = s
@@ -118,6 +139,10 @@ class State:
         self.tutor = Tutor(self)
         self.voice = Voice(self)
         self.speech = Speech(s, self.tutor.ledger, self.spawn)
+        self.notebooks = Notebooks(self)
+        self.nbproxy = Proxy(self.notebooks.runner.host)
+        self.jobs = Jobs(s.data_dir / "jobs", self.hub.broadcast, self, s.jobs_per_project, s.job_cost_cap_usd)
+        self.jobs.register("notebook_run", notebook_run_job)
 
     def spawn(self, coro) -> asyncio.Task:
         t = asyncio.create_task(coro)
@@ -171,7 +196,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         st.spawn(_startup_blobs(st))
         st.spawn(_resume_sources(st))
         st.spawn(_startup_study(st))
+        st.jobs.load()
+        st.spawn(st.notebooks.recover())
         yield
+        await st.jobs.shutdown()
+        with contextlib.suppress(Exception):
+            await st.notebooks.shutdown()
+        await st.nbproxy.close()
         for h in list(st.tutor.idle.values()):
             h.cancel()
         for t in list(st.tasks):
@@ -847,6 +878,176 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if request.headers.get("if-none-match", "").strip('"') == key:
             return Response(status_code=304, headers=headers)
         return FileResponse(path, media_type="audio/mpeg", headers=headers)
+
+    # --- notebooks (docs/spec/13-notebooks-contract.md) --------------------------------------------------------
+    def nb_error(e: NotebookError) -> HTTPException:
+        return HTTPException(e.status, e.message)
+
+    @app.get("/api/p/{project}/notebooks")
+    def list_notebooks(project: str, _: Session = auth):
+        return st.notebooks.list(ws_of(project))
+
+    @app.post("/api/p/{project}/notebooks", status_code=201)
+    async def create_notebook(project: str, body: NotebookIn, _: Session = auth):
+        try:
+            return await st.notebooks.create(ws_of(project), body.title, body.notebook)
+        except NotebookError as e:
+            raise nb_error(e) from e
+
+    @app.get("/api/p/{project}/notebooks/{name}/outputs")
+    def notebook_outputs(project: str, name: str, _: Session = auth):
+        ws = ws_of(project)
+        try:
+            out = read_outputs(ws, name) if ws.read(notebook_path(name)) else None
+        except NotebookError as e:
+            raise nb_error(e) from e
+        if out is None:
+            raise HTTPException(404, "no outputs (the notebook has not run yet)")
+        for c in out["cells"]:
+            for o in c["outputs"]:
+                if isinstance(o.get("data"), bytes):
+                    o["data"] = base64.b64encode(o["data"]).decode()
+        return out
+
+    @app.post("/api/p/{project}/notebooks/{name}/session")
+    async def start_notebook_session(project: str, name: str, body: NbClientIn | None = None, _: Session = auth):
+        try:
+            return await st.notebooks.start(ws_of(project), name, body.client if body else None)
+        except NotebookError as e:
+            raise nb_error(e) from e
+
+    @app.get("/api/p/{project}/notebooks/{name}/session")
+    def get_notebook_session(project: str, name: str, _: Session = auth):
+        ws_of(project)
+        try:
+            return st.notebooks.session_of(project, name).public(s.notebook_idle_seconds)
+        except NotebookError as e:
+            raise nb_error(e) from e
+
+    @app.post("/api/p/{project}/notebooks/{name}/session/heartbeat")
+    def notebook_heartbeat(project: str, name: str, body: NbClientIn | None = None, _: Session = auth):
+        ws_of(project)
+        try:
+            return st.notebooks.heartbeat(project, name, body.client if body else None)
+        except NotebookError as e:
+            raise nb_error(e) from e
+
+    @app.post("/api/p/{project}/notebooks/{name}/session/sync")
+    async def notebook_sync_now(project: str, name: str, _: Session = auth):
+        ws_of(project)
+        try:
+            st.notebooks.session_of(project, name)
+            got = await st.notebooks.sync_project(project, name)
+            return got[0] if got else {}
+        except NotebookError as e:
+            raise nb_error(e) from e
+
+    @app.delete("/api/p/{project}/notebooks/{name}/session")
+    async def stop_notebook_session(project: str, name: str, client: str | None = None, force: bool = False,
+                                    _: Session = auth):  # fmt: skip
+        ws_of(project)
+        try:
+            return await st.notebooks.leave(project, name, client, force)
+        except NotebookError as e:
+            raise nb_error(e) from e
+
+    @app.post("/api/p/{project}/notebooks/{name}/run", status_code=202)
+    async def run_notebook(project: str, name: str, _: Session = auth):
+        ws = ws_of(project)
+        try:
+            if ws.read(notebook_path(name)) is None:
+                raise HTTPException(404, "no such notebook")
+            job = await st.jobs.submit(project, "notebook_run", f"Run notebook {name}", {"notebook": name})
+        except (NotebookError, JobError) as e:
+            raise HTTPException(e.status, e.message) from e
+        return job.public()
+
+    def nb_session(project: str, session_id: str):
+        try:
+            sess = st.notebooks.get(project, session_id)
+        except NotebookError as e:
+            raise nb_error(e) from e
+        if sess.state != "running":
+            raise HTTPException(410, "the notebook session has ended")
+        return sess
+
+    @app.api_route("/api/p/{project}/nb/{session_id}", methods=["GET", "HEAD"], include_in_schema=False)
+    def nb_root(project: str, session_id: str, request: Request, _: Session = auth):
+        nb_session(project, session_id)
+        q = f"?{request.url.query}" if request.url.query else ""
+        return Response(status_code=307, headers={"Location": f"/api/p/{project}/nb/{session_id}/{q}"})
+
+    @app.api_route(
+        "/api/p/{project}/nb/{session_id}/{path:path}", include_in_schema=False,
+        methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    )  # fmt: skip
+    async def nb_proxy(project: str, session_id: str, path: str, request: Request, _: Session = auth):
+        sess = nb_session(project, session_id)
+        st.notebooks.seen(sess)
+        return await st.nbproxy.http(sess, path, request)
+
+    @app.websocket("/api/p/{project}/nb/{session_id}/{path:path}")
+    async def nb_proxy_ws(websocket: WebSocket, project: str, session_id: str, path: str):
+        sess_login = st.auth.lookup(token_from(websocket, s.cookie_name) or "", client_ip(websocket))[0]
+        origin = websocket.headers.get("origin")
+        if origin and origin.split("://", 1)[-1] != websocket.headers.get("host", ""):
+            await websocket.close(code=4403, reason="cross-origin connection refused")
+            return
+        if sess_login is None:
+            await websocket.close(code=4401, reason="login required")
+            return
+        try:
+            sess = st.notebooks.get(project, session_id)
+        except NotebookError:
+            sess = None
+        if sess is None or sess.state != "running":
+            await websocket.close(code=4404, reason="no such notebook session")
+            return
+        st.notebooks.seen(sess)
+        await st.nbproxy.websocket(sess, path, websocket, lambda: st.notebooks.seen(sess))
+
+    # --- background jobs (jobs.py) ------------------------------------------------------------------------------
+    def job_error(e: JobError) -> HTTPException:
+        return HTTPException(e.status, e.message)
+
+    @app.get("/api/p/{project}/jobs")
+    def list_jobs(project: str, status: str | None = None, limit: int = 50, _: Session = auth):
+        ws_of(project)
+        return st.jobs.list(project, status, limit)
+
+    @app.post("/api/p/{project}/jobs", status_code=201)
+    async def create_job(project: str, body: JobIn, _: Session = auth):
+        ws_of(project)
+        try:
+            job = await st.jobs.submit(project, body.kind, body.title or body.kind, body.params, body.chat_id,
+                                       body.cost_cap_usd)  # fmt: skip
+        except JobError as e:
+            raise job_error(e) from e
+        return job.public()
+
+    @app.get("/api/p/{project}/jobs/{job_id}")
+    def get_job(project: str, job_id: str, _: Session = auth):
+        ws_of(project)
+        try:
+            return st.jobs.get(project, job_id).public()
+        except JobError as e:
+            raise job_error(e) from e
+
+    @app.get("/api/p/{project}/jobs/{job_id}/log")
+    def job_log(project: str, job_id: str, after: int = 0, tail: int = 200, _: Session = auth):
+        ws_of(project)
+        try:
+            return st.jobs.read_log(project, job_id, after, tail)
+        except JobError as e:
+            raise job_error(e) from e
+
+    @app.post("/api/p/{project}/jobs/{job_id}/cancel")
+    async def cancel_job(project: str, job_id: str, _: Session = auth):
+        ws_of(project)
+        try:
+            return (await st.jobs.cancel(project, job_id)).public()
+        except JobError as e:
+            raise job_error(e) from e
 
     # --- live channel -------------------------------------------------------------------------------------------
     @app.get("/api/p/{project}/devices")

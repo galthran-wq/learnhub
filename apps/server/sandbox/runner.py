@@ -5,6 +5,17 @@ POST /run  (Authorization: Bearer $LEARNHUB_SANDBOX_TOKEN)
   -> {exit_code, output, timed_out, files: [{path, data (base64)}], deleted: [path], skipped: [{path, reason}]}
 GET /health -> {ok}
 
+Notebooks (notebooks.py; same token):
+  GET    /nb                      -> {sessions: [status]}
+  POST   /nb/start                {session, project, notebook, base_url} -> status + {token}
+  GET    /nb/<id>                 -> status {session, project, notebook, state, reason, port, rss_mb, …}
+  POST   /nb/<id>/touch           -> status (activity: resets the idle timer)
+  GET    /nb/<id>/changes         -> {files: [{path, sha, data}], deleted, skipped, state, reason}
+  POST   /nb/<id>/ack             {paths: {path: sha | null}} -> the api has these versions
+  POST   /nb/<id>/files           {files: [{path, data}], deleted: [path]} -> the api's versions into the session
+  DELETE /nb/<id>                 -> stop the session and delete its files
+  POST   /nb/run                  {project, notebook, timeout?} -> {exit_code, output, timed_out, killed, files, …}
+
 - The repos volume is mounted read-only at /repos. Each command gets a fresh copy of /repos/<project> (without
   .git) in /tmp, runs there (`sh -c`, own process group, killed on timeout), and the files it created, changed or
   deleted are sent back. The api writes them into the AI turn's commit, so nothing here can touch a repo or its
@@ -25,6 +36,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -38,6 +50,11 @@ MAX_TOTAL = 25 * 1024 * 1024
 MAX_TIMEOUT = 300
 PROJECT = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 SLOTS = threading.BoundedSemaphore(2)
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # notebooks.py, also under `python -I`
+from notebooks import NotebookError, Notebooks  # noqa: E402
+
+NB: Notebooks | None = None
 
 
 def snapshot(root: Path) -> dict[str, str]:
@@ -101,7 +118,7 @@ def run(project: str, cmd: str, timeout: float) -> dict:
 
 
 class Handler(BaseHTTPRequestHandler):
-    def _send(self, code: int, obj: dict) -> None:
+    def _send(self, code: int, obj: dict | list) -> None:
         body = json.dumps(obj).encode()
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
@@ -109,20 +126,38 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def do_GET(self):
-        if self.path == "/health":
-            self._send(200, {"ok": True})
-        else:
-            self._send(404, {"error": "not found"})
-
-    def do_POST(self):
-        if self.path != "/run":
-            return self._send(404, {"error": "not found"})
+    def _authorized(self) -> bool:
         auth = self.headers.get("Authorization", "")
         if not TOKEN or not secrets.compare_digest(auth, f"Bearer {TOKEN}"):
-            return self._send(401, {"error": "bad token"})
+            self._send(401, {"error": "bad token"})
+            return False
+        return True
+
+    def _body(self) -> dict:
+        req = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+        if not isinstance(req, dict):
+            raise ValueError("body must be an object")
+        return req
+
+    def do_GET(self):
+        if self.path == "/health":
+            return self._send(200, {"ok": True})
+        if not self.path.startswith("/nb"):
+            return self._send(404, {"error": "not found"})
+        if self._authorized():
+            self._notebooks("GET")
+
+    def do_POST(self):
+        if self.path.startswith("/nb"):
+            if self._authorized():
+                self._notebooks("POST")
+            return
+        if self.path != "/run":
+            return self._send(404, {"error": "not found"})
+        if not self._authorized():
+            return
         try:
-            req = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)))
+            req = self._body()
             project, cmd = req["project"], req["cmd"]
             timeout = min(float(req.get("timeout") or 60), MAX_TIMEOUT)
         except (ValueError, KeyError, TypeError):
@@ -139,13 +174,74 @@ class Handler(BaseHTTPRequestHandler):
             SLOTS.release()
         self._send(400 if "error" in res else 200, res)
 
+    def do_DELETE(self):
+        if self.path.startswith("/nb/") and self._authorized():
+            self._notebooks("DELETE")
+        elif not self.path.startswith("/nb/"):
+            self._send(404, {"error": "not found"})
+
+    def _notebooks(self, method: str) -> None:
+        """Notebook sessions and headless runs (notebooks.py); see the module docstring for the routes."""
+        parts = [p for p in self.path.split("?", 1)[0].split("/") if p][1:]  # after "nb"
+        if NB is None:
+            return self._send(503, {"error": "notebooks are not available in this sandbox (no data volume)"})
+        try:
+            req = self._body() if method == "POST" else {}
+            if method == "GET" and not parts:
+                return self._send(200, {"sessions": NB.list()})
+            if method == "POST" and parts == ["start"]:
+                return self._send(200, NB.start(req.get("session"), req.get("project"), req.get("notebook"),
+                                                req.get("base_url")))  # fmt: skip
+            if method == "POST" and parts == ["run"]:
+                return self._send(200, NB.run(req.get("project"), req.get("notebook"), req.get("timeout") or 300))
+            if not parts:
+                return self._send(404, {"error": "not found"})
+            if method == "DELETE" and len(parts) == 1:
+                NB.remove(parts[0])
+                return self._send(200, {"ok": True})
+            s = NB.get(parts[0])
+            action = parts[1] if len(parts) == 2 else None
+            if method == "GET" and len(parts) == 1:
+                return self._send(200, s.status())
+            if method == "POST" and action == "touch":
+                s.last_active = time.time()
+                return self._send(200, s.status())
+            if method == "GET" and action == "changes":
+                return self._send(200, {**s.changes(), "state": s.state, "reason": s.reason})
+            if method == "POST" and action == "ack":
+                s.ack(req.get("paths") or {})
+                return self._send(200, {"ok": True})
+            if method == "POST" and action == "files":
+                if s.state == "stopped":
+                    return self._send(409, {"error": "session stopped"})
+                return self._send(200, s.put_files(req.get("files") or [], req.get("deleted") or []))
+            return self._send(404, {"error": "not found"})
+        except NotebookError as e:
+            return self._send(e.status, {"error": e.message})
+        except (ValueError, KeyError, TypeError) as e:
+            return self._send(400, {"error": f"bad request: {e}"})
+        except Exception as e:  # never die on one request
+            return self._send(500, {"error": f"{type(e).__name__}: {e}"})
+
     def log_message(self, fmt, *args):
         sys.stderr.write("runner: " + fmt % args + "\n")
 
 
 def main() -> None:
+    global NB
+    try:
+        NB = Notebooks(REPOS)
+    except OSError as e:  # the bash tool works without the notebooks volume
+        print(f"runner: notebooks disabled ({e})", file=sys.stderr)
     if not TOKEN:
         print("runner: LEARNHUB_SANDBOX_TOKEN is not set; every request will be refused", file=sys.stderr)
+
+    def stop(_sig, _frame):
+        if NB is not None:
+            NB.shutdown()
+        raise SystemExit(0)
+
+    signal.signal(signal.SIGTERM, stop)
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
 
 

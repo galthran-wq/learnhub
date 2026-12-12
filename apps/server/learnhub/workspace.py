@@ -73,6 +73,10 @@ def describe(path: str, op: str | None = None) -> str:
     if parts[0] in ("annotations", "collections") and op:
         noun = "annotation" if parts[0] == "annotations" else f"{parts[-1].removesuffix('.jsonl')} item"
         return {"add": f"{noun} added", "update": f"{noun} edited", "delete": f"{noun} removed"}.get(op, noun)
+    if parts[0] == "notebooks" and len(parts) >= 2:
+        m = re.match(r"^([^/]+)\.py(\.json)?$", parts[-1])
+        if m and (len(parts) == 2 or parts[1:3] == ["__marimo__", "session"]):
+            return f"notebook {m.group(1)}" + (" deleted" if op == "delete" and len(parts) == 2 else "")
     if parts[0] == "notes":
         return f"note {'/'.join(parts[1:]).removesuffix('.md')}" + (" deleted" if op == "delete" else "")
     return f"{op or 'edit'} {path}"

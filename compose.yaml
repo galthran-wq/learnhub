@@ -39,8 +39,10 @@ services:
       - seaweedfs
       - sandbox
 
-  # the tutor's `bash` tool (decision 0009): gVisor, repos read-only, internal network only (no internet), no secrets
-  # but the api<->runner token. CI and hosts without gVisor: LEARNHUB_SANDBOX_RUNTIME=runc.
+  # the tutor's `bash` tool (decision 0009) and the notebooks' marimo sessions (docs/spec/13-notebooks-contract.md):
+  # gVisor, repos read-only, internal network only (no internet), no secrets but the api<->runner token. Notebook sessions
+  # listen on 8100+ on the sandbox network (the api proxies them); their copies and mo.persistent_cache live on the
+  # sandbox-data volume (never in git). CI and hosts without gVisor: LEARNHUB_SANDBOX_RUNTIME=runc.
   sandbox:
     build:
       context: apps/server/sandbox
@@ -50,6 +52,8 @@ services:
     user: "1000:1000"
     environment:
       LEARNHUB_SANDBOX_TOKEN: ${LEARNHUB_SANDBOX_TOKEN:-}
+      SANDBOX_NB_MAX_SESSIONS: "3"
+      SANDBOX_NB_MEMORY_MB: "2048"  # per notebook (server + kernel, resident), checked every second
     read_only: true
     tmpfs:
       - /tmp:size=768m,mode=1777
@@ -57,11 +61,13 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
-    mem_limit: 1536m
-    cpus: 1.0
-    pids_limit: 256
+    # 3 notebook sessions of 2 GB, two bash commands and two headless runs (gVisor counts library pages as well)
+    mem_limit: 8g
+    cpus: 4.0
+    pids_limit: 1024  # threads count: a torch kernel has ~35
     volumes:
       - repos:/repos:ro
+      - sandbox-data:/data
     networks:
       - sandbox
 
@@ -89,6 +95,7 @@ networks:
 
 volumes:
   repos:
+  sandbox-data:
   blobs:
   server-data:
   caddy-data:

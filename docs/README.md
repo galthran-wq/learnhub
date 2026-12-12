@@ -22,6 +22,7 @@ Flow: research → decision → spec. To change something, add new research if n
 8. [Roadmap](spec/08-roadmap.md): spikes, then the MVP
 9. [Open questions](spec/09-open-questions.md)
 10. [MVP](spec/10-mvp.md): Epic 1, scope and milestones
+13. [Notebooks and jobs contract](spec/13-notebooks-contract.md): marimo sessions, the proxy, sync, background jobs
 
 ## Decisions
 See [decisions/README.md](decisions/README.md) (21 records).
