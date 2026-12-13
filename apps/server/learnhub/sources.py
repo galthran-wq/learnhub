@@ -2,7 +2,8 @@
 
 `sources/<id>/source.json`:
   {v, id, title, filename, sha256, size, blob, status: processing|ready|error, added,
-   pages?, sizes? [[w, h], …] (display page size in pt), toc? [{title, page, level}], error?, folder?}
+   pages?, sizes? [[w, h], …] (display page size in pt), toc? [{title, page, level}], error?, folder?,
+   lang? (the language pronunciations of its highlights use; unset: guessed from the page text, tts.guess_book_lang)}
 `sources/<id>/pages/0001.txt …`: canonical page text, one file per physical page (1-based).
 `sources/folders.json`: {v, folders: [name, …]}, the book folders on Home. A book's own folder is `folder` in its
 source.json; this list keeps folders that have no books yet. Files never move.
