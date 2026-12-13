@@ -290,7 +290,7 @@ extension ShellViewController: UITextFieldDelegate {
             let since = Double(arg(2) ?? "0") ?? 0
             done(["now": Date().timeIntervalSince1970, "scale": Double(pane.report.scale), "asm": Double(pane.asm.scale),
                   "canvasZoom": Double(pane.canvas.zoomScale), "k": Double(pane.gestureScale), "shift": [Double(pane.shift.x), Double(pane.shift.y)],
-                  "pending": pane.hasPending, "drawing": pane.isDrawing, "stray": pane.strayCanvasStrokes, "earlyApplies": pane.earlyApplies,"canvasStrokes": pane.canvas.drawing.strokes.count,
+                  "pending": pane.hasPending, "drawing": pane.isDrawing, "stray": pane.strayCanvasStrokes, "earlyApplies": pane.earlyApplies, "scrollViewChanges": pane.scrollViewChanges,"canvasStrokes": pane.canvas.drawing.strokes.count,
                   "events": pane.trace.filter { $0.0 >= since }.map { [String(format: "%.3f", $0.0), $0.1] }])
         case "kb":
             keyboardInfo(done)

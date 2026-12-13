@@ -100,9 +100,16 @@ final class InkController: NSObject, UIGestureRecognizerDelegate, UIPencilIntera
         })
         keepPencilOutOfWebKit()
         disableScribble()
+        // the scroll view each pane follows is the one WebKit shows (PaneInk.recheckScrollView)
+        scrollCheck = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.panes.values.forEach { $0.recheckScrollView() } }
+        }
     }
+    private var scrollCheck: Timer?
 
     func detach() {
+        scrollCheck?.invalidate()
+        scrollCheck = nil
         layers.flushAll()
         for p in panes.values { p.detach() }
         panes = [:]

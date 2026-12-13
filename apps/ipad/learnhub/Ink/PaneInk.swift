@@ -243,11 +243,14 @@ final class PaneInk: NSObject, PKCanvasViewDelegate {
         guard let p = pending else { return false }
         if isDrawing { return true }   // applied once the stroke has ended
         pendingTicks += 1
-        if scrollView == nil { resolveScrollView(for: p) }
+        if liveScrollView == nil { resolveScrollView(for: p) }
         let sizeChanges = !matches(p.content, report.content)
-        if sizeChanges, let sv = scrollView {
+        let waited = Date().timeIntervalSince(pendingSince)
+        if sizeChanges, let sv = liveScrollView {
             // KVO applies it in the commit; this is the fallback
-            if !matches(sv.contentSize, p.content), Date().timeIntervalSince(pendingSince) < Self.commitWait { return true }
+            if !matches(sv.contentSize, p.content), waited < Self.commitWait { return true }
+        } else if sizeChanges, overflows(p), waited < Self.commitWait {
+            return true   // WebKit makes the scroll view with the commit that shows this layout (found above, then KVO)
         } else if pendingTicks < 2 {
             return true   // nothing to wait for: WebKit commits within a frame or two of the message
         }
@@ -260,6 +263,23 @@ final class PaneInk: NSObject, PKCanvasViewDelegate {
         resolveScrollView(for: report)
         sync()
     }
+
+    private func overflows(_ r: InkScrollerReport) -> Bool { r.content.width > r.rect.width + 1 || r.content.height > r.rect.height + 1 }
+
+    /// Every half second (InkController): the scroll view WebKit shows for this scroller is the one followed. WebKit
+    /// drops it when the content stops overflowing (zoomed out until every page fits) and makes a new one when it
+    /// overflows again, in a commit after the report; KVO on a dropped scroll view, or none, and the ink no longer
+    /// scrolled with the page until the next re-layout (device: "the marks do not scroll with the page").
+    func recheckScrollView() {
+        guard pending == nil else { return }   // tick resolves it while a layout waits
+        let before = scrollView
+        resolveScrollView(for: report)
+        if scrollView !== before || (scrollView == nil && overflows(report)) {
+            if scrollView !== before { scrollViewChanges += 1; note("scroll view changed: \(svState)") }
+            sync()
+        }
+    }
+    private(set) var scrollViewChanges = 0
 
     private func applyPending() {
         guard let p = pending else { return }
