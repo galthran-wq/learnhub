@@ -433,6 +433,55 @@ final class InkTests: AppUITestCase {
         ink("flush")
     }
 
+    // MARK: 7. the ink scrolls with the page: after a stroke, and after zooming out until every page fits and back in
+    // (WebKit then drops the scroller's native scroll view and makes a new one; device: "the marks do not scroll")
+
+    func test7_InkScrollsWithThePageAfterAStrokeAndAPinch() throws {
+        continueAfterFailure = true
+        launch(reset: true, anyInput: true)
+        open("/p/ci/read/markers")
+        waitPane("reader:", minSurfaces: 8)
+        ink("tool pen")
+        ink("clear 0")
+        ink("seed 0")
+        sleep(1)
+        debug("key 0 ctrl")   // fit
+        sleep(1)
+        ink("webscroll 0 0")
+        // a finger stroke (-uiTestAnyInput) in page 1's top margin, then the page scrolls itself
+        var d = ink("dump 0")
+        let p1 = rect(((d["pages"] as? [[String: Any]])?.first { ($0["n"] as? Int) == 1 })?["domWin"])
+        let s = p1.width / 612
+        sleep(1)
+        drag(CGPoint(x: p1.minX + 200 * s, y: p1.minY + 60 * s), CGPoint(x: p1.minX + 330 * s, y: p1.minY + 70 * s))
+        _ = server.wait(10, { (self.ink("dump 0")["strokes"] as? [String: [[Double]]])?["ink/markers/0001"]?.count ?? 0 }) { $0 == 7 }
+        for y in [700, 1500] {
+            ink("webscroll 0 \(y)")
+            restCheck("7a-stroke-scroll-\(y)")
+        }
+        // two-up, out until every page fits (no scrolling), back in, then the page scrolls itself again
+        debug("key v")
+        el("Two-up").tap()
+        tapAway()
+        sleep(2)
+        let fit = num(ink("dump 0")["scale"])
+        settledPinch("7b", [0.7, 0.3 / fit])
+        d = ink("dump 0")
+        measurements["7b-fits"] = ["scale": d["scale"] ?? 0, "nativeScroll": d["nativeScroll"] ?? false]
+        settledPinch("7c", [1.5, fit / 0.3])
+        for y in [400, 1100] {
+            let r = ink("webscroll 0 \(y)")
+            measurements["7d-webscroll-\(y)"] = r
+            restCheck("7d-pinch-scroll-\(y)")
+        }
+        debug("key v")
+        el("Scroll").tap()
+        el("Auto").tap()
+        tapAway()
+        ink("clear 0")
+        ink("flush")
+    }
+
     /// A held pinch through `steps`, lifted; then every screenshot of the settle (2 s) and at rest: no ink beside its
     /// box (an earlier layout's strokes shown on the settled page), and at rest none missing either.
     func settledPinch(_ label: String, _ steps: [CGFloat]) {

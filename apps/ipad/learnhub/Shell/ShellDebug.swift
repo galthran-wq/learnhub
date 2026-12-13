@@ -232,6 +232,13 @@ extension ShellViewController: UITextFieldDelegate {
                 js("const el = document.querySelector('[data-viewer]') ; if (el) el.scrollTop = y; return true", ["y": Double(y)]) { _ in }
             }
             after(0.8) { done(["offset": [Double(pane.offset.x), Double(pane.offset.y)], "native": pane.scrollView != nil]) }
+        case "webscroll":
+            // `webscroll P Y`: the page scrolls the reader itself (scrollTop), whatever scroll view the pane follows
+            guard let pane = findPane(arg(1)) else { return done(["error": "no pane"]) }
+            let y = Double(arg(2) ?? "0") ?? 0
+            js("const el = document.querySelector('[data-viewer]'); if (!el) return null; el.scrollTop = y; return el.scrollTop", ["y": y]) { v in
+                after(0.8) { done(["scrollTop": v ?? NSNull(), "offset": [Double(pane.offset.x), Double(pane.offset.y)], "native": pane.scrollView != nil]) }
+            }
         case "trackstart":
             tracker = FrameTracker(panes: Array(ink.panes.values))
             tracker?.start()
