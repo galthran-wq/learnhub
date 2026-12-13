@@ -31,7 +31,7 @@ from .nbhost import COOKIE as NB_COOKIE
 from .nbhost import TOKEN_SECONDS, Capabilities, Grant, NbHostGuard, origin_of
 from .nbproxy import Proxy
 from .notebooks import NotebookError, Notebooks, notebook_path, notebook_run_job, read_outputs
-from .tts import Speech, TtsError
+from .tts import Speech, TtsError, guess_book_lang, norm_lang
 from .tutor import chats as chatmod
 from .tutor import nbcommon
 from .tutor.harness import Tutor
@@ -95,10 +95,11 @@ class TitleIn(BaseModel):
 
 
 class SourcePatch(BaseModel):
-    """Rename a book and/or move it to a folder ("" or null = the top level)."""
+    """Rename a book, move it to a folder ("" or null = the top level) and/or set its language ("" or null = guess)."""
 
     title: str | None = Field(default=None, min_length=1, max_length=200)
     folder: str | None = Field(default=None, max_length=200)
+    lang: str | None = Field(default=None, max_length=40)
 
 
 class FolderIn(BaseModel):
@@ -623,6 +624,28 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(404, "no such source")
         return Response(got[0], media_type="application/json", headers={"ETag": f'"{got[1]}"'})
 
+    lang_guesses: dict[tuple[str, str, str], str] = {}  # (project, source, sha256) -> the guess from the book's text
+
+    @app.get("/api/p/{project}/sources/{source_id}/lang")
+    def source_lang(project: str, source_id: str, _: Session = auth):
+        """The book's language for pronunciations: `lang` in source.json, else a guess from its page text."""
+        ws = ws_of(project)
+        got = ws.read(f"sources/{source_id}/source.json") if PROJECT_ID.match(source_id) else None
+        if got is None:
+            raise HTTPException(404, "no such source")
+        meta = json.loads(got[0])
+        if norm_lang(meta.get("lang")):
+            return {"lang": norm_lang(meta["lang"]), "guessed": False}
+        key = (project, source_id, str(meta.get("sha256") or ""))
+        if key not in lang_guesses:
+            pages = sorted((ws.root / "sources" / source_id / "pages").glob("*.txt"))
+            step = max(1, len(pages) // 40)  # about 40 pages spread over the book
+            text = "\n".join(p.read_text(errors="replace")[:4000] for p in pages[::step])
+            if meta.get("status") != "ready":
+                return {"lang": guess_book_lang(text), "guessed": True}  # not kept: more pages are coming
+            lang_guesses[key] = guess_book_lang(text)
+        return {"lang": lang_guesses[key], "guessed": True}
+
     def folder_name(name: str | None) -> str:
         try:
             return src.clean_folder(name)
@@ -661,8 +684,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             else:
                 meta.pop("folder", None)
                 what.append(f"moved book {source_id} out of its folder")
+        if "lang" in body.model_fields_set:
+            if (body.lang or "").strip():
+                lang = norm_lang(body.lang)
+                if not lang:
+                    raise HTTPException(400, "lang must be a language code such as es or pt-BR")
+                meta["lang"] = lang
+                what.append(f"set the language of book {source_id} to {lang}")
+            else:
+                meta.pop("lang", None)
+                what.append(f"cleared the language of book {source_id}")
         if not what:
-            raise HTTPException(400, "nothing to change: send title and/or folder")
+            raise HTTPException(400, "nothing to change: send title, folder and/or lang")
         files[sj] = src.source_json(meta)
         try:
             await ws.write_commit_files(files, "you: " + "; ".join(what))

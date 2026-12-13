@@ -9,6 +9,8 @@ export interface Annotation {
   anchor: { page: number; quote: string; prefix?: string; suffix?: string; rects?: Rect[] };
   comment?: string;
   note?: string;
+  /** Played once: the highlight has a pronunciation (its quote read aloud in `lang`, the book's language then). */
+  pronounce?: { lang?: string };
   created: string;
   author: "you" | "ai";
 }

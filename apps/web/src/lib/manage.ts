@@ -59,6 +59,16 @@ export async function deleteBookFolder(project: string, name: string) {
   try { const d = await r.json(); if (typeof d?.detail === "string") msg = d.detail; } catch { /* not json */ }
   throw new ApiError(r.status, msg);
 }
+// A book's language (the pronunciations of its highlights): `lang` in source.json; unset, the server guesses it.
+/** Set the book's language ("" = guess it from the text again). */
+export async function setBookLang(project: string, id: string, lang: string) {
+  await call("PATCH", `${P(project)}/sources/${encodeURIComponent(id)}`, { lang: lang || null });
+}
+export async function bookLang(project: string, id: string) {
+  const r = await fetch(`${P(project)}/sources/${encodeURIComponent(id)}/lang`, { credentials: "same-origin" });
+  if (!r.ok) throw new ApiError(r.status, `book language: ${r.status}`);
+  return (await r.json()) as { lang: string; guessed: boolean };
+}
 export async function renameProject(project: string, title: string) {
   await call("PATCH", `/api/projects/${encodeURIComponent(project)}`, { title });
 }

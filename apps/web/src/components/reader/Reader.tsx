@@ -21,10 +21,11 @@ import { lhSource } from "@/lib/lhlink";
 import { quoteFromSelection, type Quote } from "@/lib/normalize";
 import { autoTwoUp, fitZoom as fitZoomFor, layout as layoutRows, loadPrefs, makeRows, PAD_X, rowAt, SPREAD_GAP, savePrefs, sideFor, typical, type Geometry, type ViewPrefs } from "@/lib/spread";
 import { createNote } from "@/lib/noteOps";
+import { bookLang, setBookLang } from "@/lib/manage";
 import { openTarget } from "@/lib/open";
 import { useProject } from "@/lib/project";
 import { useStore } from "@/lib/store";
-import { inkHost } from "@/lib/host";
+import { coarse as coarseHost, inkHost } from "@/lib/host";
 import { reportInkLayout, round, scrollport, useInkScroller, usePinch } from "@/lib/ink";
 import { toast } from "@/lib/toast";
 import { clean, cn, newId, nowIso } from "@/lib/utils";
@@ -36,6 +37,7 @@ import { PageView } from "./PageView";
 import { AnnLayer, CrossArrows, qkey, type Geo } from "./AnnLayer";
 import { HighlightList, NoteBox, setPassageDrag, Toc } from "./Side";
 import { WalkPill } from "./WalkPill";
+import { SayButton } from "../Pronounce";
 
 /**
  * `active`: the pane shows this book. Readers stay mounted (hidden) while their pane shows another view, so coming
@@ -106,6 +108,31 @@ export function Reader({ pane, project, source, active = true }: Props) {
   const tray = useStore(chat, (c) => c.tray.length);
   const layout = useLayout();
   const notes = useMemo(() => (d.notes ?? []).filter((n) => n.meta.anchor?.source === id), [d.notes, id]);
+
+  // ---------------------------------------------------------------- the book's language (pronunciations)
+  const [bookLangInfo, setBookLangInfo] = useState<{ lang: string; guessed: boolean } | null>(null);
+  useEffect(() => {
+    if (source.lang) { setBookLangInfo({ lang: source.lang, guessed: false }); return; }
+    let cancelled = false;
+    bookLang(project, id).then((x) => { if (!cancelled) setBookLangInfo(x); }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [project, id, source.lang]);
+  /** A highlight played from its box keeps a pronunciation in the language it was read in. */
+  const pronounced = (a: Annotation, lang?: string) => {
+    if (a.pronounce && (a.pronounce.lang ?? "") === (lang ?? "")) return;
+    void apply([{ op: "update", id: a.id, record: { pronounce: lang ? { ...a.pronounce, lang } : { ...a.pronounce } } }]).catch((e) => toast(`Could not save the pronunciation: ${(e as Error).message}`));
+  };
+  /** Set the book's language ("" = guess it again); its pronunciations in the old language follow. */
+  const changeLang = async (code: string) => {
+    const old = bookLangInfo?.lang;
+    try { await setBookLang(project, id, code); } catch (e) { toast(`Could not set the language: ${(e as Error).message}`); return; }
+    const next = code ? { lang: code, guessed: false } : await bookLang(project, id).catch(() => null);
+    if (!next) return;
+    setBookLangInfo(next);
+    if (next.lang === old) return;
+    const ops = (annotations ?? []).filter((a) => a.pronounce && (a.pronounce.lang ?? old) === old).map((a) => ({ op: "update" as const, id: a.id, record: { pronounce: { ...a.pronounce, lang: next.lang } } }));
+    if (ops.length) void apply(ops).catch(() => {});
+  };
 
   // ---------------------------------------------------------------- open the PDF
   useEffect(() => {
@@ -1334,6 +1361,7 @@ export function Reader({ pane, project, source, active = true }: Props) {
       )}
       {hlOpen && (
         <NoteBox key={hlOpen.id} a={hlOpen} focus={commentFirst.current} source={id}
+          say={{ lang: bookLangInfo?.lang, guessed: bookLangInfo?.guessed, onPlayed: (lang) => pronounced(hlOpen, lang), onLang: (code) => void changeLang(code) }}
           onColor={(c) => { lastColor.current = c; void apply([{ op: "update", id: hlOpen.id, record: { color: c } }]); }}
           onClose={(comment) => { commentFirst.current = false; if (comment !== (hlOpen.comment ?? "")) void apply([{ op: "update", id: hlOpen.id, record: { comment } }]); setOpenHl(null); }}
           onDelete={() => {
@@ -1446,6 +1474,19 @@ function PageOverlay({ n, zoom, w, h, narrow: narrowPane, side, room, highlights
         )))}
         {hovered?.map((r, i) => <div key={"hv" + i} className="absolute rounded-[2px] bg-amber-300/30" style={box(r)} />)}
       </div>
+      {/* a highlight with a pronunciation: a small speaker raised at its end replays it (the box stays closed). Never
+          in the way of a selection (no pointer events while one is dragged, styles.css) or of the Pencil (the iPad
+          shell's ink canvas takes the Pencil above the web view). */}
+      {highlights.map((a) => {
+        const r = a.pronounce ? rects[a.id]?.rects.at(-1) : undefined;
+        if (!r) return null;
+        const s = coarseHost ? 22 : 18;
+        return (
+          <SayButton key={"say" + a.id} block={{ text: a.anchor.quote, lang: a.pronounce!.lang }} data-hl-say={a.id} iconClass={coarseHost ? "size-3.5" : "size-3"}
+            className="hl-say absolute z-[4] grid select-none place-items-center rounded-full bg-white/90 text-stone-600 shadow-[var(--sh-sm)] hover:text-accent data-[state=loading]:text-accent data-[state=playing]:text-accent"
+            style={{ left: Math.min(w - s / 2, r[2] * zoom + 1), top: r[1] * zoom - s * 0.55, width: s, height: s }} />
+        );
+      })}
       <AnnLayer n={n} anns={anns} geo={geo} zoom={zoom} w={w} h={h} narrow={narrow} side={side} marginNotes={placed.filter((p) => p.kind === "ann") as never} roomL={room[0]} roomR={room[1]} />
       {placed.map((p) => {
         if (narrow) {

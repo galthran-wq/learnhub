@@ -1,11 +1,15 @@
 // Reader side panel (contents, highlights list) and the compact box of a highlight (ui-v4: one 32 px icon row).
+// Pronunciations: the box's speaker reads the quote aloud in the book's language and keeps `pronounce` on the
+// highlight; then Slow and the book's language show in a second row. Highlights that have one get a speaker in the list.
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { GripVertical, MessageSquareText, Search, Sparkles, SquarePen, Trash2 } from "lucide-react";
+import { CircleAlert, GripVertical, MessageSquareText, Search, Sparkles, Square, SquarePen, Trash2, Turtle, Volume2 } from "lucide-react";
 import { COLOR_SWATCH, COLORS, type Annotation, type Color } from "@/lib/annotations";
 import { coarse } from "@/lib/host";
 import { lhSource } from "@/lib/lhlink";
+import { LANGS, langName } from "@/lib/pronounce";
 import { cn, dateGroup, trunc } from "@/lib/utils";
-import { Tip } from "../ui";
+import { SayButton, usePlayer, type PlayMode } from "../Pronounce";
+import { Spinner, Tip } from "../ui";
 
 /** Drag data for a passage (dropped on a map, it becomes a box linked to the passage). */
 export const PASSAGE_MIME = "application/x-lh-passage";
@@ -69,12 +73,18 @@ export function HighlightList({ annotations, chapters, onGo, label = String, sou
         <div key={k} className="mb-2">
           <div className="px-2 pb-1 pt-2 text-meta font-medium uppercase tracking-wide text-stone-500" data-group-title>{k}</div>
           {list.map((a) => (
-            <button key={a.id} onClick={() => onGo(a)} data-hl-item={a.id} className="block w-full rounded-md px-2 py-2 text-left hover:bg-stone-50"
-              draggable={!!source} onDragStart={source ? (e) => setPassageDrag(e, { source, page: a.anchor.page, quote: a.anchor.quote }) : undefined}>
-              <div className="mb-1 text-meta text-stone-500">p. {label(a.anchor.page)}{a.kind === "ai" ? " · tutor" : ""}{a.note ? " · has a note" : ""}</div>
-              <Quote color={a.kind === "ai" ? "var(--color-ai)" : COLOR_SWATCH[a.color] ?? COLOR_SWATCH.yellow}>{trunc(a.anchor.quote, 140)}</Quote>
-              {a.comment && <div className="mt-1.5 flex gap-1.5 text-ui text-stone-900"><MessageSquareText className="mt-0.5 size-3.5 shrink-0 text-stone-500" />{a.comment}</div>}
-            </button>
+            <div key={a.id} className="relative">
+              <button onClick={() => onGo(a)} data-hl-item={a.id} className="block w-full rounded-md px-2 py-2 text-left hover:bg-stone-50"
+                draggable={!!source} onDragStart={source ? (e) => setPassageDrag(e, { source, page: a.anchor.page, quote: a.anchor.quote }) : undefined}>
+                <div className={cn("mb-1 text-meta text-stone-500", a.pronounce && "pr-8")}>p. {label(a.anchor.page)}{a.kind === "ai" ? " · tutor" : ""}{a.note ? " · has a note" : ""}</div>
+                <Quote color={a.kind === "ai" ? "var(--color-ai)" : COLOR_SWATCH[a.color] ?? COLOR_SWATCH.yellow}>{trunc(a.anchor.quote, 140)}</Quote>
+                {a.comment && <div className="mt-1.5 flex gap-1.5 text-ui text-stone-900"><MessageSquareText className="mt-0.5 size-3.5 shrink-0 text-stone-500" />{a.comment}</div>}
+              </button>
+              {a.pronounce && (
+                <SayButton block={{ text: a.anchor.quote, lang: a.pronounce.lang }} data-hl-item-say={a.id}
+                  className={cn("absolute right-1 top-1 grid place-items-center rounded-md text-stone-500 hover:bg-stone-900/5 hover:text-stone-900 data-[state=loading]:text-accent data-[state=playing]:text-accent", coarse ? "size-9" : "size-6")} />
+              )}
+            </div>
           ))}
         </div>
       ))}
@@ -87,8 +97,18 @@ export function Quote({ color, children, className }: { color?: string; children
   return <div data-quote className={cn("border-l-[3px] pl-2.5 font-serif text-ui leading-snug text-stone-700", className)} style={{ borderColor: color ?? "var(--accent-line)" }}>{children}</div>;
 }
 
-export function NoteBox({ a, focus, source, onColor, onClose, onDelete, onAsk, onExpand }: { a: Annotation; focus: boolean; source: string; onColor: (c: Color) => void; onClose: (comment: string) => void; onDelete: () => void; onAsk: (comment: string) => void; onExpand: (comment: string) => void }) {
+/** The book's language for pronunciations (`guessed`: from its text, nothing set) and what to do on a play or a change. */
+export type BookLang = { lang?: string; guessed?: boolean; onPlayed: (lang?: string) => void; onLang: (lang: string) => void };
+
+export function NoteBox({ a, focus, source, say, onColor, onClose, onDelete, onAsk, onExpand }: { a: Annotation; focus: boolean; source: string; say: BookLang; onColor: (c: Color) => void; onClose: (comment: string) => void; onDelete: () => void; onAsk: (comment: string) => void; onExpand: (comment: string) => void }) {
   const [text, setText] = useState(a.comment ?? "");
+  const player = usePlayer();
+  const [sayOn, setSayOn] = useState(false); // Slow and the language show once the speaker was pressed
+  const speak = (m: PlayMode) => {
+    setSayOn(true);
+    if (!player.on(m)) say.onPlayed(say.lang);
+    player.run({ text: a.anchor.quote, lang: say.lang }, m);
+  };
   const [commentOn, setCommentOn] = useState(focus || !!a.comment);
   const box = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState({ top: -999, left: 0 });
@@ -139,11 +159,32 @@ export function NoteBox({ a, focus, source, onColor, onClose, onDelete, onAsk, o
         <span className="mx-[3px] h-4 w-px bg-stone-200" />
         <Tip label="Comment"><button id="hl-comment" aria-label="Comment" aria-pressed={commentOn} onClick={() => setCommentOn((x) => !x)} className={cn(sb, commentOn && "bg-accent-soft text-accent")}><MessageSquareText className="size-4" /></button></Tip>
         <Tip label={a.note ? "Open note" : "New note"}><button id="expand-note" aria-label={a.note ? "Open note" : "New note"} onClick={() => onExpand(text.trim())} className={sb}><SquarePen className="size-4" /></button></Tip>
+        <Tip label="Pronounce"><button id="hl-say" aria-label={player.on("normal") ? "Stop" : "Pronounce"} aria-pressed={sayOn} data-state={player.state} onMouseDown={(e) => e.preventDefault()} onClick={() => speak("normal")}
+          className={cn(sb, sayOn && "bg-accent-soft text-accent")}>
+          {player.on("normal") && player.state === "loading" ? <Spinner className="size-4" /> : player.on("normal") ? <Square className="size-3 fill-current" /> : <Volume2 className="size-4" />}
+        </button></Tip>
         <Tip label="Drag onto a map"><span draggable aria-label="Drag onto a map" data-hl-drag onDragStart={(e) => setPassageDrag(e, { source, page: a.anchor.page, quote: a.anchor.quote })} className={cn(sb, "cursor-grab")}><GripVertical className="size-4" /></span></Tip>
         <Tip label="Delete"><button id="delete-highlight" aria-label="Delete" onClick={onDelete} className={cn(sb, "hover:bg-red-50 hover:text-red-700")}><Trash2 className="size-4" /></button></Tip>
         <span className="mx-[3px] h-4 w-px bg-stone-200" />
         <button id="hl-ask" onClick={() => onAsk(text.trim())} className={cn("flex items-center gap-1.5 rounded-[7px] pl-[7px] pr-[9px] text-ui font-medium text-accent-strong hover:bg-stone-900/5", coarse ? "h-10" : "h-7")}><Sparkles className="size-4" />Ask</button>
       </div>
+      {sayOn && (
+        <div data-hl-say-row className={cn("mx-1 flex items-center gap-1 border-t border-stone-200", coarse ? "h-11" : "h-8")}>
+          <button id="hl-say-slow" aria-label={player.on("slow") ? "Stop" : "Play slowly"} onMouseDown={(e) => e.preventDefault()} onClick={() => speak("slow")}
+            className={cn("flex items-center gap-1 rounded-[7px] px-2 text-meta text-stone-600 hover:bg-stone-900/5 hover:text-stone-900", coarse ? "h-10" : "h-7", player.on("slow") && "bg-accent-soft text-accent-strong")}>
+            {player.on("slow") && player.state === "loading" ? <Spinner className="size-3.5" /> : player.on("slow") ? <Square className="size-3 fill-current" /> : <Turtle className="size-3.5" />}Slow
+          </button>
+          {player.error && <Tip label={player.error}><span data-hl-say-error role="img" aria-label={player.error} className="text-red-600"><CircleAlert className="size-4" /></span></Tip>}
+          <div className="flex-1" />
+          <Tip label={say.guessed ? "Language of this book (guessed from its text)" : "Language of this book"}>
+            <select id="hl-lang" aria-label="Language of this book" value={say.guessed ? "" : say.lang ?? ""} onChange={(e) => say.onLang(e.target.value)}
+              className={cn("max-w-[170px] cursor-pointer truncate rounded-[7px] bg-transparent px-1.5 text-meta text-stone-600 outline-none hover:bg-stone-900/5 hover:text-stone-900", coarse ? "h-10" : "h-7")}>
+              <option value="">{say.guessed && say.lang ? `${langName(say.lang)} (auto)` : "Auto"}</option>
+              {[...LANGS, ...(say.lang && !say.guessed && !LANGS.includes(say.lang) ? [say.lang] : [])].map((l) => <option key={l} value={l}>{langName(l)}</option>)}
+            </select>
+          </Tip>
+        </div>
+      )}
       {commentOn && (
         <textarea ref={area} id="comment-input" autoFocus={focus || !a.comment} value={text} rows={1} onChange={(e) => setText(e.target.value)} placeholder="Add a comment (Enter saves)"
           onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); onClose(text.trim()); } }}

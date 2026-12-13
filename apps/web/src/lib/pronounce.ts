@@ -27,6 +27,14 @@ export function blockSource(b: PronounceBlock): string {
 }
 export const blockMarkdown = (src: string) => "```pronounce\n" + src.replace(/\n+$/, "") + "\n```";
 
+/** The languages offered for a book (any other code the book already has is listed too). */
+export const LANGS = ["en", "es", "fr", "de", "it", "pt", "pt-BR", "nl", "sv", "pl", "cs", "tr", "ru", "el", "he", "ar", "hi", "th", "ja", "ko", "zh"];
+let names: Intl.DisplayNames | null = null;
+/** "es" → "Spanish" (the code itself when the browser has no name for it). */
+export function langName(code: string): string {
+  try { names ??= new Intl.DisplayNames(["en"], { type: "language" }); return names.of(code) ?? code; } catch { return code; }
+}
+
 export const ttsUrl = (text: string, lang?: string) => `/api/tts?text=${encodeURIComponent(text)}${lang ? `&lang=${encodeURIComponent(lang)}` : ""}`;
 
 const audios = new Map<string, HTMLAudioElement>();

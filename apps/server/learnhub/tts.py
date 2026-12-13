@@ -71,6 +71,49 @@ def guess_lang(text: str) -> str:
     return "en"
 
 
+# a few very common words per Latin-script language: a book's language is the one whose words it uses most
+_WORDS = {
+    "en": "the and of to is in that it was for you with this are not have be on",
+    "es": "el la los las que de y en es un una por con para no se lo del",
+    "fr": "le la les des et est une un du que pas dans pour vous je il sur",
+    "de": "der die das und ist nicht ein eine ich zu mit den sie es auf sich",
+    "it": "il lo gli che di e non una per sono è della con mi ti ma questo",
+    "pt": "o os as que de e não um uma para com do da em é você eu",
+    "nl": "de het een en van is niet dat ik je op te zijn met voor",
+    "pl": "i w nie się na że to jest z do jak co tak ale",
+    "cs": "a je se na v že to s z do jak ale jsem není",
+    "tr": "ve bir bu da de ne için ile çok var değil ben sen",
+    "sv": "och att det som en är på för med inte jag har",
+}
+_WORD_SETS = {k: set(v.split()) for k, v in _WORDS.items()}
+_N_SCRIPTS = 9  # the first entries of _SCRIPTS are whole scripts; the rest are telltale Latin letters
+
+
+def guess_book_lang(text: str) -> str:
+    """A whole book's language from a sample of its text (guess_lang is for one phrase: one "café" would make an
+    English book French). A non-Latin script when it is a fair share of the letters, else the language whose common
+    words come up most; with too few of those, guess_lang."""
+    letters = sum(1 for c in text if c.isalpha())
+    if not letters:
+        return "en"
+    for pat, code in _SCRIPTS[:_N_SCRIPTS]:
+        if len(re.findall(pat, text)) >= max(20, letters * 0.15):
+            if code == "zh" and len(re.findall(_SCRIPTS[0][0], text)) >= 20:
+                return "ja"  # kanji with some kana
+            return code
+    counts = dict.fromkeys(_WORD_SETS, 0)
+    for w in re.findall(r"[^\W\d_]+", text.lower()):
+        for code, words in _WORD_SETS.items():
+            if w in words:
+                counts[code] += 1
+    best = max(counts.values())
+    if best < 3:
+        return guess_lang(text)
+    top = [c for c, n in counts.items() if n == best]
+    g = guess_lang(text)
+    return g if g in top else top[0]
+
+
 def block(text: str, lang: str | None, ipa: str | None = None) -> str:
     """The fenced Markdown block the web renders as a player."""
     lines = ["```pronounce", clean_text(text)]
