@@ -410,6 +410,66 @@ final class InkTests: AppUITestCase {
         ink("flush")
     }
 
+    // MARK: 6. zoom in and out, pausing mid-pinch: once the zoom settles, the ink is where the page is (device report:
+    // right while pinching, then the settled page showed its strokes moved up and to the side, as laid out before)
+
+    func test6_SettledZoomShowsTheInkOnItsPage() throws {
+        continueAfterFailure = true
+        launch(reset: true)
+        open("/p/ci/read/markers")
+        waitPane("reader:", minSurfaces: 8)
+        ink("tool pen")
+        ink("clear 0")
+        ink("seed 0")
+        sleep(1)
+        debug("key 0 ctrl")   // fit
+        sleep(1)
+        ink("scroll 0 1400")
+        zoomRest("6a-fit")
+        // out and in, each pinch held still a moment on the way (longer than the pane's 0.4 s re-draw at a held scale)
+        let pinches: [[CGFloat]] = [[0.85, 0.7], [1.3, 1.6], [0.8, 0.6], [1.25, 1.5], [0.9, 0.75], [1.4, 1.8]]
+        for (i, steps) in pinches.enumerated() { settledPinch("6\(["b", "c", "d", "e", "f", "g"][i])", steps) }
+        ink("clear 0")
+        ink("flush")
+    }
+
+    /// A held pinch through `steps`, lifted; then every screenshot of the settle (2 s) and at rest: no ink beside its
+    /// box (an earlier layout's strokes shown on the settled page), and at rest none missing either.
+    func settledPinch(_ label: String, _ steps: [CGFloat]) {
+        paneFrame = checkedView(ink("dump 0"))
+        let t0 = Date().timeIntervalSince1970
+        ink("pinchstep 0 begin 1")
+        for s in steps {
+            ink("pinchstep 0 change \(s)")
+            sleep(1)
+        }
+        ink("pinchstep 0 end \(steps.last ?? 1)")
+        let strict = strictChecks
+        strictChecks = false
+        var frames: [[String: Any]] = []
+        let end = Date().addingTimeInterval(2.0)
+        var i = 0
+        while Date() < end {
+            let t = Date().timeIntervalSince1970
+            var r = frameCheck("\(label)-settle\(i)", during: false, settling: true)
+            r["t"] = t
+            frames.append(r)
+            i += 1
+        }
+        sleep(1)
+        var rest = frameCheck("\(label)-rest", during: false)
+        rest["t"] = Date().timeIntervalSince1970
+        strictChecks = strict
+        let tr = ink("trace 0 \(t0)")
+        measurements["\(label)-timeline"] = ["frames": frames, "rest": rest, "trace": tr] as [String: Any]
+        let bad = frames.filter { num($0["inkDisplaced"]) > 0 }
+        XCTAssertTrue(bad.isEmpty, "\(label): settle frames with ink beside its box: \(bad.count) of \(frames.count): \(bad.first ?? [:]); pane: \(tr.filter { $0.key != "events" })")
+        XCTAssertEqual(num(rest["inkDisplaced"]), 0, "\(label): at rest, ink beside its box: \(rest)")
+        XCTAssertEqual(num(rest["inkMissing"]), 0, "\(label): at rest, boxes without their ink: \(rest)")
+        XCTAssertEqual(num(tr["stray"]), 0, "\(label): canvas strokes the layers don't place there: \(tr.filter { $0.key != "events" })")
+        measurements["\(label)-missingFrames"] = frames.filter { num($0["inkMissing"]) > 0 }.count
+    }
+
     private var strictChecks = true
 
     /// A pinch about the pane's centre held through `scales` (checked at each, fingers down), then lifted: the
@@ -461,7 +521,7 @@ final class InkTests: AppUITestCase {
         let shot = screen("ink-\(label)")
         guard let px = Pixels(shot), let frame = paneFrame else { return [:] }
         let view = frame.insetBy(dx: 4, dy: 4)
-        var n = 0, missing = 0, worst: CGFloat = 0, worstScreen: CGFloat = 0, minS: CGFloat = 99
+        var n = 0, missing = 0, displaced = 0, worst: CGFloat = 0, worstScreen: CGFloat = 0, minS: CGFloat = 99, worstDisplaced: CGFloat = 0
         for c in px.components(view, Pixels.teal) {
             guard c.bbox.width > 10, c.bbox.width / max(c.bbox.height, 1) > 2.8, c.bbox.width / max(c.bbox.height, 1) < 6,
                   view.contains(c.bbox.insetBy(dx: -3, dy: -3)), let t = px.blob(c.bbox.insetBy(dx: -3, dy: -3), Pixels.teal) else { continue }
@@ -470,17 +530,30 @@ final class InkTests: AppUITestCase {
             guard view.contains(below) else { continue }
             n += 1
             minS = min(minS, s)
-            guard let k = px.blob(below, Pixels.magenta) else { missing += 1; continue }
+            guard let k = px.blob(below, Pixels.magenta) else {
+                // no ink under the box: none near it either (missing), or ink near it in the wrong place (displaced:
+                // the canvas showing an earlier layout's strokes; seen on the device after a zoom settles)
+                let near = CGRect(x: t.bbox.minX - 60 * s, y: t.bbox.minY - 45 * s, width: 250 * s, height: 110 * s).intersection(view)
+                if let m = px.blob(near, Pixels.magenta), m.n > 8 {
+                    displaced += 1
+                    worstDisplaced = max(worstDisplaced, hypot(m.centroid.x - t.centroid.x - Self.model.x * s, m.centroid.y - t.centroid.y - Self.model.y * s))
+                } else {
+                    missing += 1
+                }
+                continue
+            }
             let off = CGPoint(x: (k.centroid.x - t.centroid.x) / s, y: (k.centroid.y - t.centroid.y) / s)
             let e = hypot(off.x - Self.model.x, off.y - Self.model.y)
             worst = max(worst, e)
             worstScreen = max(worstScreen, e * s)
         }
-        let res: [String: Any] = ["boxes": n, "inkMissing": missing, "driftMax": Double(worst), "driftMaxScreen": Double(worstScreen), "minScale": Double(minS)]
+        let res: [String: Any] = ["boxes": n, "inkMissing": missing, "inkDisplaced": displaced, "displacedBy": Double(worstDisplaced),
+                                  "driftMax": Double(worst), "driftMaxScreen": Double(worstScreen), "minScale": Double(minS)]
         measurements[label] = res
         if strictChecks {
             XCTAssertGreaterThan(n, 0, "\(label): boxes on screen")
             XCTAssertEqual(missing, 0, "\(label): boxes without their ink: \(res)")
+            XCTAssertEqual(displaced, 0, "\(label): ink next to its box, not under it: \(res)")
             // settling: the page may still be its stretched low-res bitmap, whose blurred box edges move the measured
             // centre by a pixel or two; the rest checks that follow are strict
             let tol = settling ? max(Self.driftTolerance(minS), 2.0 / max(minS, 0.01)) : Self.driftTolerance(minS)

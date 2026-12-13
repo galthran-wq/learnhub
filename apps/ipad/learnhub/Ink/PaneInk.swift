@@ -112,6 +112,23 @@ final class PaneInk: NSObject, PKCanvasViewDelegate {
     private(set) var assembleCount = 0
     private(set) var appliedSeq = 0
     var lastApplyDelay: TimeInterval = 0
+    /// What the pane did lately (wall-clock time, event), for the UI tests' settle timelines.
+    private(set) var trace: [(Double, String)] = []
+    func note(_ e: @autoclosure () -> String) {
+        guard AppConfig.isUITest else { return }
+        trace.append((Date().timeIntervalSince1970, e()))
+        if trace.count > 600 { trace.removeFirst(trace.count - 600) }
+    }
+    /// Strokes in the canvas's drawing that aren't where the last assembly or split put them (debug).
+    var strayCanvasStrokes: Int {
+        var pool = assembled
+        var n = 0
+        for st in canvas.drawing.strokes {
+            let sig = StrokeSig(st)
+            if var ls = pool[sig], !ls.isEmpty { ls.removeFirst(); pool[sig] = ls } else { n += 1 }
+        }
+        return n
+    }
 
     init(controller: InkController, report: InkScrollerReport) {
         self.controller = controller
@@ -196,6 +213,7 @@ final class PaneInk: NSObject, PKCanvasViewDelegate {
     func update(_ r: InkScrollerReport) {
         resolveScrollView(for: r)
         let sameGeometry = r.scale == report.scale && r.surfaces.map(\.rect) == report.surfaces.map(\.rect) && r.surfaces.map(\.layer) == report.surfaces.map(\.layer)
+        note("update s=\(r.scale) same=\(sameGeometry) content=\(r.content) sv=\(svState) drawing=\(isDrawing)")
         if sameGeometry {
             // the frame moved, the file list changed or the size grew: nothing on screen jumps
             apply(r, force: false)
@@ -232,6 +250,7 @@ final class PaneInk: NSObject, PKCanvasViewDelegate {
         guard let p = pending else { return }
         pending = nil
         lastApplyDelay = Date().timeIntervalSince(pendingSince)
+        note("applyPending s=\(p.scale) after=\(lastApplyDelay)")
         apply(p, force: false)
     }
 
@@ -241,6 +260,7 @@ final class PaneInk: NSObject, PKCanvasViewDelegate {
     func apply(_ r: InkScrollerReport, force: Bool) {
         let old = report
         report = r
+        note("apply s=\(r.scale) force=\(force) sv=\(svState)")
         layoutFrame()
         let z = r.scale
         var moved = force || old.scale != r.scale || old.surfaces != r.surfaces
@@ -251,6 +271,7 @@ final class PaneInk: NSObject, PKCanvasViewDelegate {
             shift = t
             moved = false
             rescaleCount += 1
+            note("rescale k=\(gestureScale) shift=\(t)")
             layoutCanvas()
             if abs(gestureScale - 1) > 1e-4 || abs(t.x) > 0.01 || abs(t.y) > 0.01 {
                 // settled like this (a lone page zoomed, no re-layout follows): draw it sharp at this scale
@@ -400,6 +421,9 @@ final class PaneInk: NSObject, PKCanvasViewDelegate {
         syncCount += 1
     }
 
+    var hasPending: Bool { pending != nil }
+    private var svState: String { scrollView.map { "\($0.contentSize) off=\($0.contentOffset)" } ?? "nil" }
+
     /// Scroll offset in effect (native scroll view, else the reported one).
     var offset: CGPoint { scrollView?.contentOffset ?? report.scroll }
 
@@ -457,6 +481,7 @@ final class PaneInk: NSObject, PKCanvasViewDelegate {
             layerSigs[s.layer] = sigs
         }
         let drawing = PKDrawing(strokes: strokes)
+        note("assemble s=\(report.scale) zoom=\(canvas.zoomScale) strokes=\(strokes.count) off=\(canvas.contentOffset) size=\(canvas.contentSize)")
         isLoading = true
         canvas.drawing = drawing
         isLoading = false
@@ -484,8 +509,13 @@ final class PaneInk: NSObject, PKCanvasViewDelegate {
         }
     }
 
+    func canvasViewDidFinishRendering(_ canvasView: PKCanvasView) {
+        note("rendered")
+    }
+
     func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
         guard !isLoading else { return }
+        note("drawingDidChange strokes=\(canvasView.drawing.strokes.count)")
         split(canvasView.drawing)
     }
 

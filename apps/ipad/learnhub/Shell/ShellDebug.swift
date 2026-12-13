@@ -277,6 +277,14 @@ extension ShellViewController: UITextFieldDelegate {
             pixelWatch = PixelWatch(window: view.window, rect: CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: max(0, rect.height - 40)))
             pixelWatch?.start()
             done(["watching": true])
+        case "trace":
+            // `trace P SINCE`: the pane's events since SINCE (seconds since 1970) and its state now
+            guard let pane = findPane(arg(1)) else { return done(["error": "no pane"]) }
+            let since = Double(arg(2) ?? "0") ?? 0
+            done(["now": Date().timeIntervalSince1970, "scale": Double(pane.report.scale), "asm": Double(pane.asm.scale),
+                  "canvasZoom": Double(pane.canvas.zoomScale), "k": Double(pane.gestureScale), "shift": [Double(pane.shift.x), Double(pane.shift.y)],
+                  "pending": pane.hasPending, "drawing": pane.isDrawing, "stray": pane.strayCanvasStrokes, "canvasStrokes": pane.canvas.drawing.strokes.count,
+                  "events": pane.trace.filter { $0.0 >= since }.map { [String(format: "%.3f", $0.0), $0.1] }])
         case "kb":
             keyboardInfo(done)
         case "focus":
