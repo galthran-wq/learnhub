@@ -255,8 +255,15 @@ final class PaneInk: NSObject, PKCanvasViewDelegate {
         return false
     }
 
+    /// The scroll view again (WebKit may have made or dropped it with the new layout), then the offset.
+    private func resync() {
+        resolveScrollView(for: report)
+        sync()
+    }
+
     private func applyPending() {
         guard let p = pending else { return }
+        resolveScrollView(for: p)
         pending = nil
         lastApplyDelay = Date().timeIntervalSince(pendingSince)
         if let sv = scrollView, !matches(p.content, report.content), !matches(sv.contentSize, p.content) {
@@ -316,7 +323,12 @@ final class PaneInk: NSObject, PKCanvasViewDelegate {
                 controller.layers.layer(r.project, s.layer).sync(remote: shas[s.layer])
             }
         }
-        if moved { assemble() }
+        if moved {
+            assemble()
+            // a re-layout was seen (the 4k zoom-out in CI before the fix) to leave the canvas at the scroll offset the
+            // pane had before it for good: follow the scroller again once WebKit's commits around it are done
+            for d in [0.1, 0.5] { DispatchQueue.main.asyncAfter(deadline: .now() + d) { [weak self] in self?.resync() } }
+        }
         appliedSeq += 1
         controller.paneApplied(self)
     }
@@ -364,7 +376,7 @@ final class PaneInk: NSObject, PKCanvasViewDelegate {
 
     /// The canvas offset that puts the assembled drawing where the page layer is now.
     private func canvasOffset() -> CGPoint {
-        let o = scrollView?.contentOffset ?? report.scroll
+        let o = liveScrollView?.contentOffset ?? report.scroll
         return CGPoint(x: (o.x - shift.x) / gestureScale, y: (o.y - shift.y) / gestureScale)
     }
 
@@ -445,7 +457,10 @@ final class PaneInk: NSObject, PKCanvasViewDelegate {
     private var svState: String { scrollView.map { "\($0.contentSize) off=\($0.contentOffset)" } ?? "nil" }
 
     /// Scroll offset in effect (native scroll view, else the reported one).
-    var offset: CGPoint { scrollView?.contentOffset ?? report.scroll }
+    var offset: CGPoint { liveScrollView?.contentOffset ?? report.scroll }
+    /// The scroller's native scroll view while WebKit still shows it (it drops it when the content stops overflowing,
+    /// e.g. zoomed out until every page fits; its last offset then means nothing).
+    private var liveScrollView: UIScrollView? { scrollView.flatMap { $0.window != nil ? $0 : nil } }
 
     // MARK: strokes
 
