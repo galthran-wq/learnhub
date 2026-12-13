@@ -44,6 +44,7 @@ Decisions: [0001](../decisions/0001-workspace-is-a-git-repo.md), [0005](../decis
 - `toc` pages are 1-based physical pages (`null` if an entry has no destination).
 - `blob` is where clients fetch the PDF bytes; `sha256` is the key in the object store.
 - `folder` (optional) is the book's folder on Home, one level. Moving a book changes only this field; ids and paths stay. `sources/folders.json` (`{"v": 1, "folders": ["French"]}`) lists the book folders so that empty ones persist.
+- `lang` (optional) is the book's language: its highlights' pronunciations are read aloud in it. Unset, it is guessed from the page text ([11](11-mvp-contracts.md) §Annotations, Pronunciations).
 
 ## Page text (canonical)
 - Extracted on upload with PDFium ([0021](../decisions/0021-pdfium-not-pymupdf.md)) into `pages/NNNN.txt` (four digits, more for books over 9,999 pages): line breaks as `\n`, C0 controls stripped. This is the single canonical text that the server and both readers match against.

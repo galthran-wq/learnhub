@@ -41,6 +41,8 @@ export interface SourceInfo {
   toc?: { title: string; page: number | null; level: number }[]; error?: string; existing?: boolean;
   /** The book's folder on Home (absent = the top level). */
   folder?: string;
+  /** The language its highlights are read aloud in (unset: guessed from the text, GET …/sources/{id}/lang). */
+  lang?: string;
   /** The book guide (decision 0024): the tutor's review of the whole book, chapter by chapter. */
   guide?: GuideStatus;
 }

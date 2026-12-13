@@ -65,6 +65,9 @@ button:disabled { cursor: default; }
 .page .textLayer span::selection { background: color-mix(in srgb, var(--accent) 24%, transparent); color: transparent; }
 .page .textLayer br::selection { background: transparent; }
 .page .ink { position: absolute; left: 0; top: 0; width: 100%; height: 100%; pointer-events: none; z-index: 3; user-select: none; -webkit-user-select: none; }
+/* a highlight's speaker mark (pronunciation): out of the way while text is being selected over it */
+.page:has(.textLayer.selecting) .hl-say { pointer-events: none; }
+.hl-say { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
 .hl-flash { animation: hlflash 1.1s ease 2; }
 @keyframes hlflash { 50% { background: color-mix(in srgb, var(--accent) 45%, transparent); } }
 /* the passage the tutor is talking about: a soft violet wash that pulses once */
