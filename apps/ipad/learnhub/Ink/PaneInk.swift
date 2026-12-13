@@ -250,9 +250,16 @@ final class PaneInk: NSObject, PKCanvasViewDelegate {
         guard let p = pending else { return }
         pending = nil
         lastApplyDelay = Date().timeIntervalSince(pendingSince)
+        if let sv = scrollView, !matches(p.content, report.content), !matches(sv.contentSize, p.content) {
+            earlyApplies += 1   // laid out for a frame WebKit hasn't shown yet: the ink is off the page until it does
+            note("early apply s=\(p.scale) content=\(p.content) sv=\(svState) after=\(lastApplyDelay)")
+        }
         note("applyPending s=\(p.scale) after=\(lastApplyDelay)")
         apply(p, force: false)
     }
+
+    private(set) var earlyApplies = 0
+    private var lastSvSize: CGSize = .zero
 
     private func matches(_ a: CGSize, _ b: CGSize) -> Bool { abs(a.width - b.width) < 1.5 && abs(a.height - b.height) < 1.5 }
 
@@ -405,6 +412,10 @@ final class PaneInk: NSObject, PKCanvasViewDelegate {
     }
 
     private func scrolled() {
+        if let sv = scrollView, sv.contentSize != lastSvSize {
+            lastSvSize = sv.contentSize
+            note("sv size=\(sv.contentSize) off=\(sv.contentOffset) pending=\(pending.map { "\($0.content)" } ?? "none")")
+        }
         if let p = pending, !isDrawing, let sv = scrollView, matches(sv.contentSize, p.content), !matches(p.content, report.content) {
             applyPending()   // the commit with the new layout: same transaction
             return

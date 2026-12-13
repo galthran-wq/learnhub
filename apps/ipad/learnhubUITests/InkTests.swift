@@ -438,6 +438,7 @@ final class InkTests: AppUITestCase {
     func settledPinch(_ label: String, _ steps: [CGFloat]) {
         paneFrame = checkedView(ink("dump 0"))
         let t0 = Date().timeIntervalSince1970
+        let early0 = num(ink("trace 0 \(t0)")["earlyApplies"])
         ink("pinchstep 0 begin 1")
         for s in steps {
             ink("pinchstep 0 change \(s)")
@@ -466,6 +467,11 @@ final class InkTests: AppUITestCase {
         XCTAssertTrue(bad.isEmpty, "\(label): settle frames with ink beside its box: \(bad.count) of \(frames.count): \(bad.first ?? [:]); pane: \(tr.filter { $0.key != "events" })")
         XCTAssertEqual(num(rest["inkDisplaced"]), 0, "\(label): at rest, ink beside its box: \(rest)")
         XCTAssertEqual(num(rest["inkMissing"]), 0, "\(label): at rest, boxes without their ink: \(rest)")
+        // the settled layout goes on the ink in the commit WebKit shows it in: laid out before that (a fixed wait ran
+        // out while WebKit, busy with the re-rendered pages, hadn't committed yet), the ink sat where the new layout
+        // puts the pages, over the old frame, until WebKit caught up
+        let svEvents = (tr["events"] as? [[String]] ?? []).filter { $0.count == 2 && ($0[1].hasPrefix("early") || $0[1].hasPrefix("sv size")) }
+        XCTAssertEqual(num(tr["earlyApplies"]) - early0, 0, "\(label): the settled layout applied to the ink before WebKit showed it: \(svEvents)")
         XCTAssertEqual(num(tr["stray"]), 0, "\(label): canvas strokes the layers don't place there: \(tr.filter { $0.key != "events" })")
         measurements["\(label)-missingFrames"] = frames.filter { num($0["inkMissing"]) > 0 }.count
     }
