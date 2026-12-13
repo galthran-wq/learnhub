@@ -73,7 +73,7 @@ final class PaneInkView: UIView {
 ///
 /// A new layout (zoom, spread, Pages flip) is applied in the commit that shows it: the report arrives before
 /// WebKit's layer tree commit, so it waits until the native scroll view's content size matches (or two frames when
-/// the size doesn't change, at most 0.12 s).
+/// the size doesn't change; at most `commitWait` when the size never comes to match).
 ///
 /// Edits are split back into layers: unchanged strokes keep their layer; new or changed strokes go to the surface
 /// under their centre (else the nearest one). Each changed layer is saved.
@@ -229,7 +229,16 @@ final class PaneInk: NSObject, PKCanvasViewDelegate {
         }
     }
 
-    /// Display-link tick while a layout is pending: content size still the old one → wait (≤ 0.12 s: WebKit commits within a frame or two; a size that never matches exactly must not hold the ink back).
+    /// How long a new layout whose content size changes waits for WebKit to show it. A zoom's commit re-renders every
+    /// page, and WebKit's layer tree commit with the new layout can come well after the report: 0.13 s+ in the
+    /// simulator, longer on the device. Applied before it, the ink sits where the new layout puts the pages, over the
+    /// old frame (the zoom gesture's scaled pages), until WebKit catches up — the device's "right while pinching, off
+    /// the page once the zoom settles". The old layout stays correct meanwhile; this only bounds a size that never
+    /// comes to match.
+    static let commitWait: TimeInterval = 2.0
+
+    /// Display-link tick while a layout is pending: content size still the old one → wait for WebKit's commit (KVO
+    /// applies it in that commit; `commitWait` at most); no size change → two frames.
     func tick() -> Bool {
         guard let p = pending else { return false }
         if isDrawing { return true }   // applied once the stroke has ended
@@ -238,7 +247,7 @@ final class PaneInk: NSObject, PKCanvasViewDelegate {
         let sizeChanges = !matches(p.content, report.content)
         if sizeChanges, let sv = scrollView {
             // KVO applies it in the commit; this is the fallback
-            if !matches(sv.contentSize, p.content), Date().timeIntervalSince(pendingSince) < 0.12 { return true }
+            if !matches(sv.contentSize, p.content), Date().timeIntervalSince(pendingSince) < Self.commitWait { return true }
         } else if pendingTicks < 2 {
             return true   // nothing to wait for: WebKit commits within a frame or two of the message
         }
