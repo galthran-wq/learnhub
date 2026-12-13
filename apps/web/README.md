@@ -28,3 +28,5 @@ npx playwright install chromium
 npx playwright test --project=chromium     # also: webkit, webkit-ipad (iPad size, touch, panel mode)
 ```
 On Linux hosts without WebKit's libraries, run WebKit in `mcr.microsoft.com/playwright:v1.65.2-noble` with `--network host`. Screenshots go to `out/screens/`. The chat tests answer `chat_send` with a fake responder (a routed WebSocket); everything else talks to the real API.
+
+`LH_SANDBOX_IMAGE=<tag> ./scripts/test-server.sh` runs the sandbox from its Docker image instead (gVisor when Docker has `runsc`; ports on 127.0.0.1 only). `tests/notebooks-kimi-live.spec.ts` is opt-in (`LH_LIVE_KIMI=1`, real money, a few cents): the tutor on Kimi builds a notebook from chat, the learner runs it, the tutor switches its plot to log scale; its header has the commands (the server needs `OPENROUTER_API_KEY`).

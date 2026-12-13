@@ -191,7 +191,8 @@ the same api), never on the app's. Code: `learnhub/nbhost.py`.
 - **Local runs and tests.** The notebook host is the same api on a second port (another port is another origin and
   the same site): `python -m learnhub.devserve --port 8931 --port 9931` with
   `LEARNHUB_NOTEBOOK_ORIGIN=http://127.0.0.1:9931` (`apps/web/scripts/test-server.sh` does this and also starts the
-  sandbox runner locally). pytest uses `https://nb.testserver` (`conftest.nb_open`).
+  sandbox runner locally, or with `LH_SANDBOX_IMAGE=<tag>` the sandbox image in Docker, ports on 127.0.0.1 only). pytest
+  uses `https://nb.testserver` (`conftest.nb_open`).
 
 ### The proxy: `/api/p/{p}/nb/{session}/…` (notebook host only)
 

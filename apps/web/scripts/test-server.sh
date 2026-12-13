@@ -22,12 +22,27 @@ token="test-sandbox-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
 export LEARNHUB_SANDBOX_URL="http://127.0.0.1:$sbx_port" LEARNHUB_SANDBOX_TOKEN="$token" LEARNHUB_NOTEBOOK_HOST=127.0.0.1
 cd "$web/../server"
 mkdir -p "$data/sandbox" "$data/sandbox-tmp" "$LEARNHUB_REPOS_DIR"
-SANDBOX_REPOS="$LEARNHUB_REPOS_DIR" SANDBOX_TMP="$data/sandbox-tmp" SANDBOX_PORT="$sbx_port" SANDBOX_DATA="$data/sandbox" \
-  SANDBOX_NB_HOST=127.0.0.1 SANDBOX_NB_PORT_MIN="${LH_NB_SESSION_PORT:-$((port + 1100))}" \
-  uv run --frozen python -I sandbox/runner.py 2>"$data/sandbox.log" &
-runner=$!
+nbs="${LH_NB_SESSION_PORT:-$((port + 1100))}"
+if [ -n "${LH_SANDBOX_IMAGE:-}" ]; then
+  # opt-in: the sandbox from its image (as deployed; under gVisor when Docker has runsc), the runner on $sbx_port and
+  # six session ports from $nbs, all on 127.0.0.1 only (e.g. LH_SANDBOX_IMAGE=learnhub-sandbox:pytest)
+  rt=runc; docker info --format '{{range $k, $v := .Runtimes}}{{$k}} {{end}}' | grep -qw runsc && rt=runsc
+  sbx="lh-sbx-test-$port"
+  docker rm -f "$sbx" >/dev/null 2>&1 || true
+  docker run -d --rm --name "$sbx" --runtime="$rt" --user "$(id -u):$(id -g)" --read-only \
+    --tmpfs /tmp:size=512m,mode=1777 --tmpfs /data:size=2g,mode=1777 --cap-drop ALL \
+    --security-opt no-new-privileges:true --memory 6g --pids-limit 1024 \
+    -e LEARNHUB_SANDBOX_TOKEN="$token" -e SANDBOX_NB_PORT_MIN="$nbs" -v "$LEARNHUB_REPOS_DIR:/repos:ro" \
+    -p "127.0.0.1:$sbx_port:8080" -p "127.0.0.1:$nbs-$((nbs + 5)):$nbs-$((nbs + 5))" "$LH_SANDBOX_IMAGE" >/dev/null
+  stop_runner="docker rm -f $sbx"
+else
+  SANDBOX_REPOS="$LEARNHUB_REPOS_DIR" SANDBOX_TMP="$data/sandbox-tmp" SANDBOX_PORT="$sbx_port" SANDBOX_DATA="$data/sandbox" \
+    SANDBOX_NB_HOST=127.0.0.1 SANDBOX_NB_PORT_MIN="$nbs" \
+    uv run --frozen python -I sandbox/runner.py 2>"$data/sandbox.log" &
+  stop_runner="kill $!"
+fi
 uv run --frozen python -m learnhub.devserve --host 127.0.0.1 --port "$port" --port "$nb_port" --log-level warning &
 api=$!
 # a TERM to this script (Playwright, tutor-mermaid.spec.ts) stops both
-trap 'kill $api $runner 2>/dev/null || true' EXIT INT TERM
+trap 'kill $api 2>/dev/null || true; $stop_runner >/dev/null 2>&1 || true' EXIT INT TERM
 wait $api
