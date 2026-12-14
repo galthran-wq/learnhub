@@ -192,6 +192,9 @@ def job_card(job) -> dict:
         card["link"] = f"{LINK_PREFIX}{nb}"
     if "ok" in r:
         card["ok"] = r["ok"]
+    if j.get("gpu"):  # a GPU build (docs/spec/14-gpu-notebooks.md)
+        g = j["gpu"]
+        card["gpu"] = {k: g.get(k) for k in ("gpu", "status", "cost_usd", "cap_usd", "cost_per_hr")}
     return card
 
 
@@ -213,6 +216,10 @@ def job_note_text(job) -> str:
     if job.status == "failed" and job.error:
         head += f": {job.error}"
     head += f"; cost ${job.cost_usd:.2f}."
+    if job.gpu:
+        head += f" GPU ({job.gpu.get('gpu')}): ${float(job.gpu.get('cost_usd') or 0):.2f}."
+        if r.get("cpu_ok") is not None:
+            head += " It opens on CPU from its artifacts." if r["cpu_ok"] else " On CPU some cells still fail."
     if r.get("notebook"):
         head += f" Notebook: {r['notebook']} (link: {LINK_PREFIX}{r['notebook']})"
         if "ok" in r:

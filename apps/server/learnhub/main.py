@@ -22,15 +22,17 @@ from pydantic import BaseModel, Field
 
 from . import sources as src
 from . import usersettings
+from .artifacts import Artifacts
 from .auth import AuthStore, Session, client_ip, token_from
 from .blobs import BlobStore, make_store
 from .config import Settings, get_settings
+from .gpu import Gpu
 from .hub import Conn, Hub
 from .jobs import JobError, Jobs
 from .nbhost import COOKIE as NB_COOKIE
 from .nbhost import TOKEN_SECONDS, Capabilities, Grant, NbHostGuard, origin_of
 from .nbproxy import Proxy
-from .notebooks import NotebookError, Notebooks, notebook_path, notebook_run_job, read_outputs
+from .notebooks import NotebookError, Notebooks, notebook_path, notebook_run_job, read_outputs, wanted_gpus
 from .tts import Speech, TtsError
 from .tutor import chats as chatmod
 from .tutor import nbcommon
@@ -121,6 +123,7 @@ class NotebookIn(BaseModel):
 
 class NbClientIn(BaseModel):
     client: str | None = Field(default=None, max_length=100)  # the tab's id (several tabs can share a session)
+    compute: str = Field(default="cpu", pattern="^(cpu|gpu)$")  # where a new session runs (spec 14)
 
 
 class JobIn(BaseModel):
@@ -145,6 +148,8 @@ class State:
         self.voice = Voice(self)
         self.speech = Speech(s, self.tutor.ledger, self.spawn)
         self.notebooks = Notebooks(self)
+        self.gpu = Gpu(self)
+        self.artifacts = Artifacts(self)
         self.nbproxy = Proxy(self.notebooks.runner.host)
         self.nbcaps = Capabilities()
         self.jobs = Jobs(s.data_dir / "jobs", self.hub.broadcast, self, s.jobs_per_project, s.job_cost_cap_usd)
@@ -205,10 +210,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         st.spawn(_startup_study(st))
         st.jobs.load()
         st.spawn(st.notebooks.recover())
+        st.spawn(st.gpu.recover())
         yield
         await st.jobs.shutdown()
         with contextlib.suppress(Exception):
             await st.notebooks.shutdown()
+        with contextlib.suppress(Exception):
+            await st.gpu.shutdown()
         await st.nbproxy.close()
         for h in list(st.tutor.idle.values()):
             h.cancel()
@@ -921,7 +929,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.post("/api/p/{project}/notebooks/{name}/session")
     async def start_notebook_session(project: str, name: str, body: NbClientIn | None = None, _: Session = auth):
         try:
-            return await st.notebooks.start(ws_of(project), name, body.client if body else None)
+            return await st.notebooks.start(ws_of(project), name, body.client if body else None,
+                                            body.compute if body else "cpu")  # fmt: skip
         except NotebookError as e:
             raise nb_error(e) from e
 
@@ -929,7 +938,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def get_notebook_session(project: str, name: str, _: Session = auth):
         ws_of(project)
         try:
-            return st.notebooks.session_of(project, name).public(s.notebook_idle_seconds)
+            sess = st.notebooks.session_of(project, name)
+            return sess.public(st.notebooks.idle_seconds(sess))
         except NotebookError as e:
             raise nb_error(e) from e
 
@@ -959,6 +969,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return await st.notebooks.leave(project, name, client, force)
         except NotebookError as e:
             raise nb_error(e) from e
+
+    @app.get("/api/p/{project}/notebooks/{name}/gpu")
+    async def notebook_gpu(project: str, name: str, _: Session = auth):
+        """What "Open on GPU" would get (docs/spec/14-gpu-notebooks.md)."""
+        ws = ws_of(project)
+        try:
+            got = ws.read(notebook_path(name))
+        except NotebookError as e:
+            raise nb_error(e) from e
+        if got is None:
+            raise HTTPException(404, "no such notebook")
+        return await st.gpu.offer(wanted_gpus(got[0].decode("utf-8", "replace")))
+
+    @app.get("/api/gpu")
+    def gpu_status(_: Session = auth):
+        return st.gpu.status()
 
     @app.post("/api/p/{project}/notebooks/{name}/run", status_code=202)
     async def run_notebook(project: str, name: str, _: Session = auth):
@@ -995,6 +1021,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             sess = st.notebooks.session_of(project, name)
         except NotebookError as e:
             raise nb_error(e) from e
+        if sess.state != "running":
+            raise HTTPException(409, "the notebook is still starting")
         app_origin = origin_of(s.app_origin) or origin_of(request.headers.get("origin", "")) or origin_of(
             f"{'https' if s.cookie_secure else request.url.scheme}://{request.headers.get('host', '')}")  # fmt: skip
         token = st.nbcaps.mint(project, sess.id, sess_login.id, app_origin)

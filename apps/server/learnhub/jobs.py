@@ -1,4 +1,4 @@
-"""Background jobs: long work that runs without the learner (the AI building a notebook; later a GPU run).
+"""Background jobs: long work that runs without the learner (the AI building a notebook, on CPU or on a GPU pod).
 
 A job is a record plus an append-only log, both plain files under `<data_dir>/jobs/<project>/` (never in git):
 `<id>.json` and `<id>.log.jsonl`. A handler registered per `kind` does the work; it gets a JobContext to log, report
@@ -68,6 +68,7 @@ class Job:
     result: dict = field(default_factory=dict)
     error: str | None = None
     log_lines: int = 0
+    gpu: dict | None = None  # a GPU job's pod (gpu.Pod.public() + tail, run): docs/spec/14-gpu-notebooks.md
 
     def public(self) -> dict:
         return asdict(self)

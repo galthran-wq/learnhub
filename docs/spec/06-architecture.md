@@ -29,7 +29,8 @@ Server (Docker Compose on the existing VPS, its own Caddy on 443 for TLS: 0018; 
   │     streaming, compaction, steering, untrusted fencing, cost ledger + caps, strategies ([05](05-tutor.md))
   │     models are pluggable; OpenRouter by default; prompt caching where the provider supports it
   ├─ Tools ([04](04-agent-and-tools.md))
-  ├─ Sandbox: a rootless container (gVisor) with the project repo mounted, no secrets, network allowlist
+  ├─ Sandbox: a rootless container (gVisor) with the project repo mounted, no secrets, internet only through an
+  │     egress proxy (public addresses, HTTP(S)); GPU notebooks run the same runner on RunPod pods ([14](14-gpu-notebooks.md))
   └─ Server data dir: cost ledger, account and sessions (plain files); no database
 Object store: SeaweedFS on the same VM (S3 API; Cloudflare R2 as a drop-in alternative)
 Backup: nightly git push of each workspace to a private remote, plus an object-store sync

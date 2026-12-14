@@ -99,6 +99,14 @@ jobs:
             -v "$PWD/apps/server/sandbox/smoke.py:/opt/smoke.py:ro" learnhub-sandbox:ci
           sleep 3
           docker exec sbx python /opt/smoke.py p1 tok
+      - name: egress image (the sandbox's internet refuses private addresses)
+        run: |
+          docker build -t learnhub-egress:ci apps/server/egress
+          docker run -d --name egress -p 127.0.0.1:3128:3128 --read-only --cap-drop ALL learnhub-egress:ci
+          for i in $(seq 1 20); do curl -s -o /dev/null http://127.0.0.1:3128/ && break; sleep 0.5; done
+          test "$(curl -s -o /dev/null -w '%{http_code}' -x http://127.0.0.1:3128 http://127.0.0.1/)" = 403
+          test "$(curl -s -o /dev/null -w '%{http_code}' -x http://127.0.0.1:3128 http://169.254.169.254/)" = 403
+          docker logs egress | tail -5
       - name: compose config with runc (CI has no gVisor)
         run: |
           LEARNHUB_SANDBOX_RUNTIME=runc docker compose config | grep -q 'runtime: runc'

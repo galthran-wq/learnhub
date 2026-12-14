@@ -162,8 +162,10 @@ A pydantic-ai agent ([0007](../../docs/decisions/0007-harness-pydantic-ai.md)) s
 
 **Notebooks:** marimo sessions in the sandbox, served only from their own origin (`LEARNHUB_NOTEBOOK_ORIGIN`, a second Caddy hostname; locally a second port via `python -m learnhub.devserve`): [13-notebooks-contract](../../docs/spec/13-notebooks-contract.md) §The notebook host.
 
+**GPU notebooks:** with `RUNPOD_API_KEY` in the api's env, a notebook whose header asks for a GPU can open on a RunPod pod, and `notebook_build` jobs with `gpu` train there; large results go to the blob store as artifacts. Pods run the sandbox's own runner, are terminated after use, and are bounded by per-session/per-job caps, a monthly budget, a pod-side watchdog and an orphan sweep: [14-gpu-notebooks](../../docs/spec/14-gpu-notebooks.md).
+
 **Sandbox:** `bash` posts `{project, cmd, timeout}` to the `sandbox` Compose service (`LEARNHUB_SANDBOX_URL`, default `http://sandbox:8080`; token `LEARNHUB_SANDBOX_TOKEN`).
-- The service runs under gVisor (`runtime: ${LEARNHUB_SANDBOX_RUNTIME:-runsc}`) on an internal network with no internet access.
+- The service runs under gVisor (`runtime: ${LEARNHUB_SANDBOX_RUNTIME:-runsc}`) on an internal network. Its only way out is the `egress` proxy (`apps/server/egress/proxy.py`): HTTP(S) to public addresses on ports 80/443, never anything private or internal, with connection limits ([14-gpu-notebooks](../../docs/spec/14-gpu-notebooks.md) §Internet in the sandbox).
 - It mounts `repos` read-only and runs each command in a fresh copy of the project without `.git`, killing the process group on timeout.
 - The files the command created, changed or deleted come back and are written into the turn; ink files are refused.
 - With no token or no service, the tool answers "sandbox unavailable".

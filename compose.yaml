@@ -20,6 +20,8 @@ services:
       dockerfile: apps/server/Dockerfile
     image: learnhub-api:latest
     restart: unless-stopped
+    stop_grace_period: 60s  # time to sync GPU sessions and terminate their pods (docs/spec/14-gpu-notebooks.md)
+    # .env reaches the api only (RUNPOD_API_KEY among it: docs/spec/14-gpu-notebooks.md); never the sandbox or a pod
     env_file:
       - path: .env
         required: false
@@ -43,9 +45,10 @@ services:
       - sandbox
 
   # the tutor's `bash` tool (decision 0009) and the notebooks' marimo sessions (docs/spec/13-notebooks-contract.md):
-  # gVisor, repos read-only, internal network only (no internet), no secrets but the api<->runner token. Notebook sessions
-  # listen on 8100+ on the sandbox network (the api proxies them); their copies and mo.persistent_cache live on the
-  # sandbox-data volume (never in git). CI and hosts without gVisor: LEARNHUB_SANDBOX_RUNTIME=runc.
+  # gVisor, repos read-only, internal network only, no secrets but the api<->runner token. Its only way out is the
+  # egress proxy (HTTP(S) to public addresses only). Notebook sessions listen on 8100+ on the sandbox network (the api
+  # proxies them); their copies, mo.persistent_cache and cached artifacts live on the sandbox-data volume (never in
+  # git). CI and hosts without gVisor: LEARNHUB_SANDBOX_RUNTIME=runc.
   sandbox:
     build:
       context: apps/server/sandbox
@@ -57,6 +60,13 @@ services:
       LEARNHUB_SANDBOX_TOKEN: ${LEARNHUB_SANDBOX_TOKEN:-}
       SANDBOX_NB_MAX_SESSIONS: "3"
       SANDBOX_NB_MEMORY_MB: "2048"  # per notebook (server + kernel, resident), checked every second
+      SANDBOX_ARTIFACT_CACHE_MB: "8192"
+      HTTP_PROXY: http://egress:3128
+      HTTPS_PROXY: http://egress:3128
+      http_proxy: http://egress:3128
+      https_proxy: http://egress:3128
+      NO_PROXY: localhost,127.0.0.1
+      no_proxy: localhost,127.0.0.1
     read_only: true
     tmpfs:
       - /tmp:size=768m,mode=1777
@@ -73,6 +83,31 @@ services:
       - sandbox-data:/data
     networks:
       - sandbox
+    depends_on:
+      - egress
+
+  # the sandbox's internet (docs/spec/14-gpu-notebooks.md): an HTTP(S) proxy on the sandbox network and on its own
+  # network with a route out; it dials public addresses only (never the api, SeaweedFS, the host or anything private),
+  # ports 80/443, and limits connections
+  egress:
+    build:
+      context: apps/server/egress
+    image: learnhub-egress:latest
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 256m
+    cpus: 1.0
+    pids_limit: 64
+    environment:
+      EGRESS_MAX_CONNECTIONS: "32"
+      EGRESS_MAX_PER_MINUTE: "120"
+    networks:
+      - sandbox
+      - egress
 
   seaweedfs:
     image: chrislusf/seaweedfs:4.56
@@ -94,7 +129,8 @@ services:
 
 networks:
   sandbox:
-    internal: true  # api <-> sandbox only; no route to the internet
+    internal: true  # api <-> sandbox <-> egress only; no route to the internet
+  egress: {}  # the egress proxy's way out (nothing else is on it)
 
 volumes:
   repos:

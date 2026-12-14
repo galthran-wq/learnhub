@@ -96,8 +96,10 @@ the sandbox. One running session per notebook: a second tab or device gets the s
   runs (marimo restores them when every cell's code still matches). A cell change marks dependants stale instead of
   running them (`runtime.on_cell_change = lazy`); a file changed on disk (a tutor edit) reloads and marks stale
   (`--watch`, `runtime.watcher_on_save = lazy`). The editor autosaves 1 s after typing.
-- No internet. Packages: numpy, pandas, scipy, scikit-learn, networkx, sympy, matplotlib, torch (CPU),
-  torch_geometric (no compiled extras), marimo.
+- Internet through the sandbox's egress proxy only (HTTP and HTTPS to public addresses, ports 80/443; nothing private
+  or internal: [14 §Internet in the sandbox](14-gpu-notebooks.md)), enough for dataset downloads. Packages: numpy,
+  pandas, scipy, scikit-learn, networkx, sympy, matplotlib, torch (CPU), torch_geometric (no compiled extras), marimo;
+  no installs. A notebook that needs a GPU runs on a RunPod pod instead ([14](14-gpu-notebooks.md)).
 - Memory: 2 GB per session (the marimo server and its kernel together, resident memory as the sandbox counts it,
   checked every second); above it the session is stopped (`reason` starts with `memory limit`). Each process also
   has an 8 GB address-space limit, so one huge allocation raises `MemoryError` in the cell instead. Under gVisor
@@ -201,8 +203,8 @@ session's marimo server, which runs with `--base-url /api/p/{p}/nb/{session}`, s
 (`Session.url` is that path; on the notebook host). The proxy needs the `lh_nb` cookie above, accepts a WebSocket only
 with no `Origin` or the notebook host's, adds marimo's own bearer token, and passes on neither the browser's `Cookie`,
 `Authorization`, `Origin` nor `Referer` (nor cookies marimo set earlier); it drops marimo's `Set-Cookie`. The editor
-page (`…/{session}/`) gets a small stylesheet that hides marimo's "Missing packages → Install" alert (the sandbox is
-offline; only the preinstalled packages exist) and the file name / sandbox path in its header. Errors: 401 no or bad
+page (`…/{session}/`) gets a small stylesheet that hides marimo's "Missing packages → Install" alert (nothing can be
+installed; only the preinstalled packages exist) and the file name / sandbox path in its header. Errors: 401 no or bad
 notebook cookie, 404 no such session (or another project's; also every path on the wrong host), 410 ended, 502 marimo
 unreachable; WebSocket closes 4401 / 4403 / 4404 / 1011.
 
@@ -210,7 +212,8 @@ Proxied traffic (HTTP and WebSocket messages) counts as activity for the idle ti
 
 ### Sync rules
 
-Synced paths: everything under `notebooks/` except `__marimo__/cache/`, `__pycache__/`, `.ipynb_checkpoints/`.
+Synced paths: everything under `notebooks/` except `__marimo__/cache/`, `__pycache__/`, `.ipynb_checkpoints/` and
+`artifacts/` (a notebook's large results: blob store plus a manifest, [14 §Artifacts](14-gpu-notebooks.md)).
 Files a notebook writes elsewhere in its copy stay in the sandbox and are lost when the session ends.
 
 - Editor changed a file, workspace didn't → written into the workspace (your edit, quiet-period commit).
@@ -345,7 +348,8 @@ await nb.create(ws, title, slug=None)          # same as POST …/notebooks
 
 `Authorization: Bearer $LEARNHUB_SANDBOX_TOKEN`. Documented in `apps/server/sandbox/runner.py`: `GET /nb`,
 `POST /nb/start`, `GET /nb/<id>`, `POST /nb/<id>/touch`, `GET /nb/<id>/changes`, `POST /nb/<id>/ack`,
-`POST /nb/<id>/files`, `DELETE /nb/<id>`, `POST /nb/run`. Sessions listen on ports 8100+ of the `sandbox` service on
+`POST /nb/<id>/files`, `DELETE /nb/<id>`, `POST /nb/run`, and the artifact and pod routes of
+[14](14-gpu-notebooks.md). Sessions listen on ports 8100+ of the `sandbox` service on
 the internal network; data on the `sandbox-data` volume (`/data/sessions`, `/data/runs`, `/data/cache`).
 
 ## Settings
@@ -362,6 +366,7 @@ the internal network; data on the `sandbox-data` volume (`/data/sessions`, `/dat
 | `LEARNHUB_JOB_COST_CAP_USD` | 1.0 | default cap per job |
 | `LEARNHUB_NOTEBOOK_BUILD_MAX_REQUESTS` | 60 | model requests per `notebook_build` |
 | `LEARNHUB_NOTEBOOK_BUILD_MAX_RUNS` | 12 | headless runs per `notebook_build` |
+| GPU, artifacts, egress | | see [14 §Settings](14-gpu-notebooks.md) |
 | sandbox `SANDBOX_NB_MEMORY_MB` | 2048 | per session (and per headless run) |
 | sandbox `SANDBOX_NB_MAX_SESSIONS` | 3 | sessions at once |
 | sandbox `SANDBOX_NB_ADDRESS_SPACE_MB` | 8192 | RLIMIT_AS per process |
@@ -505,6 +510,9 @@ Code: `apps/web/src/lib/notebooks.ts` (api, jobs store, logs), `components/Noteb
 - **Jobs.** ⌘K "Jobs" and a spinner with a count in the tab bar (only while something is queued or running) open the
   jobs panel: the latest 30 jobs, each opens to its log (`tail=200`, then `job_log`, refilled after a reconnect) with
   Cancel and, for a finished notebook job, Open notebook.
+- **GPU notebooks** ([14 §Web](14-gpu-notebooks.md)): a notebook whose header asks for a GPU opens on a choice
+  ("Open (CPU)", "Open on GPU · ~$X/h") unless a session already runs; a GPU session shows "Starting a GPU…" with time
+  and cost, then the editor with a small cost meter; the jobs panel shows a GPU job's GPU, spend, pod and output.
 - **iPad.** The iframe scrolls and takes touch by itself. While it has the focus (`document.activeElement` is the
   iframe) the app counts as typing for `lib/keyboard.ts` and ends above the keyboard. Keys typed inside the editor
   never reach the app (⌘K, ⌘J work after tapping outside it; the shell's forwarded tab keys always work).

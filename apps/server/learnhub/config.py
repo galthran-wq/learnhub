@@ -101,7 +101,42 @@ class Settings(BaseSettings):
     app_origin: str = ""
     notebook_idle_seconds: float = 900.0  # no heartbeat and no proxied traffic for this long: the session stops
     notebook_sync_seconds: float = 2.0  # editor <-> workspace sync interval
-    notebook_run_timeout: float = 300.0  # headless runs
+    notebook_run_timeout: float = 300.0  # headless runs (CPU)
+
+    # GPU notebooks on RunPod (gpu.py, docs/spec/14-gpu-notebooks.md): without the key GPU options are off
+    runpod_api_key: str | None = Field(
+        default=None, validation_alias=AliasChoices("RUNPOD_API_KEY", "LEARNHUB_RUNPOD_API_KEY")
+    )
+    runpod_api_url: str = "https://api.runpod.io/graphql"
+    gpu_proxy_url: str = "https://{pod}-{port}.proxy.runpod.net"  # a pod's HTTP port, as the api reaches it
+    gpu_image: str = "runpod/pytorch:2.4.0-py3.11-cuda12.4.1-devel-ubuntu22.04"
+    # installed when a pod boots (~20 s); torch with CUDA comes with the image
+    gpu_packages: str = (
+        "marimo==0.26.1 torch_geometric==2.8.1 matplotlib==3.11.2 pandas==3.1.2 scikit-learn==1.9.1 networkx==3.6.1 "
+        "sympy==1.14.0 scipy==1.17.1"
+    )
+    # the fallback list, in order: <RunPod gpu type id>:<COMMUNITY|SECURE> (community is cheapest, often out of stock)
+    gpu_types: str = (
+        "NVIDIA RTX A4000:COMMUNITY,NVIDIA RTX A4500:COMMUNITY,NVIDIA RTX A5000:COMMUNITY,"
+        "NVIDIA GeForce RTX 3090:COMMUNITY,NVIDIA RTX 4000 Ada Generation:COMMUNITY,Tesla V100-SXM2-16GB:COMMUNITY,"
+        "NVIDIA GeForce RTX 3080:COMMUNITY,NVIDIA RTX 2000 Ada Generation:SECURE,NVIDIA RTX A4000:SECURE,"
+        "NVIDIA RTX A4500:SECURE,NVIDIA RTX A5000:SECURE"
+    )
+    gpu_instance: str = "main"  # pods are named learnhub-<instance>-…; orphan cleanup touches only its own
+    gpu_runner_port: int = 8080
+    gpu_session_port: int = 8100
+    gpu_container_disk_gb: int = 30
+    gpu_monthly_budget_usd: float = 20.0
+    gpu_job_cap_usd: float = 3.0
+    gpu_session_cap_usd: float = 2.0
+    gpu_idle_seconds: float = 600.0  # GPU sessions (CPU ones: notebook_idle_seconds)
+    gpu_start_timeout: float = 600.0  # deploy -> the runner answers
+    gpu_watchdog_seconds: float = 900.0  # the pod terminates itself when the api hasn't called it for this long
+    gpu_run_timeout: float = 900.0  # a GPU build's test runs
+    gpu_train_timeout: float = 43200.0  # the longest training run
+    gpu_loop_seconds: float = 10.0  # caps and pod pings
+    gpu_orphan_seconds: float = 300.0  # orphan sweep interval
+    artifacts_max_mb: int = 2048  # per notebook
 
     # background jobs (jobs.py)
     jobs_per_project: int = 2  # running at once; the rest wait
