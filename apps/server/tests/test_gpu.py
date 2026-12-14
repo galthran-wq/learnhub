@@ -234,6 +234,24 @@ def test_deploy_walks_the_fallback_list(client, project, fake):
     assert not fake.pods
 
 
+def test_closing_while_the_pod_deploys_still_ends_it(client, project, fake):
+    deploy = fake.deploy
+
+    def slow(inp):
+        time.sleep(1.5)  # RunPod takes its time; the tab closes meanwhile
+        return deploy(inp)
+
+    fake.deploy = slow
+    write(client, project, "gnn", ENV_NB)
+    client.post(f"/api/p/{project}/notebooks/gnn/session", json={"client": "t", "compute": "gpu"})
+    time.sleep(0.4)
+    assert client.delete(f"/api/p/{project}/notebooks/gnn/session?client=t").json()["state"] == "stopped"
+    wait_until(lambda: fake.terminated, 30)
+    wait_until(lambda: spend(client), 10)
+    assert not fake.pods and spend(client)[-1]["pod"] == fake.terminated[0][0]
+    assert client.get("/api/gpu").json()["pods"] == []
+
+
 def test_session_cap_idle_and_budget(client, project, fake):
     st = client.app.state.lh
     write(client, project, "gnn", ENV_NB)

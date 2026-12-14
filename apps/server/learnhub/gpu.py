@@ -213,6 +213,7 @@ class Pod:
     last_ping: float = 0.0
     ping_failures: int = 0
     last_answer: str | None = None  # what the pod's runner port answered while booting (diagnostics)
+    booked: bool = False  # terminated and its cost written to spend.jsonl
     on_over: Callable[[str], Any] | None = None  # the owner ends itself (a session) when the pod must end
 
     def cost(self, now: float | None = None) -> float:
@@ -378,7 +379,12 @@ class Gpu:
                         pod.pod, pod.gpu, pod.cloud = got["id"], gid, cloud
                         pod.cost_per_hr = float(got.get("costPerHr") or 0)
                         pod.deployed = time.time()
+                        if pod.ended:  # its owner gave up while RunPod deployed it
+                            pod.ended = None
+                            raise GpuError(499, "cancelled")
                         break
+                    if pod.ended:
+                        raise GpuError(499, "cancelled")
                     tried.append(f"{gid} ({cloud.lower()})")
                     log.info("gpu: %s %s: %s", gid, cloud, err)
                     if not err.startswith("SUPPLY_CONSTRAINT") and "no longer any instances" not in err:
@@ -433,8 +439,9 @@ class Gpu:
                             f"{pod.last_answer})")  # fmt: skip
 
     async def end(self, pod: Pod, status: str = "ended", message: str | None = None) -> None:
-        """Terminate the pod (retried), book its cost, forget it. Safe to call twice."""
-        if pod.status in ("ended", "failed") and pod.ended:
+        """Terminate the pod (retried), book its cost, forget it. Safe to call twice, also before RunPod gave the pod
+        an id (ended while deploying): the deploy then terminates what it got (start() checks `pod.ended`)."""
+        if pod.booked or (pod.ended and not pod.pod):
             return
         pod.status = "ending"
         if pod.pod:
@@ -447,13 +454,14 @@ class Gpu:
                 await asyncio.sleep(2 * (attempt + 1))
             else:
                 log.error("gpu: could not terminate pod %s; the orphan sweep retries", pod.pod)
-        pod.ended = time.time()
+        pod.ended = pod.ended or time.time()
         pod.status, pod.message = status, message or pod.message
         self.pods.pop(pod.id, None)
         if pod.runner is not None:
             with contextlib.suppress(Exception):
                 await pod.runner.close()
         if pod.pod:
+            pod.booked = True
             self._book({"pod": pod.pod, "name": pod.name, "kind": pod.kind, "project": pod.project, "ref": pod.ref,
                         "gpu": pod.gpu, "cloud": pod.cloud, "cost_per_hr": pod.cost_per_hr,
                         "created": iso(pod.deployed or pod.created), "ended": iso(pod.ended),
