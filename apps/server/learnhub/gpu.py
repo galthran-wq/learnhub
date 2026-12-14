@@ -572,6 +572,7 @@ class Gpu:
         if self.configured:
             self.last_sweep = time.time()
             await self.sweep()
+            self.ensure_loop()  # the periodic sweep from now on
 
     async def shutdown(self) -> None:
         for pod in list(self.pods.values()):

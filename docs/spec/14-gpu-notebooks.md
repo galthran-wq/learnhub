@@ -72,8 +72,9 @@ A deploy walks the list until one starts (`SUPPLY_CONSTRAINT` → the next).
 1. Check: `RUNPOD_API_KEY` set (else 503 "GPUs are not set up"), the month's GPU spend under its budget (else 403).
 2. `podFindAndDeployOnDemand` for each candidate (`gpuCount 1`, `volumeInGb 0`, `containerDiskInGb 30`, name
    `learnhub-<instance>-<s|j>-<hex>`, ports `8080/http,8100/http`) until one is created; its `costPerHr` is recorded.
-3. Wait for `GET https://<pod>-8080.proxy.runpod.net/health` (≤ `LEARNHUB_GPU_START_TIMEOUT`, 600 s), then upload the
-   project's notebooks and the notebook's artifacts.
+3. Wait until the runner answers `GET /nb` with the pod's token (≤ `LEARNHUB_GPU_START_TIMEOUT`, 600 s; RunPod's proxy
+   answers for the port before anything listens), then `GET /pod`: a failed package install fails the start with
+   pip's last lines. Then upload the project's notebooks and the notebook's artifacts.
 4. A failure anywhere terminates the pod.
 
 **Cost** of a pod = (now or its end − its creation) × `costPerHr`, from the deploy on (RunPod bills from there). This
@@ -107,7 +108,8 @@ is what the caps and the meter use; RunPod's own bill may differ by seconds.
 
 `POST /api/p/{p}/notebooks/{slug}/session` `{"client"?, "compute"?: "cpu" | "gpu"}` (default `cpu`).
 
-- `gpu` answers at once with the session in state **`starting`** (`compute: "gpu"`); the pod starts in the background
+- `gpu` answers at once with the session in state **`starting`** (`compute: "gpu"`, `gpu: null` until the deploy
+  begins); the pod starts in the background
   and a `notebook_session` event says `running` (or `stopped` with the reason: no GPU in stock, budget, boot
   failure). `GET …/session` and the heartbeat work while starting; `…/embed` answers 409 until running.
 - A running session for the notebook on the other target: 409 (`"this notebook is open on the CPU sandbox; close it
@@ -149,8 +151,9 @@ wanted GPU in stock (`gpuTypes.lowestPrice.stockStatus`), cached 2 min; the depl
 ## GPU builds (`notebook_build` with `gpu`)
 
 `params.gpu`: `true` / `"any"` / a GPU name / a list (as the header); `params.gpu_cap_usd` (default 3). The tutor's
-`start_notebook(…, gpu=…)` sets them when training needs a GPU. Without `params.gpu` a build of a notebook whose header
-asks for a GPU is a GPU build too.
+`start_notebook(…, gpu=…)` sets them when training needs a GPU (refused at once when GPUs are off or the budget is
+used). Only `params.gpu` makes a GPU build: a rework of a GPU notebook that doesn't retrain runs on CPU. A GPU build
+writes the header into the notebook (and puts it back when a rewrite drops it).
 
 - The job starts one pod for its whole life (log `starting a GPU: NVIDIA RTX A4000 (community, $0.17/h)`, then
   `GPU ready after 52 s`), and terminates it when it ends, however it ends (log `GPU pod ended: 14 min, $0.04`).
@@ -214,7 +217,7 @@ are stored in the blob store (SeaweedFS, keyed by sha256 like PDFs) and listed i
 ```
 
 - `notebooks/artifacts/` is never synced like other notebook files and never written to the workspace (both sync
-  sides skip it); `.gitignore`d too.
+  sides skip it), so it never reaches git.
 - **Materialized on start**: before a session or headless run (CPU or GPU) the api uploads the notebook's artifacts the
   runner lacks into the runner's artifact cache (content-addressed by sha256, `<data>/artifacts/<project>/<sha>`;
   chunks of 32 MB, the RunPod proxy refuses big request bodies), and the runner copies them into the copy of the
@@ -234,6 +237,7 @@ Same bearer token as the other routes.
 | Route | |
 |---|---|
 | `POST /project` `{project, files: [{path, data}], deleted: [path]}` | pod mode only: the api's copy of `notebooks/` (synced paths only) |
+| `GET /pod` | pod mode only: `{setup: ok \| failed, log, python}` (pod.sh's package install) |
 | `POST /artifacts/have` `{project, shas}` | `{missing: [sha]}` |
 | `PUT /artifacts/<sha>?project=&offset=&size=` (raw body) | appends a chunk; the last one is checked against `sha` → `{have, done}` |
 | `GET /artifacts/<sha>?project=&offset=&length=` | raw bytes of a cached artifact |
@@ -279,7 +283,7 @@ torch/PyG dataset downloads honour them).
 | `LEARNHUB_RUNPOD_API_URL` | `https://api.runpod.io/graphql` | |
 | `LEARNHUB_GPU_PROXY_URL` | `https://{pod}-{port}.proxy.runpod.net` | how the api reaches a pod's port |
 | `LEARNHUB_GPU_IMAGE` | `runpod/pytorch:2.4.0-py3.11-cuda12.4.1-devel-ubuntu22.04` | |
-| `LEARNHUB_GPU_PACKAGES` | marimo 0.26.1, torch_geometric, matplotlib, pandas, scikit-learn, networkx, sympy, scipy (pinned) | installed at boot |
+| `LEARNHUB_GPU_PACKAGES` | marimo 0.26.1, torch_geometric 2.8.1, matplotlib, pandas, scikit-learn, networkx, sympy, scipy (pinned, Python 3.11 builds) | installed at boot |
 | `LEARNHUB_GPU_TYPES` | see the header section | the fallback list (`<gpu type id>:<COMMUNITY\|SECURE>`, comma-separated) |
 | `LEARNHUB_GPU_INSTANCE` | `main` | pod names `learnhub-<instance>-…` |
 | `LEARNHUB_GPU_MONTHLY_BUDGET_USD` | 20 | |
