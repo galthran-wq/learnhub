@@ -268,11 +268,13 @@ torch/PyG dataset downloads honour them).
 - **Opening a GPU notebook** (its header asks for a GPU) with no session running shows a calm choice instead of
   starting: **Open (CPU)** and **Open on GPU · ~$0.17/h** (`GET …/gpu`; disabled with the reason when unavailable).
   Other notebooks open on CPU at once as before. A running session is joined on whatever it runs.
-- **Starting**: "Starting a GPU… NVIDIA RTX A4000 · 0:32 · $0.002" until `running` (~1 min), then the editor.
-- **The meter**: a small pill over the editor's top-right corner while on GPU: `GPU · RTX A4000 · $0.04`, ticking
-  locally from `created` and `cost_per_hr`; it turns amber past 75 % of the cap. Its menu has "Stop GPU".
+- **Starting**: "Starting a GPU…", under it `RTX A4000 · 0:32 · $0.002` and what it is doing, and Cancel, until `running`
+  (~1 min; up to ~4 min when the host still has to pull the image), then the editor.
+- **The meter**: a small pill in the editor's lower left corner (clear of marimo's toolbars) while on GPU:
+  `GPU · RTX A4000 · $0.04`, ticking locally from `created` and `cost_per_hr`; it turns amber past 75 % of the cap.
+  Its menu has the price, the cap and idle stop, and "Stop GPU".
 - Ended: the reason (`gpu cost cap`, `idle`, …) and the same two buttons again.
-- **Jobs panel**: a GPU job's line adds `GPU RTX A4000 · $0.12 of $3.00`; opened, it shows the pod status, elapsed time
+- **Jobs panel**: a GPU job's line adds `GPU $0.12 of $3.00`; opened, it shows the pod status, elapsed time
   and the run's stdout tail above the log.
 
 ## Settings
