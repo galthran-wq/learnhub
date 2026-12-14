@@ -5,15 +5,24 @@
 // meter → Stop GPU → no pod left.
 import { expect, test } from "@playwright/test";
 import { api, newProject, SCREENS } from "./env";
-import { marimo, writeNotebook } from "./nbenv";
+import { marimo, stopSessions, writeNotebook } from "./nbenv";
 
 test.skip(process.env.LH_LIVE_GPU !== "1", "live RunPod test (LH_LIVE_GPU=1)");
 test.setTimeout(15 * 60_000);
 
 const HEADER = '# /// script\n# [tool.learnhub]\n# gpu = "any"\n# ///\n';
 
+let project = "";
+// whatever happened, the pod ends here (Playwright kills the test server without a graceful stop)
+test.afterEach(async () => {
+  if (!project) return;
+  const a = await api();
+  await stopSessions(project);
+  await expect.poll(async () => (await (await a.get("/api/gpu")).json()).pods.length, { timeout: 120_000 }).toBe(0);
+});
+
 test("live: a cell runs on the pod's GPU in the editor, then Stop GPU ends the pod", async ({ page }) => {
-  const project = await newProject();
+  project = await newProject();
   await writeNotebook(project, "cuda", HEADER + marimo("CUDA check", [{ code: "import torch\nprint('cuda', torch.cuda.is_available(), torch.cuda.get_device_name(0))" }]), "CUDA check");
   const t0 = Date.now();
   await page.goto(`/p/${project}/notebooks/cuda`);
@@ -29,9 +38,11 @@ test("live: a cell runs on the pod's GPU in the editor, then Stop GPU ends the p
   const frame = page.frameLocator("[data-nb-frame]:visible");
   const run = frame.locator("[data-testid=run-button]:enabled").last();
   await expect(run).toBeVisible({ timeout: 60_000 });
-  await run.click();
   const out = frame.locator("text=/cuda True/").first();
-  await expect(out).toBeVisible({ timeout: 3 * 60_000 });
+  await expect(async () => { // a click before marimo's kernel is ready does nothing
+    await run.click();
+    await expect(out).toBeVisible({ timeout: 30_000 }); // importing torch on the pod takes a while
+  }).toPass({ timeout: 4 * 60_000 });
   console.log("cell output:", await out.textContent(), `after ${Math.round((Date.now() - t0) / 1000)} s`);
   await expect(view.locator("[data-gpu-meter]")).toContainText(/GPU · .+ · \$0\.\d+/);
   console.log("meter:", await view.locator("[data-gpu-meter]").textContent());

@@ -20,6 +20,7 @@ services:
       dockerfile: apps/server/Dockerfile
     image: learnhub-api:latest
     restart: unless-stopped
+    stop_grace_period: 60s  # time to sync GPU sessions and terminate their pods (docs/spec/14-gpu-notebooks.md)
     # .env reaches the api only (RUNPOD_API_KEY among it: docs/spec/14-gpu-notebooks.md); never the sandbox or a pod
     env_file:
       - path: .env

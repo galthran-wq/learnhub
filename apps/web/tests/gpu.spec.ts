@@ -53,6 +53,12 @@ test("Open on GPU: the starting state with time and cost, the editor with the me
   // the editor on the notebook host, from the pod
   const frame = page.frameLocator("[data-nb-frame]:visible");
   await expect(frame.locator("text=/LEARNHUB_COMPUTE/").first()).toBeVisible({ timeout: 30_000 });
+  // run the cell (marimo's own button): it runs on the "pod" (the kernel sees LEARNHUB_COMPUTE=gpu); a click before
+  // marimo's kernel is ready does nothing, so click until it ran
+  await expect(async () => {
+    await frame.locator("[data-testid=run-button]:enabled").last().click();
+    await expect(frame.locator("text=/on gpu/").first()).toBeVisible({ timeout: 5_000 });
+  }).toPass({ timeout: 45_000 });
   const meter = view.locator("[data-gpu-meter]");
   await expect(meter).toContainText(/GPU · RTX A4000 · \$0\.\d{3}/);
   const first = await meter.locator("[data-gpu-cost]").textContent();
