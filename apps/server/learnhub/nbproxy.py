@@ -3,7 +3,8 @@
 The caller (main.py) has checked the learner's login. Here: the session's own bearer token is added (marimo accepts
 `Authorization: Bearer` on HTTP and on the WebSocket handshake), and the learner's credentials never go on: no
 Cookie, no Authorization, no Origin to the sandbox, no Set-Cookie back. marimo runs with `--base-url` set to the
-proxied prefix, so paths are forwarded unchanged.
+proxied prefix, so paths are forwarded unchanged. A GPU session's marimo is on a RunPod pod: the same, over https
+through RunPod's proxy (`NbSession.upstream`); with no Origin sent, marimo's WebSocket origin check passes.
 """
 
 from __future__ import annotations
@@ -45,7 +46,10 @@ class Proxy:
         self.client = httpx.AsyncClient(trust_env=False, timeout=httpx.Timeout(60.0, connect=5.0, read=None))
 
     def upstream(self, sess: NbSession, path: str, query: str, ws: bool = False) -> str:
-        url = f"{'ws' if ws else 'http'}://{self.host}:{sess.port}{sess.base_url}/{path}"
+        base = sess.upstream or f"http://{self.host}:{sess.port}"  # a GPU session: https://<pod>-8100.proxy.runpod.net
+        if ws:
+            base = "ws" + base[4:]  # http -> ws, https -> wss
+        url = f"{base}{sess.base_url}/{path}"
         return url + (f"?{query}" if query else "")
 
     async def http(self, sess: NbSession, path: str, request: Request, frame: str = FRAME) -> Response:

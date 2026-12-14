@@ -64,7 +64,12 @@ def _chat_context(d: Deps) -> str:
 
 @tool
 async def start_notebook(
-    ctx: RunContext[Deps], goal: str, title: str, notebook: str | None = None, context: str | None = None
+    ctx: RunContext[Deps],
+    goal: str,
+    title: str,
+    notebook: str | None = None,
+    context: str | None = None,
+    gpu: str | None = None,
 ) -> dict:
     """Start a background job that builds a marimo notebook (or reworks an existing one): an AI writes it, runs it,
     looks at its outputs and fixes it until it runs cleanly, without the learner waiting. A job card appears in your
@@ -77,6 +82,11 @@ async def start_notebook(
         notebook: an existing notebook to rework (e.g. "notebooks/pagerank.py"); omit for a new one
         context: what the builder should know beyond the chat (book passages, formulas, the learner's level,
             file paths of relevant notes or sources)
+        gpu: train on a rented GPU (RunPod): "any", or a GPU name ("RTX A4000"). Only for training that is too slow
+            on a CPU (a neural network over thousands of examples, several minutes of CPU); it costs money (about
+            $0.2-0.3 an hour, capped at $3 per build). The notebook then trains once on the GPU and saves its weights
+            and metrics, and opens later on CPU showing the results. Omit it for everything else, also for reworks
+            that don't retrain.
     """
     d = ctx.deps
     jobs = d.tutor.st.jobs
@@ -92,6 +102,11 @@ async def start_notebook(
     params = {"notebook": slug, "path": notebook_path(slug), "title": " ".join(title.split())[:200],
               "goal": goal[:4000], "context": ctx_text, "model": d.model_id or d.chat.model,
               "rework": bool(notebook)}  # fmt: skip
+    if gpu and str(gpu).strip().lower() not in ("none", "false", "no", "cpu"):
+        reason = d.tutor.st.gpu.disabled_reason()
+        if reason:
+            raise ToolFailure(f"no GPU: {reason}; build it for the CPU (omit gpu) or tell the learner")
+        params["gpu"] = str(gpu).strip()[:80]
     try:
         job = await jobs.submit(d.project, "notebook_build", f"Build notebook: {params['title']}"[:200], params,
                                 chat_id=d.chat.id)  # fmt: skip
@@ -99,7 +114,7 @@ async def start_notebook(
         raise ToolFailure(e.message) from e
     card = nbcommon.job_card(job)
     out = {"job_id": job.id, "status": job.status, "notebook": notebook_path(slug), "link": nbcommon.link(slug),
-           "cost_cap_usd": job.cost_cap_usd,
+           "cost_cap_usd": job.cost_cap_usd, **({"gpu": params["gpu"]} if "gpu" in params else {}),
            "note": "the learner sees its job card in your answer; don't wait for it: say what it will build "
                    "and end"}  # fmt: skip
     return Out(out, f"{job.id}: {params['title']}"[:120], record={"card": card})

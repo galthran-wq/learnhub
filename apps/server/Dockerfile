@@ -21,6 +21,8 @@ COPY apps/server/pyproject.toml apps/server/uv.lock ./
 RUN uv sync --frozen --no-dev --no-install-project
 COPY apps/server/learnhub ./learnhub
 RUN uv sync --frozen --no-dev
+# the runner code a GPU pod gets in its env (learnhub/gpu.py; docs/spec/14-gpu-notebooks.md)
+COPY apps/server/sandbox/runner.py apps/server/sandbox/notebooks.py apps/server/sandbox/pod.sh ./sandbox/
 
 COPY --from=web /web/dist /app/web
 ENV LEARNHUB_WEB_DIST=/app/web

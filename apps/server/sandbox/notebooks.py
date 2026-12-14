@@ -9,6 +9,15 @@ runs with `--watch`, so a pushed notebook reloads in the editor.
 `mo.persistent_cache` writes to `notebooks/__marimo__/cache`; in every copy that is a symlink to
 $SANDBOX_DATA/cache/<project>/<slug>, a volume of the sandbox, so caches survive sessions and never reach git.
 
+Artifacts (docs/spec/14-gpu-notebooks.md): a notebook's large results live under `notebooks/artifacts/<slug>/`, never
+synced. The api uploads the ones a notebook's manifest (`notebooks/<slug>.artifacts.json`) lists into a
+content-addressed cache ($SANDBOX_DATA/artifacts/<project>/<sha256>); every copy of the project gets them copied in
+before marimo starts. After a run (or at a session's end) the files there are listed with their sha256 and cached, so
+the api can download the new ones.
+
+The same code runs on a RunPod pod (runner.py, `SANDBOX_POD=1`): no memory or address-space limits there (CUDA), the
+api uploads the project's notebooks/ instead of a read-only mount, and runs may last hours.
+
 Memory: a watchdog sums the resident memory of a session's processes (the marimo server and its kernel, found
 through /proc) every second and kills them above the limit (gVisor gives us no cgroup per session); each process
 also gets RLIMIT_AS, so one huge allocation fails at once with MemoryError.
@@ -46,6 +55,22 @@ IDLE = float(os.environ.get("SANDBOX_NB_IDLE_SECONDS", "1800"))  # a safety net:
 KEEP_STOPPED = 3600.0  # a session that died (memory, crash) keeps its files this long for the api's last sync
 START_TIMEOUT = float(os.environ.get("SANDBOX_NB_START_TIMEOUT", "90"))
 RUN_TIMEOUT = 300.0
+RUN_TIMEOUT_MAX = float(os.environ.get("SANDBOX_RUN_TIMEOUT_MAX", "300"))  # pods: hours (training runs)
+ARTIFACTS = DATA / "artifacts"
+ARTIFACTS_MAX = int(os.environ.get("SANDBOX_ARTIFACTS_MAX_MB", "2048")) * 2**20  # per notebook
+ARTIFACT_CACHE = int(os.environ.get("SANDBOX_ARTIFACT_CACHE_MB", "8192")) * 2**20  # the whole cache
+COMPUTE = os.environ.get("SANDBOX_COMPUTE", "cpu")  # LEARNHUB_COMPUTE in kernels: cpu | gpu
+THREADS = os.environ.get("SANDBOX_THREADS", "2")
+# what kernels may inherit from the runner's env (nothing else: the runner's token never reaches a notebook); the
+# proxy variables are the sandbox's way to the internet (the egress service), the rest is for CUDA on a pod
+KERNEL_ENV = [
+    k
+    for k in os.environ.get(
+        "SANDBOX_KERNEL_ENV", "HTTP_PROXY,HTTPS_PROXY,NO_PROXY,http_proxy,https_proxy,no_proxy"
+    ).split(",")
+    if k
+]
+KEEP_RUNS = 3600.0  # a finished background run's answer is kept this long for the api
 MAX_FILE = 10 * 1024 * 1024
 MAX_SESSION_JSON = 5 * 1024 * 1024
 MAX_OUTPUT_ITEM = 512 * 1024  # one output or console text kept in a session json
@@ -55,6 +80,8 @@ MAX_LOG = 100_000
 SESSION_ID = re.compile(r"^[a-z0-9_]{8,64}$")
 PROJECT = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 NOTEBOOK = re.compile(r"^notebooks/([a-z0-9][a-z0-9_-]{0,62})\.py$")
+SHA256 = re.compile(r"^[0-9a-f]{64}$")
+ENV_KEY = re.compile(r"^LEARNHUB_[A-Z0-9_]{1,40}$")
 SKIP_DIRS = {"__pycache__", ".ipynb_checkpoints", ".venv", "node_modules"}
 RUN_SLOTS = threading.BoundedSemaphore(2)
 
@@ -84,11 +111,14 @@ def check_notebook(path: str) -> str:
 
 
 def synced(rel: str) -> bool:
-    """Paths under notebooks/ that sync between a session and the workspace (not caches, not bytecode)."""
+    """Paths under notebooks/ that sync between a session and the workspace (not caches, not bytecode, not
+    artifacts: those go through the artifact routes)."""
     parts = rel.split("/")
     if parts[0] != "notebooks" or any(p in ("", ".", "..") for p in parts):
         return False
     if any(p in SKIP_DIRS for p in parts):
+        return False
+    if len(parts) >= 3 and parts[1] == "artifacts":
         return False
     return not (len(parts) >= 3 and parts[1] == "__marimo__" and parts[2] == "cache")
 
@@ -102,7 +132,13 @@ def snapshot(work: Path) -> dict[str, str]:
     root = work / "notebooks"
     out: dict[str, str] = {}
     for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = [d for d in dirnames if not os.path.islink(os.path.join(dirpath, d)) and d not in SKIP_DIRS]
+        dirnames[:] = [
+            d
+            for d in dirnames
+            if not os.path.islink(os.path.join(dirpath, d))
+            and d not in SKIP_DIRS
+            and not (Path(dirpath) == root and d == "artifacts")
+        ]  # artifacts: hashed separately
         for fn in filenames:
             p = Path(dirpath) / fn
             rel = p.relative_to(work).as_posix()
@@ -167,7 +203,9 @@ def collect(work: Path, baseline: dict[str, str]) -> dict:
     return {"files": files, "deleted": deleted, "skipped": skipped}
 
 
-def copy_project(project: str, repos: Path, dest: Path, slug: str) -> None:
+def copy_project(project: str, repos: Path, dest: Path, slug: str) -> tuple[dict[str, str], list[str]]:
+    """A private copy of the project (without .git, caches) with the notebook's artifacts copied in from the cache.
+    Returns ({path: sha256} of the artifacts put in place, [paths the cache lacked])."""
     src = repos / project
     if not (src / ".git").is_dir():
         raise NotebookError(404, f"no project {project}")
@@ -192,17 +230,193 @@ def copy_project(project: str, repos: Path, dest: Path, slug: str) -> None:
     elif link.is_symlink() or link.exists():
         link.unlink()
     link.symlink_to(cache, target_is_directory=True)
+    return materialize(project, dest, slug)
 
 
-def child_env(home: Path) -> dict[str, str]:
+# --------------------------------------------------------------------------------------------- artifacts
+def artifact_dir(slug: str) -> str:
+    return f"notebooks/artifacts/{slug}"
+
+
+def safe_rel(path: str) -> bool:
+    parts = path.split("/")
+    return bool(parts) and all(p not in ("", ".", "..") for p in parts) and not path.startswith("/")
+
+
+def manifest(work: Path, slug: str) -> dict[str, dict]:
+    """The notebook's artifact manifest in a copy of the project: {path: {sha256, size}} (valid entries only)."""
+    try:
+        doc = json.loads((work / "notebooks" / f"{slug}.artifacts.json").read_text())
+        files = doc.get("files") if isinstance(doc, dict) else None
+    except (OSError, ValueError):
+        return {}
+    out = {}
+    for path, meta in (files or {}).items() if isinstance(files, dict) else []:
+        if (isinstance(path, str) and path.startswith(artifact_dir(slug) + "/") and safe_rel(path)
+                and isinstance(meta, dict) and SHA256.match(str(meta.get("sha256") or ""))):  # fmt: skip
+            out[path] = meta
+    return out
+
+
+def cache_path(project: str, sha: str) -> Path:
+    if not PROJECT.match(project or "") or not SHA256.match(sha or ""):
+        raise NotebookError(400, "bad project or sha256")
+    return ARTIFACTS / project / sha
+
+
+def materialize(project: str, work: Path, slug: str) -> tuple[dict[str, str], list[str]]:
+    done, missing = {}, []
+    for path, meta in manifest(work, slug).items():
+        cached = cache_path(project, meta["sha256"])
+        if not cached.is_file():
+            missing.append(path)
+            continue
+        dst = work / path
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(cached, dst)  # a copy: the notebook may overwrite it in place
+        os.utime(cached)  # recently used (cache eviction)
+        done[path] = meta["sha256"]
+    return done, missing
+
+
+def sha256_file(p: Path) -> str:
+    h = hashlib.sha256()
+    with p.open("rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def collect_artifacts(project: str, work: Path, slug: str, move: bool = False) -> dict:
+    """The files under notebooks/artifacts/<slug>/ now, each put into the cache (moved when `move`: the copy is
+    going away): {files: [{path, sha256, size}], skipped: [{path, reason}]}. At most ARTIFACTS_MAX bytes in all; the
+    largest files beyond that are skipped."""
+    root = work / artifact_dir(slug)
+    found = []
+    if root.is_dir():
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames[:] = [d for d in dirnames if not os.path.islink(os.path.join(dirpath, d))]
+            for fn in filenames:
+                p = Path(dirpath) / fn
+                if p.is_symlink() or not p.is_file():
+                    continue
+                found.append((p.relative_to(work).as_posix(), p, p.stat().st_size))
+    files, skipped, total = [], [], 0
+    for rel, p, size in sorted(found, key=lambda x: (x[2], x[0])):
+        if total + size > ARTIFACTS_MAX:
+            skipped.append({"path": rel, "reason": f"over the {ARTIFACTS_MAX // 2**20} MB of artifacts per notebook"})
+            continue
+        total += size
+        sha = sha256_file(p)
+        dst = cache_path(project, sha)
+        if not dst.is_file():
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            tmp = dst.with_name(f".{sha}.{secrets.token_hex(4)}.tmp")
+            if move:
+                os.replace(p, tmp)
+            else:
+                shutil.copyfile(p, tmp)
+            os.replace(tmp, dst)
+        else:
+            os.utime(dst)
+        files.append({"path": rel, "sha256": sha, "size": size})
+    files.sort(key=lambda f: f["path"])
+    evict_cache()
+    return {"files": files, "skipped": skipped}
+
+
+def evict_cache() -> None:
+    """The least recently used artifacts go first until the cache fits ARTIFACT_CACHE."""
+    items = []
+    for p in ARTIFACTS.glob("*/*"):
+        if p.is_file() and SHA256.match(p.name):
+            st = p.stat()
+            items.append((st.st_mtime, st.st_size, p))
+    total = sum(x[1] for x in items)
+    for _, size, p in sorted(items):
+        if total <= ARTIFACT_CACHE:
+            break
+        try:
+            p.unlink()
+        except OSError:
+            continue
+        total -= size
+
+
+def artifacts_have(project: str, shas) -> dict:
+    if not isinstance(shas, list):
+        raise NotebookError(400, "shas: [sha256]")
+    return {"missing": [sha for sha in shas if not cache_path(project, sha).is_file()]}
+
+
+def artifact_put(project: str, sha: str, offset: int, size: int, data: bytes) -> dict:
+    """A chunk of an artifact at `offset` (the api sends them in order); the last one is checked, then cached."""
+    dst = cache_path(project, sha)
+    if dst.is_file():
+        return {"have": size, "done": True}
+    if size < 0 or size > ARTIFACTS_MAX or offset < 0:
+        raise NotebookError(400, "bad size or offset")
+    part = dst.with_name(f".{sha}.part")
+    part.parent.mkdir(parents=True, exist_ok=True)
+    have = part.stat().st_size if part.is_file() else 0
+    if offset == 0 and have:
+        part.unlink()
+        have = 0
+    if offset != have:
+        raise NotebookError(409, f"expected offset {have}")
+    with part.open("ab") as f:
+        f.write(data)
+    have += len(data)
+    if have > size:
+        part.unlink()
+        raise NotebookError(400, "more bytes than size")
+    if have < size:
+        return {"have": have, "done": False}
+    if sha256_file(part) != sha:
+        part.unlink()
+        raise NotebookError(400, "sha256 mismatch")
+    os.replace(part, dst)
+    evict_cache()
+    return {"have": have, "done": True}
+
+
+def artifact_read(project: str, sha: str, offset: int, length: int) -> bytes:
+    p = cache_path(project, sha)
+    if not p.is_file():
+        raise NotebookError(404, "no such artifact")
+    with p.open("rb") as f:
+        f.seek(max(0, offset))
+        return f.read(max(0, min(length, 64 * 2**20)))
+
+
+def child_env(home: Path, extra: dict | None = None) -> dict[str, str]:
+    """A kernel's env, from scratch: only the KERNEL_ENV names are inherited, plus `extra` (checked by check_env)."""
     (home / "tmp").mkdir(parents=True, exist_ok=True)
-    return {
+    env = {
         "HOME": str(home), "PATH": "/usr/local/bin:/usr/bin:/bin", "LANG": "C.UTF-8", "TMPDIR": str(home / "tmp"),
         "MPLCONFIGDIR": str(home), "MPLBACKEND": "Agg", "PYTHONDONTWRITEBYTECODE": "1",
         "XDG_CONFIG_HOME": str(home / ".config"), "XDG_CACHE_HOME": str(home / ".cache"),
         "XDG_STATE_HOME": str(home / ".state"), "XDG_DATA_HOME": str(home / ".local"),
-        "MARIMO_SERVER_SKIP_UPDATE_CHECK": "1", "OMP_NUM_THREADS": "2", "MKL_NUM_THREADS": "2",
+        "MARIMO_SERVER_SKIP_UPDATE_CHECK": "1", "OMP_NUM_THREADS": THREADS, "MKL_NUM_THREADS": THREADS,
+        "LEARNHUB_COMPUTE": COMPUTE,
     }  # fmt: skip
+    for k in KERNEL_ENV:
+        if os.environ.get(k):
+            env[k] = os.environ[k]
+    env.update(extra or {})
+    return env
+
+
+def check_env(env) -> dict[str, str]:
+    """Variables the api may set for a kernel: LEARNHUB_* names, short string values."""
+    if not env:
+        return {}
+    if not isinstance(env, dict):
+        raise NotebookError(400, "env: {LEARNHUB_NAME: value}")
+    for k, v in env.items():
+        if not isinstance(k, str) or not ENV_KEY.match(k) or not isinstance(v, str) or len(v) > 200:
+            raise NotebookError(400, f"env: {k!r} is not allowed (LEARNHUB_* names, short values)")
+    return dict(env)
 
 
 def limit_address_space(pid: int) -> None:
@@ -292,8 +506,11 @@ def tail(path: Path, n: int = MAX_LOG) -> str:
 
 
 class Session:
-    def __init__(self, sid: str, project: str, notebook: str, base_url: str, port: int):
+    def __init__(self, sid: str, project: str, notebook: str, base_url: str, port: int, env: dict | None = None):
         self.id, self.project, self.notebook, self.base_url, self.port = sid, project, notebook, base_url, port
+        self.env = env or {}
+        self.materialized: dict[str, str] = {}  # artifacts copied in at the start: path -> sha256
+        self.missing: list[str] = []  # artifacts of the manifest the cache lacked
         self.slug = check_notebook(notebook)
         self.dir = SESSIONS / sid
         self.work, self.home = self.dir / "work", self.dir / "home"
@@ -323,7 +540,7 @@ class Session:
 
     def launch(self, repos: Path) -> None:
         self.home.mkdir(parents=True)
-        copy_project(self.project, repos, self.work, self.slug)
+        self.materialized, self.missing = copy_project(self.project, repos, self.work, self.slug)
         nb = self.work / self.notebook
         if not nb.is_file():
             raise NotebookError(404, f"no notebook {self.notebook}")
@@ -338,14 +555,15 @@ class Session:
             cmd += ["--config", c]
         log = (self.home / "marimo.log").open("ab")
         self.proc = subprocess.Popen(
-            cmd, cwd=self.work, env=child_env(self.home), stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+            cmd, cwd=self.work, env=child_env(self.home, self.env), stdin=subprocess.DEVNULL, stdout=log, stderr=log,
             start_new_session=True,
         )  # fmt: skip
         log.close()
         limit_address_space(self.proc.pid)
 
     def wait_ready(self) -> None:
-        url = f"http://127.0.0.1:{self.port}{self.base_url}/health"
+        host = HOST if HOST not in ("0.0.0.0", "", "::") else "127.0.0.1"  # a fake pod listens on 127.0.0.N
+        url = f"http://{host}:{self.port}{self.base_url}/health"
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         end = time.time() + START_TIMEOUT
         while time.time() < end:
@@ -368,6 +586,11 @@ class Session:
     def remove(self) -> None:
         self.stop("removed")
         shutil.rmtree(self.dir, ignore_errors=True)
+
+    def artifacts(self) -> dict:
+        """The notebook's artifacts in the session's copy now (cached for download), and what was missing."""
+        with self.lock:
+            return {**collect_artifacts(self.project, self.work, self.slug), "missing": self.missing}
 
     # file sync ---------------------------------------------------------------------------------------------
     def changes(self) -> dict:
@@ -430,8 +653,9 @@ class Notebooks:
         self.lock = threading.Lock()
         shutil.rmtree(SESSIONS, ignore_errors=True)  # processes of an earlier runner are gone with it
         shutil.rmtree(RUNS, ignore_errors=True)
-        for d in (SESSIONS, RUNS, CACHE):
+        for d in (SESSIONS, RUNS, CACHE, ARTIFACTS):
             d.mkdir(parents=True, exist_ok=True)
+        self.runs: dict[str, dict] = {}  # background runs: id -> {thread, started, chunks, proc, result, ended}
         threading.Thread(target=self._watch, daemon=True).start()
 
     def get(self, sid: str) -> Session:
@@ -440,7 +664,7 @@ class Notebooks:
             raise NotebookError(404, "no such session")
         return s
 
-    def start(self, sid: str, project: str, notebook: str, base_url: str) -> dict:
+    def start(self, sid: str, project: str, notebook: str, base_url: str, env: dict | None = None) -> dict:
         if not SESSION_ID.match(sid or "") or not PROJECT.match(project or ""):
             raise NotebookError(400, "bad session or project")
         check_notebook(notebook)
@@ -454,7 +678,7 @@ class Notebooks:
                 raise NotebookError(429, f"too many notebook sessions (at most {MAX_SESSIONS})")
             used = {s.port for s in self.sessions.values()}
             port = next(p for p in range(PORT_MIN, PORT_MIN + 1000) if p not in used)
-            s = Session(sid, project, notebook, base_url, port)
+            s = Session(sid, project, notebook, base_url, port, check_env(env))
             self.sessions[sid] = s
         try:
             s.launch(self.repos)
@@ -487,6 +711,10 @@ class Notebooks:
         """Stop every session (the runner is stopping; marimo and its kernels run in sessions of their own)."""
         for s in list(self.sessions.values()):
             s.stop("the sandbox stopped")
+        for r in list(self.runs.values()):
+            r["cancel"] = True
+            if r.get("proc") is not None and r["proc"].poll() is None:
+                kill_tree(r["proc"], grace=1.0)
 
     def list(self) -> list[dict]:
         return [s.status() for s in list(self.sessions.values())]
@@ -511,29 +739,37 @@ class Notebooks:
                         continue
                     s.pids |= set(tree(s.proc.pid))
                     s.rss = tree_rss(tree(s.proc.pid))
-                    if s.rss > MEMORY_MB * 2**20:
+                    if MEMORY_MB > 0 and s.rss > MEMORY_MB * 2**20:
                         s.stop(f"memory limit: the notebook used more than {MEMORY_MB} MB and was stopped")
                     elif now - s.last_active > IDLE:
                         s.stop("idle")
                 except Exception as e:  # never let the watchdog die
                     print(f"runner: watchdog: {type(e).__name__}: {e}", file=sys.stderr)
+            for rid, r in list(self.runs.items()):
+                if r.get("ended") and now - r["ended"] > KEEP_RUNS:
+                    self.runs.pop(rid, None)
 
     # headless run --------------------------------------------------------------------------------------------
-    def run(self, project: str, notebook: str, timeout: float) -> dict:
+    def run(self, project: str, notebook: str, timeout: float, env: dict | None = None,
+            rec: dict | None = None) -> dict:  # fmt: skip
         """Run a notebook top to bottom without an editor (`marimo export session`) in a fresh copy of the project.
         Returns the files that changed under notebooks/ (the session json with every cell's outputs) like `changes`,
-        plus exit_code (non-zero when a cell failed), output (marimo's log) and timed_out."""
+        plus exit_code (non-zero when a cell failed), output (marimo's log), timed_out, and the notebook's
+        artifacts afterwards (`artifacts`, cached for download; `missing`: manifest entries the cache lacked).
+        `rec`: a background run's record (its output so far and its process are kept there)."""
         if not PROJECT.match(project or ""):
             raise NotebookError(400, "bad project")
         slug = check_notebook(notebook)
-        timeout = max(1.0, min(float(timeout or RUN_TIMEOUT), RUN_TIMEOUT))
+        extra = check_env(env)
+        timeout = max(1.0, min(float(timeout or RUN_TIMEOUT), max(RUN_TIMEOUT, RUN_TIMEOUT_MAX)))
         if not RUN_SLOTS.acquire(timeout=30):
             raise NotebookError(503, "busy")
+        rec = rec if rec is not None else {}
         base = RUNS / secrets.token_hex(8)
         try:
             work, home = base / "work", base / "home"
             home.mkdir(parents=True)
-            copy_project(project, self.repos, work, slug)
+            _, missing = copy_project(project, self.repos, work, slug)
             if not (work / notebook).is_file():
                 raise NotebookError(404, f"no notebook {notebook}")
             before = snapshot(work)
@@ -542,20 +778,24 @@ class Notebooks:
             proc = subprocess.Popen(
                 [sys.executable, "-m", "marimo", "-q", "export", "session", notebook, "--force-overwrite",
                  "--no-sandbox"],
-                cwd=work, env=child_env(home), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                cwd=work, env=child_env(home, extra), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT, start_new_session=True,
             )  # fmt: skip
+            rec["proc"] = proc
             limit_address_space(proc.pid)
-            chunks: list[bytes] = []
-            reader = threading.Thread(target=lambda: chunks.extend(iter(lambda: proc.stdout.read(65536), b"")))
+            chunks: list[bytes] = rec.setdefault("chunks", [])
+            reader = threading.Thread(target=lambda: chunks.extend(iter(lambda: proc.stdout.read1(65536), b"")))
             reader.start()
             timed_out, killed, end, seen = False, None, time.time() + timeout, set()
             while proc.poll() is None:
                 if time.time() > end:
                     timed_out = True
                     break
+                if rec.get("cancel"):
+                    killed = "stopped"
+                    break
                 seen |= set(tree(proc.pid))
-                if tree_rss(tree(proc.pid)) > MEMORY_MB * 2**20:
+                if MEMORY_MB > 0 and tree_rss(tree(proc.pid)) > MEMORY_MB * 2**20:
                     killed = f"memory limit: the notebook used more than {MEMORY_MB} MB and was stopped"
                     break
                 time.sleep(0.5)
@@ -567,7 +807,51 @@ class Notebooks:
             if len(text) > MAX_LOG:
                 text = text[: MAX_LOG // 2] + f"\n… [{len(text) - MAX_LOG} chars cut] …\n" + text[-MAX_LOG // 2 :]
             res = collect(work, before)
-            return {"exit_code": proc.returncode, "output": text, "timed_out": timed_out, "killed": killed, **res}
+            arts = collect_artifacts(project, work, slug, move=True)
+            return {"exit_code": proc.returncode, "output": text, "timed_out": timed_out, "killed": killed, **res,
+                    "artifacts": arts["files"], "artifacts_skipped": arts["skipped"], "missing": missing}  # fmt: skip
         finally:
             RUN_SLOTS.release()
             shutil.rmtree(base, ignore_errors=True)
+
+    def start_run(self, project: str, notebook: str, timeout: float, env: dict | None = None) -> dict:
+        """The same run in a thread; the answer comes from `run_status` (the RunPod proxy cuts requests at ~100 s)."""
+        check_notebook(notebook)
+        check_env(env)
+        rid = secrets.token_hex(8)
+        rec: dict = {"run": rid, "started": time.time(), "chunks": [], "result": None, "ended": None}
+
+        def go():
+            try:
+                rec["result"] = self.run(project, notebook, timeout, env, rec)
+            except NotebookError as e:
+                rec["result"] = {"error": e.message, "status": e.status}
+            except Exception as e:  # never lose the answer
+                rec["result"] = {"error": f"{type(e).__name__}: {e}", "status": 500}
+            finally:
+                rec["ended"] = time.time()
+                rec["done"].set()
+
+        rec["done"] = threading.Event()
+        self.runs[rid] = rec
+        threading.Thread(target=go, daemon=True).start()
+        return {"run": rid}
+
+    def run_status(self, rid: str, wait: float = 0.0) -> dict:
+        rec = self.runs.get(rid)
+        if rec is None:
+            raise NotebookError(404, "no such run")
+        if wait > 0:
+            rec["done"].wait(min(wait, 20.0))
+        out_tail = b"".join(rec["chunks"][-64:])[-4000:].decode("utf-8", "replace")
+        out = {"run": rid, "state": "done" if rec["ended"] else "running",
+               "elapsed": round((rec["ended"] or time.time()) - rec["started"], 1), "tail": out_tail}  # fmt: skip
+        if rec["ended"]:
+            out["result"] = rec["result"]
+        return out
+
+    def stop_run(self, rid: str) -> None:
+        rec = self.runs.get(rid)
+        if rec is None:
+            raise NotebookError(404, "no such run")
+        rec["cancel"] = True

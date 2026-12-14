@@ -14,7 +14,22 @@ Notebooks (notebooks.py; same token):
   POST   /nb/<id>/ack             {paths: {path: sha | null}} -> the api has these versions
   POST   /nb/<id>/files           {files: [{path, data}], deleted: [path]} -> the api's versions into the session
   DELETE /nb/<id>                 -> stop the session and delete its files
-  POST   /nb/run                  {project, notebook, timeout?} -> {exit_code, output, timed_out, killed, files, …}
+  POST   /nb/run                  {project, notebook, timeout?, env?, background?}
+                                  -> {exit_code, output, timed_out, killed, files, …, artifacts, missing}
+                                  (background: {run} at once)
+  GET    /nb/runs/<run>?wait=<s>  -> {run, state: running|done, elapsed, tail, result?}
+  DELETE /nb/runs/<run>           -> stop a background run
+  GET    /nb/<id>/artifacts       -> {files: [{path, sha256, size}], skipped, missing} (now cached)
+
+Artifacts and pods (docs/spec/14-gpu-notebooks.md; same token):
+  POST   /artifacts/have          {project, shas} -> {missing}
+  PUT    /artifacts/<sha>?project=&offset=&size=   raw chunk -> {have, done}
+  GET    /artifacts/<sha>?project=&offset=&length= -> raw bytes
+  POST   /project                 {project, files: [{path, data}], deleted} (pod mode only) -> {written, deleted}
+
+Pod mode (SANDBOX_POD=1, a RunPod pod started by pod.sh): the project copy lives in $SANDBOX_REPOS, written by the
+api through /project; a watchdog terminates the pod (RunPod's GraphQL with the pod-scoped key RunPod injects as
+RUNPOD_API_KEY, for RUNPOD_POD_ID) when no authorized request came for $SANDBOX_WATCHDOG_SECONDS.
 
 - The repos volume is mounted read-only at /repos. Each command gets a fresh copy of /repos/<project> (without
   .git) in /tmp, runs there (`sh -c`, own process group, killed on timeout), and the files it created, changed or
@@ -43,7 +58,12 @@ from pathlib import Path
 REPOS = Path(os.environ.get("SANDBOX_REPOS", "/repos"))
 TMP = Path(os.environ.get("SANDBOX_TMP", tempfile.gettempdir()))
 TOKEN = os.environ.get("LEARNHUB_SANDBOX_TOKEN", "")
+HOST = os.environ.get("SANDBOX_HOST", "0.0.0.0")
 PORT = int(os.environ.get("SANDBOX_PORT", "8080"))
+POD = os.environ.get("SANDBOX_POD") == "1"
+WATCHDOG = float(os.environ.get("SANDBOX_WATCHDOG_SECONDS", "0") or 0)  # pods: terminate after this long unused
+RUNPOD_GRAPHQL = os.environ.get("SANDBOX_RUNPOD_API_URL", "https://api.runpod.io/graphql")
+MAX_CHUNK = 64 * 1024 * 1024  # one artifact upload request
 MAX_OUTPUT = 100_000
 MAX_FILE = 10 * 1024 * 1024
 MAX_TOTAL = 25 * 1024 * 1024
@@ -52,9 +72,11 @@ PROJECT = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 SLOTS = threading.BoundedSemaphore(2)
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # notebooks.py, also under `python -I`
+import notebooks as nbmod  # noqa: E402
 from notebooks import NotebookError, Notebooks  # noqa: E402
 
 NB: Notebooks | None = None
+LAST_AUTH = time.time()  # the last authorized request (the pod watchdog)
 
 
 def snapshot(root: Path) -> dict[str, str]:
@@ -85,6 +107,7 @@ def run(project: str, cmd: str, timeout: float) -> dict:
         before = snapshot(work)
         env = {"HOME": str(home), "PATH": "/usr/local/bin:/usr/bin:/bin", "MPLCONFIGDIR": str(home),
                "MPLBACKEND": "Agg", "PYTHONDONTWRITEBYTECODE": "1", "LANG": "C.UTF-8", "TMPDIR": str(home)}  # fmt: skip
+        env.update({k: os.environ[k] for k in nbmod.KERNEL_ENV if os.environ.get(k)})  # the egress proxy
         proc = subprocess.Popen(
             ["sh", "-c", cmd], cwd=work, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT, start_new_session=True,
@@ -126,12 +149,26 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _raw(self, code: int, data: bytes) -> None:
+        self.send_response(code)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
     def _authorized(self) -> bool:
+        global LAST_AUTH
         auth = self.headers.get("Authorization", "")
         if not TOKEN or not secrets.compare_digest(auth, f"Bearer {TOKEN}"):
             self._send(401, {"error": "bad token"})
             return False
+        LAST_AUTH = time.time()
         return True
+
+    def _query(self) -> dict[str, str]:
+        from urllib.parse import parse_qsl, urlsplit
+
+        return dict(parse_qsl(urlsplit(self.path).query))
 
     def _body(self) -> dict:
         req = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
@@ -141,16 +178,37 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == "/health":
-            return self._send(200, {"ok": True})
+            return self._send(200, {"ok": True, "pod": POD})
+        if self.path.startswith("/artifacts/"):
+            if self._authorized():
+                self._artifacts("GET")
+            return
+        if self.path == "/pod" and POD:  # how the pod's setup went (pod.sh): {setup: ok|failed|running, log}
+            if self._authorized():
+                base = os.environ.get("SANDBOX_POD_SETUP", "")
+                status = nbmod.tail(Path(base + ".status"), 100).strip() if base else ""
+                log = nbmod.tail(Path(base + ".log"), 3000) if base else ""
+                self._send(200, {"setup": status or "unknown", "log": log, "python": sys.version.split()[0]})
+            return
         if not self.path.startswith("/nb"):
             return self._send(404, {"error": "not found"})
         if self._authorized():
             self._notebooks("GET")
 
+    def do_PUT(self):
+        if not self.path.startswith("/artifacts/"):
+            return self._send(404, {"error": "not found"})
+        if self._authorized():
+            self._artifacts("PUT")
+
     def do_POST(self):
         if self.path.startswith("/nb"):
             if self._authorized():
                 self._notebooks("POST")
+            return
+        if self.path.startswith("/artifacts/") or self.path == "/project":
+            if self._authorized():
+                self._artifacts("POST")
             return
         if self.path != "/run":
             return self._send(404, {"error": "not found"})
@@ -180,6 +238,38 @@ class Handler(BaseHTTPRequestHandler):
         elif not self.path.startswith("/nb/"):
             self._send(404, {"error": "not found"})
 
+    def _artifacts(self, method: str) -> None:
+        """The artifact cache and (pods) the project's notebooks/; see the module docstring."""
+        parts = [p for p in self.path.split("?", 1)[0].split("/") if p]
+        q = self._query()
+        try:
+            if method == "POST" and parts == ["project"]:
+                if not POD:
+                    return self._send(404, {"error": "not found"})
+                return self._send(200, put_project(self._body()))
+            if method == "POST" and parts == ["artifacts", "have"]:
+                req = self._body()
+                return self._send(200, nbmod.artifacts_have(req.get("project"), req.get("shas") or []))
+            if len(parts) != 2 or parts[0] != "artifacts":
+                return self._send(404, {"error": "not found"})
+            if method == "PUT":
+                n = int(self.headers.get("Content-Length") or 0)
+                if n > MAX_CHUNK:
+                    return self._send(413, {"error": f"chunks of at most {MAX_CHUNK} bytes"})
+                data = self.rfile.read(n)
+                return self._send(200, nbmod.artifact_put(q.get("project"), parts[1], int(q.get("offset") or 0),
+                                                          int(q.get("size") or 0), data))  # fmt: skip
+            if method == "GET":
+                return self._raw(200, nbmod.artifact_read(q.get("project"), parts[1], int(q.get("offset") or 0),
+                                                          int(q.get("length") or MAX_CHUNK)))  # fmt: skip
+            return self._send(404, {"error": "not found"})
+        except NotebookError as e:
+            return self._send(e.status, {"error": e.message})
+        except (ValueError, KeyError, TypeError) as e:
+            return self._send(400, {"error": f"bad request: {e}"})
+        except Exception as e:  # never die on one request
+            return self._send(500, {"error": f"{type(e).__name__}: {e}"})
+
     def _notebooks(self, method: str) -> None:
         """Notebook sessions and headless runs (notebooks.py); see the module docstring for the routes."""
         parts = [p for p in self.path.split("?", 1)[0].split("/") if p][1:]  # after "nb"
@@ -191,9 +281,17 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, {"sessions": NB.list()})
             if method == "POST" and parts == ["start"]:
                 return self._send(200, NB.start(req.get("session"), req.get("project"), req.get("notebook"),
-                                                req.get("base_url")))  # fmt: skip
+                                                req.get("base_url"), req.get("env")))  # fmt: skip
             if method == "POST" and parts == ["run"]:
-                return self._send(200, NB.run(req.get("project"), req.get("notebook"), req.get("timeout") or 300))
+                args = (req.get("project"), req.get("notebook"), req.get("timeout") or 300, req.get("env"))
+                return self._send(200, NB.start_run(*args) if req.get("background") else NB.run(*args))
+            if parts[:1] == ["runs"] and len(parts) == 2:
+                if method == "GET":
+                    wait = float(self._query().get("wait") or 0)
+                    return self._send(200, NB.run_status(parts[1], wait))
+                if method == "DELETE":
+                    NB.stop_run(parts[1])
+                    return self._send(200, {"ok": True})
             if not parts:
                 return self._send(404, {"error": "not found"})
             if method == "DELETE" and len(parts) == 1:
@@ -206,6 +304,8 @@ class Handler(BaseHTTPRequestHandler):
             if method == "POST" and action == "touch":
                 s.last_active = time.time()
                 return self._send(200, s.status())
+            if method == "GET" and action == "artifacts":
+                return self._send(200, s.artifacts())
             if method == "GET" and action == "changes":
                 return self._send(200, {**s.changes(), "state": s.state, "reason": s.reason})
             if method == "POST" and action == "ack":
@@ -227,6 +327,76 @@ class Handler(BaseHTTPRequestHandler):
         sys.stderr.write("runner: " + fmt % args + "\n")
 
 
+def put_project(req: dict) -> dict:
+    """Pods: the api's copy of the project's notebooks/ (synced paths only) into $SANDBOX_REPOS/<project>."""
+    project = req.get("project")
+    if not isinstance(project, str) or not PROJECT.match(project):
+        raise NotebookError(400, "bad project")
+    root = REPOS / project
+    (root / ".git").mkdir(parents=True, exist_ok=True)  # what the copies check for
+    written, deleted = [], []
+    for f in req.get("files") or []:
+        path = f.get("path")
+        if not isinstance(path, str) or not nbmod.synced(path):
+            raise NotebookError(400, f"not a notebook file: {path!r}")
+        p = root / path
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = p.with_name(f".{p.name}.{secrets.token_hex(4)}.tmp")
+        tmp.write_bytes(base64.b64decode(f.get("data") or ""))
+        os.replace(tmp, p)
+        written.append(path)
+    for path in req.get("deleted") or []:
+        if not isinstance(path, str) or not nbmod.synced(path):
+            raise NotebookError(400, f"not a notebook file: {path!r}")
+        p = root / path
+        if p.is_file() and not p.is_symlink():
+            p.unlink()
+            deleted.append(path)
+    return {"written": written, "deleted": deleted}
+
+
+def self_terminate() -> str:
+    """Pods: end this pod (and its bill). RunPod injects RUNPOD_POD_ID and a pod-scoped RUNPOD_API_KEY (it can
+    manage this pod only); the account's key is never on a pod. A process exit is not enough: RunPod restarts the
+    container and keeps billing."""
+    import urllib.request
+
+    pod, key = os.environ.get("RUNPOD_POD_ID", ""), os.environ.get("RUNPOD_API_KEY", "")
+    if pod and key:
+        body = json.dumps({"query": "mutation($i: PodTerminateInput!) { podTerminate(input: $i) }",
+                           "variables": {"i": {"podId": pod}}}).encode()  # fmt: skip
+        req = urllib.request.Request(RUNPOD_GRAPHQL, body, {"Authorization": f"Bearer {key}",
+                                                            "Content-Type": "application/json",
+                                                            "User-Agent": "learnhub-pod"})  # fmt: skip
+        try:
+            with urllib.request.urlopen(req, timeout=20) as r:
+                out = json.loads(r.read() or b"{}")
+            if not out.get("errors"):
+                return "terminated (graphql)"
+        except Exception as e:  # noqa: BLE001
+            print(f"runner: watchdog: graphql: {type(e).__name__}", file=sys.stderr)
+    if pod and shutil.which("runpodctl"):
+        r = subprocess.run(["runpodctl", "remove", "pod", pod], capture_output=True, timeout=60)
+        if r.returncode == 0:
+            return "terminated (runpodctl)"
+    return "could not terminate"
+
+
+def watchdog() -> None:
+    """Pods: no authorized request for WATCHDOG seconds (the api is gone or lost the pod) -> stop the work and
+    terminate the pod; retried every 30 s until RunPod takes it away."""
+    while True:
+        time.sleep(min(10.0, WATCHDOG / 4))
+        if time.time() - LAST_AUTH < WATCHDOG:
+            continue
+        print(f"runner: watchdog: no request from the api for {WATCHDOG:g}s, ending the pod", file=sys.stderr)
+        if NB is not None:
+            NB.shutdown()
+        while True:
+            print(f"runner: watchdog: {self_terminate()}", file=sys.stderr)
+            time.sleep(30)
+
+
 def main() -> None:
     global NB
     try:
@@ -242,7 +412,9 @@ def main() -> None:
         raise SystemExit(0)
 
     signal.signal(signal.SIGTERM, stop)
-    ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
+    if POD and WATCHDOG > 0:
+        threading.Thread(target=watchdog, daemon=True).start()
+    ThreadingHTTPServer((HOST, PORT), Handler).serve_forever()
 
 
 if __name__ == "__main__":
