@@ -181,7 +181,7 @@ export function ProjectHome({ pane, onOpen }: { pane?: Pane; onOpen?: (v: View) 
   const notebookMenu = (n: NotebookInfo): MenuItem[] => [
     { label: "Open beside", icon: <Columns2 />, id: "open-beside", onSelect: () => beside({ kind: "notebook", path: n.path }) },
     "-",
-    { label: "Delete", icon: <Trash2 />, danger: true, id: "delete", onSelect: () => void deleteWithUndo(d.project, [n.path, `notebooks/__marimo__/session/${n.notebook}.py.json`], n.title, () => closeTabsOf((v) => v.kind === "notebook" && v.path === n.path)) },
+    { label: "Delete", icon: <Trash2 />, danger: true, id: "delete", onSelect: () => void deleteWithUndo(d.project, [n.path, `notebooks/__marimo__/session/${n.notebook}.py.json`, `notebooks/${n.notebook}.artifacts.json`], n.title, () => closeTabsOf((v) => v.kind === "notebook" && v.path === n.path)) },
   ];
   const mapMenu = (m: string): MenuItem[] => [
     { label: "Open beside", icon: <Columns2 />, id: "open-beside", onSelect: () => beside({ kind: "map", path: m }) },

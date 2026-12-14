@@ -41,8 +41,23 @@ else
     uv run --frozen python -I sandbox/runner.py 2>"$data/sandbox.log" &
   stop_runner="kill $!"
 fi
+# GPU notebooks (docs/spec/14-gpu-notebooks.md): a fake RunPod whose pods run the real runner on 127.0.0.N (Linux).
+# LH_REAL_RUNPOD_ENV_FILE=<env file with RUNPOD_API_KEY>: real RunPod pods instead (tests/gpu-live.spec.ts; costs money)
+fake_rp=""
+if [ -n "${LH_REAL_RUNPOD_ENV_FILE:-}" ]; then
+  RUNPOD_API_KEY="$(grep '^RUNPOD_API_KEY=' "$LH_REAL_RUNPOD_ENV_FILE" | cut -d= -f2-)"
+  export RUNPOD_API_KEY LEARNHUB_GPU_INSTANCE=webtest-live
+else
+  rp_port="${LH_RUNPOD_PORT:-$((port + 1002))}"
+  uv run --frozen python -I tests/fake_runpod.py --port "$rp_port" --data "$data/runpod" 2>"$data/runpod.log" &
+  fake_rp=$!
+  export RUNPOD_API_KEY=fake-runpod-account-key LEARNHUB_RUNPOD_API_URL="http://127.0.0.1:$rp_port/graphql"
+  export LEARNHUB_GPU_PROXY_URL="http://{pod}:{port}" LEARNHUB_GPU_INSTANCE=webtest
+  export LEARNHUB_GPU_RUNNER_PORT="$((port + 1200))" LEARNHUB_GPU_SESSION_PORT="$((port + 1201))"
+  export LEARNHUB_GPU_TYPES="NVIDIA RTX A4000:COMMUNITY,NVIDIA RTX A5000:COMMUNITY"
+fi
 uv run --frozen python -m learnhub.devserve --host 127.0.0.1 --port "$port" --port "$nb_port" --log-level warning &
 api=$!
-# a TERM to this script (Playwright, tutor-mermaid.spec.ts) stops both
-trap 'kill $api 2>/dev/null || true; $stop_runner >/dev/null 2>&1 || true' EXIT INT TERM
+# a TERM to this script (Playwright, tutor-mermaid.spec.ts) stops all of them
+trap 'kill $api 2>/dev/null || true; [ -z "$fake_rp" ] || kill $fake_rp 2>/dev/null || true; $stop_runner >/dev/null 2>&1 || true' EXIT INT TERM
 wait $api

@@ -1,10 +1,11 @@
 // The jobs panel (spec 13): the project's background jobs, the same ones the tutor sees (notebook builds, headless
 // runs): running and recent, each with its status, progress, elapsed time and cost; a job opens to its live log and
 // can be cancelled. Opened from ⌘K ("Jobs") or the indicator in the tab bar while something runs; Esc closes it.
+// A GPU job (spec 14) adds its GPU and GPU spend to the line, and when opened the pod's status and the run's output.
 import { useEffect, useRef } from "react";
 import { Ban, Check, ChevronRight, CircleAlert, Clock, X } from "lucide-react";
 import { openTarget } from "@/lib/open";
-import { cancelJob, closeJobs, elapsed, isLive, jobs, money, notebookPath, setJobFocus, STATUS_LABEL, useJobLog, useTick, type Job } from "@/lib/notebooks";
+import { cancelJob, clock, closeJobs, elapsed, gpuName, isLive, jobs, meterMoney, money, notebookPath, podCost, setJobFocus, STATUS_LABEL, useJobLog, useTick, type GpuPod, type Job } from "@/lib/notebooks";
 import { useStore } from "@/lib/store";
 import { toast } from "@/lib/toast";
 import { coarse } from "@/lib/host";
@@ -60,7 +61,9 @@ export function JobsPanel() {
 function JobRow({ job: j, project, open }: { job: Job; project: string; open: boolean }) {
   useTick(isLive(j));
   const nb = jobNotebook(j);
-  const sub = [j.status === "running" ? j.progress ?? STATUS_LABEL.running : STATUS_LABEL[j.status], elapsed(j), j.cost_usd ? money(j.cost_usd) : ""].filter(Boolean).join(" · ");
+  const g = j.gpu;
+  const gpuSub = g ? `GPU ${money(podCost(g)) || "$0.00"} of ${money(g.cap_usd)}` : "";
+  const sub = [j.status === "running" ? j.progress ?? STATUS_LABEL.running : STATUS_LABEL[j.status], elapsed(j), j.cost_usd ? money(j.cost_usd) : "", gpuSub].filter(Boolean).join(" · ");
   return (
     <div data-job={j.id} data-job-status={j.status} className={cn("rounded-lg", open && "bg-stone-50")}>
       <button className={cn("flex w-full items-center gap-2.5 rounded-lg px-2.5 text-left hover:bg-stone-900/[.04]", coarse ? "min-h-12 py-2" : "py-2")}
@@ -75,6 +78,7 @@ function JobRow({ job: j, project, open }: { job: Job; project: string; open: bo
       {open && (
         <div className="px-2.5 pb-2.5">
           {j.error && <p className="mb-1.5 text-meta text-red-700" data-job-error>{j.error}</p>}
+          {g && <GpuInfo g={g} live={isLive(j)} />}
           <JobLog project={project} id={j.id} />
           <div className="mt-2 flex items-center gap-2">
             {nb && j.status === "done" && <Button size="sm" variant="outline" data-job-open onClick={() => openTarget({ kind: "notebook", path: nb })}>Open notebook</Button>}
@@ -83,6 +87,21 @@ function JobRow({ job: j, project, open }: { job: Job; project: string; open: bo
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+const POD_STATUS: Record<GpuPod["status"], string> = { deploying: "finding a GPU", booting: "booting", ready: "running", ending: "ending", ended: "ended", failed: "failed" };
+
+/** A GPU job's pod: status, GPU and price, time and cost so far, and what the current run prints. */
+function GpuInfo({ g, live }: { g: GpuPod; live: boolean }) {
+  useTick(live && g.status !== "ended");
+  const line = [POD_STATUS[g.status] ?? g.status, g.gpu ? `${gpuName(g.gpu)} (${(g.cloud ?? "").toLowerCase()}, $${g.cost_per_hr.toFixed(2)}/h)` : "",
+    g.status === "ended" ? "" : clock(g.created), `${meterMoney(podCost(g))} of $${g.cap_usd.toFixed(2)}`].filter(Boolean).join(" · ");
+  return (
+    <div className="mb-1.5" data-job-gpu data-pod-status={g.status}>
+      <p className="text-meta tabular-nums text-stone-600">GPU: {line}{g.run ? ` · ${g.run}` : ""}</p>
+      {g.tail && live && <pre data-job-gpu-tail className="mt-1 max-h-28 overflow-y-auto whitespace-pre-wrap break-words rounded-md bg-stone-900/[.035] px-2.5 py-1.5 font-mono text-[11px] leading-[1.5] text-stone-600">{g.tail.split("\n").slice(-8).join("\n")}</pre>}
     </div>
   );
 }
